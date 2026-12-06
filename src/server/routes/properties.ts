@@ -213,38 +213,65 @@ propertiesRouter.patch('/:id', requireAuth, requireRole('OWNER', 'MANAGER'), asy
   }
 });
 
-propertiesRouter.delete('/:id', requireAuth, requireRole('OWNER'), async (req: AuthRequest, res) => {
+propertiesRouter.delete('/:id', requireAuth, requireRole('OWNER'),  async (req: AuthRequest, res) => {
   try {
     const user = req.user!;
     const propId = Number(req.params.id);
 
-    const activeTenants = await db
-      .select()
-      .from(schema.tenants)
-      .where(
-        and(
-          eq(schema.tenants.organizationId, user.organizationId),
-          eq(schema.tenants.propertyId, propId),
-          eq(schema.tenants.status, 'ACTIVE'),
-          isNull(schema.tenants.deletedAt)
-        )
-      );
+    const result = await db.transaction(async (tx) => {
+      const [lockedOrganization] = await tx
+        .select()
+        .from(schema.organizations)
+        .where(eq(schema.organizations.id, user.organizationId))
+        .for('update')
+        .limit(1);
+      if (!lockedOrganization) return { kind: 'ORGANIZATION_NOT_FOUND' as const };
 
-    if (activeTenants.length > 0) {
-      return res.status(409).json({
-        error: `Cannot delete property with ${activeTenants.length} active residents. Move out residents first.`,
-      });
+      const [property] = await tx
+        .select()
+        .from(schema.properties)
+        .where(and(eq(schema.properties.id, propId), eq(schema.properties.organizationId, user.organizationId)))
+        .for('update')
+        .limit(1);
+      if (!property) return { kind: 'PROPERTY_NOT_FOUND' as const };
+
+      const activeTenants = await tx
+        .select({ id: schema.tenants.id })
+        .from(schema.tenants)
+        .where(
+          and(
+            eq(schema.tenants.organizationId, user.organizationId),
+            eq(schema.tenants.propertyId, property.id),
+            eq(schema.tenants.status, 'ACTIVE'),
+            isNull(schema.tenants.deletedAt)
+          )
+        );
+
+      if (activeTenants.length > 0) {
+        return { kind: 'ACTIVE_TENANTS' as const, count: activeTenants.length };
+      }
+
+      const [deleted] = await tx
+        .update(schema.properties)
+        .set({ deletedAt: new Date(), isPublic: false, updatedAt: new Date() })
+        .where(and(eq(schema.properties.id, property.id), eq(schema.properties.organizationId, user.organizationId)))
+        .returning();
+
+      return deleted ? { kind: 'DELETED' as const, property: deleted } : { kind: 'PROPERTY_NOT_FOUND' as const };
+    });
+
+    if (result.kind === 'ORGANIZATION_NOT_FOUND') {
+      return res.status(404).json({ error: 'Organization not found' });
     }
-
-    const [deleted] = await db
-      .update(schema.properties)
-      .set({ deletedAt: new Date(), isPublic: false, updatedAt: new Date() })
-      .where(and(eq(schema.properties.id, propId), eq(schema.properties.organizationId, user.organizationId)))
-      .returning();
-
-    if (!deleted) {
+    if (result.kind === 'PROPERTY_NOT_FOUND') {
       return res.status(404).json({ error: 'Property not found' });
     }
+    if (result.kind === 'ACTIVE_TENANTS') {
+      return res.status(409).json({
+        error: `Cannot delete property with ${result.count} active residents. Move out residents first.`,
+      });
+    }
+    const deleted = result.property;
 
     await logAudit({
       user,
