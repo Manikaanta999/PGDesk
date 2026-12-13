@@ -42,11 +42,16 @@ export function PublicNavbar({
   return (
     <header className="sticky top-0 z-50 w-full border-b border-slate-200/80 bg-white/90 backdrop-blur-md dark:border-slate-800 dark:bg-[#07111A]/90">
       <div
-        className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-2 sm:px-6 lg:px-8"
+        className="mx-auto flex max-w-7xl items-center justify-between gap-1 px-4 py-2 sm:gap-3 sm:px-6 lg:px-8"
       >
         <div className="flex items-center gap-3 min-w-0">
           <Link to="/" className="shrink-0">
-            <PgMantraaLogo variant="full" size="md" />
+            <span className="sm:hidden">
+              <PgMantraaLogo variant="full" size="sm" />
+            </span>
+            <span className="hidden sm:inline-flex">
+              <PgMantraaLogo variant="full" size="md" />
+            </span>
           </Link>
           {rightMeta && (
             <span className="hidden truncate border-l border-slate-200 pl-3 text-xs font-medium text-slate-500 md:inline dark:border-slate-700 dark:text-slate-400">
@@ -80,7 +85,7 @@ export function PublicNavbar({
           )}
         </nav>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex shrink-0 items-center gap-1 sm:gap-2">
           <LanguageSwitcher compact variant="segmented" />
           <button
             type="button"
@@ -102,12 +107,6 @@ export function PublicNavbar({
             </button>
           ) : (
             <>
-              <Link
-                to="/login"
-                className="pg-btn-secondary inline-flex min-h-[44px] rounded-full px-3 py-1.5 text-sm whitespace-nowrap sm:hidden"
-              >
-                Login
-              </Link>
               <Link
                 to="/login"
                 className="pg-btn-secondary hidden min-h-[38px] rounded-full px-4 py-1.5 text-xs whitespace-nowrap sm:inline-flex"

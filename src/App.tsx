@@ -1,5 +1,5 @@
-import React, { lazy, Suspense } from 'react';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import React, { lazy, Suspense, useLayoutEffect } from 'react';
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { LanguageProvider } from './context/LanguageContext';
 import { ToastProvider } from './context/ToastContext';
@@ -83,6 +83,33 @@ function RouteLoadingFallback() {
   );
 }
 
+function RouteScrollManager() {
+  const { pathname, hash } = useLocation();
+
+  useLayoutEffect(() => {
+    const target = hash ? document.getElementById(hash.slice(1)) : null;
+    if (target) {
+      target.scrollIntoView({ block: 'start' });
+      return;
+    }
+
+    const root = document.documentElement;
+    const previousScrollBehavior = root.style.scrollBehavior;
+    root.style.scrollBehavior = 'auto';
+    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+    const restoreTimer = window.setTimeout(() => {
+      root.style.scrollBehavior = previousScrollBehavior;
+    }, 150);
+
+    return () => {
+      window.clearTimeout(restoreTimer);
+      root.style.scrollBehavior = previousScrollBehavior;
+    };
+  }, [pathname, hash]);
+
+  return null;
+}
+
 function RequireRoleRoute({
   allowed,
   children,
@@ -110,6 +137,7 @@ function RequireRoleRoute({
 export default function App() {
   return (
     <BrowserRouter>
+      <RouteScrollManager />
       <ToastProvider>
         <LanguageProvider>
           <AuthProvider>
