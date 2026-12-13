@@ -1,7 +1,10 @@
+import { Select } from '../../components/ui/Select';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { CheckCircle2, MessageSquare, Send } from 'lucide-react';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
+import { AuthorizedImage } from '../../components/ui/AuthorizedImage';
+import { ErrorRetryCard } from '../../components/ui/ErrorRetryCard';
 import { useLanguage } from '../../context/LanguageContext';
 import { useToast } from '../../context/ToastContext';
 import { apiFetch } from '../../lib/api';
@@ -10,7 +13,7 @@ import {
   formatComplaintStatus,
   formatPriorityLabel,
 } from '../../lib/dashboardHelpers';
-import { formatDateIN, formatIndianPhone } from '../../lib/format';
+import { formatDateIN, formatIndianPhone, formatTitleCase } from '../../lib/format';
 
 interface ComplaintItem {
   id: number;
@@ -19,6 +22,7 @@ interface ComplaintItem {
   priority: 'LOW' | 'MEDIUM' | 'HIGH' | 'URGENT';
   status: 'OPEN' | 'IN_PROGRESS' | 'RESOLVED';
   description: string;
+  photoUrl?: string | null;
   propertyName: string;
   roomNumber?: string;
   bedLabel?: string;
@@ -59,6 +63,7 @@ export function ComplaintsPage() {
   const [updatingId, setUpdatingId] = useState<number | null>(null);
   const [postingComment, setPostingComment] = useState(false);
   const detailRef = useRef<HTMLDivElement | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   useEffect(() => {
     if (urlStatus === 'OPEN' || urlStatus === 'IN_PROGRESS' || urlStatus === 'RESOLVED' || urlStatus === 'ALL') {
@@ -70,6 +75,7 @@ export function ComplaintsPage() {
   }, [urlStatus, urlId]);
 
   const loadComplaints = useCallback(async () => {
+    setLoadError(null);
     try {
       const res = await apiFetch<{ complaints: ComplaintItem[]; staff: StaffOption[] }>('/api/complaints');
       setComplaints(res.complaints);
@@ -78,7 +84,9 @@ export function ComplaintsPage() {
         setActiveId(res.complaints[0].id);
       }
     } catch (err: any) {
-      showToast(err.message || 'Failed to load complaints', 'error');
+      const msg = err.message || 'Failed to load complaints';
+      setLoadError(msg);
+      showToast(msg, 'error');
     }
   }, [activeId, showToast]);
 
@@ -171,6 +179,13 @@ export function ComplaintsPage() {
       }
     >
       <div className="space-y-6">
+        {loadError && (
+          <ErrorRetryCard
+            title="Could not load complaints"
+            message={loadError}
+            onRetry={() => void loadComplaints()}
+          />
+        )}
         {/* 3 Summary Cards */}
         <div className="grid grid-cols-3 gap-3 sm:gap-4">
           <button
@@ -238,12 +253,12 @@ export function ComplaintsPage() {
                     onClick={() => handleSelectComplaint(c.id)}
                     className={`w-full rounded-xl border p-4 text-left transition-colors ${
                       selected
-                        ? 'border-teal-700 bg-teal-50/30 dark:border-teal-500 dark:bg-slate-900'
+                        ? 'border-teal-700 bg-emerald-50/30 dark:border-teal-500 dark:bg-slate-900'
                         : 'border-slate-200 bg-white hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2 text-xs">
-                      <span className="font-semibold text-teal-700 dark:text-teal-400">
+                      <span className="font-semibold text-[#065F46] dark:text-emerald-400">
                         {formatComplaintCategory(c.category)} · {formatPriorityLabel(c.priority)} Priority
                       </span>
                       <span
@@ -260,7 +275,7 @@ export function ComplaintsPage() {
                     </div>
                     <p className="mt-1.5 font-medium text-slate-900 dark:text-white">{c.title}</p>
                     <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                      {c.tenantName}
+                      {formatTitleCase(c.tenantName)}
                       {c.roomNumber ? ` · Room ${c.roomNumber}` : ''}
                       {c.bedLabel ? ` (${c.bedLabel})` : ''} · {c.propertyName} · {formatDateIN(c.createdAt)}
                     </p>
@@ -278,7 +293,7 @@ export function ComplaintsPage() {
                     <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
                       {active.propertyName}
                       {active.roomNumber ? ` · Room ${active.roomNumber}` : ''}
-                      {active.bedLabel ? ` (${active.bedLabel})` : ''} · Raised by {active.tenantName} (
+                      {active.bedLabel ? ` (${active.bedLabel})` : ''} · Raised by {formatTitleCase(active.tenantName)} (
                       {formatIndianPhone(active.tenantPhone)})
                     </p>
                     <h2 className="mt-1 font-display text-xl font-semibold text-slate-900 dark:text-white">
@@ -297,13 +312,13 @@ export function ComplaintsPage() {
                         onClick={() =>
                           updateComplaint(active.id, { status: 'RESOLVED' }, 'Complaint marked as resolved')
                         }
-                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#065F46] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
                       >
                         <CheckCircle2 className="h-3.5 w-3.5" />
                         <span>{updatingId === active.id ? 'Updating...' : 'Mark Resolved'}</span>
                       </button>
                     )}
-                    <select
+                    <Select
                       aria-label="Complaint status"
                       disabled={updatingId === active.id}
                       value={active.status}
@@ -313,8 +328,8 @@ export function ComplaintsPage() {
                       <option value="OPEN">Open</option>
                       <option value="IN_PROGRESS">In Progress</option>
                       <option value="RESOLVED">Resolved</option>
-                    </select>
-                    <select
+                    </Select>
+                    <Select
                       aria-label="Assign staff member"
                       disabled={updatingId === active.id}
                       value={active.assignedToUserId ?? ''}
@@ -331,13 +346,23 @@ export function ComplaintsPage() {
                           {s.name}
                         </option>
                       ))}
-                    </select>
+                    </Select>
                   </div>
                 </div>
 
                 <p className="mt-4 text-sm leading-relaxed text-slate-700 dark:text-slate-300">
                   {active.description}
                 </p>
+
+                {active.photoUrl && (
+                  <div className="mt-4">
+                    <AuthorizedImage
+                      src={active.photoUrl}
+                      alt={`Attachment for ${active.title}`}
+                      className="max-h-64 rounded-xl border border-slate-200 object-contain dark:border-slate-800"
+                    />
+                  </div>
+                )}
 
                 <div className="mt-6 border-t border-slate-200 pt-5 dark:border-slate-800">
                   <h3 className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300">
@@ -372,12 +397,12 @@ export function ComplaintsPage() {
                       value={commentText}
                       onChange={(e) => setCommentText(e.target.value)}
                       placeholder="Add staff update or reply to student..."
-                      className="min-h-[40px] flex-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-teal-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:bg-slate-950"
+                      className="min-h-[40px] flex-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:bg-slate-950"
                     />
                     <button
                       type="submit"
                       disabled={postingComment || !commentText.trim()}
-                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
                     >
                       <Send className="h-3.5 w-3.5" />
                       <span>{postingComment ? 'Sending...' : 'Reply'}</span>

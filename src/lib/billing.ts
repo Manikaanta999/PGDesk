@@ -1,9 +1,17 @@
 import {
   FUTURE_PLAN_ENTITLEMENTS,
   getActiveEntitlement,
+  isFeatureAvailable,
+  isSubscriptionsEnabled,
+  type FeatureKey,
+  type PlanEntitlement,
   PlanTier as EntitlementPlanTier,
-  SUBSCRIPTIONS_ENABLED,
 } from './entitlements.ts';
+import {
+  resolveSubscriptionAccess,
+  type SubscriptionSnapshot,
+  type SubscriptionStatus,
+} from './subscriptionPolicy.ts';
 
 export interface ProRataCalculationInput {
   monthlyRent: number;
@@ -159,12 +167,13 @@ export interface PaymentLike {
 }
 
 export function computeApprovedPaidAmount(payments: PaymentLike[]): number {
-  return payments.reduce((sum, p) => {
+  const netPaid = payments.reduce((sum, p) => {
     if (String(p.approvalStatus || '').toUpperCase() === 'APPROVED') {
-      return sum + Math.max(0, Math.round(Number(p.amount) || 0));
+      return sum + Math.round(Number(p.amount) || 0);
     }
     return sum;
   }, 0);
+  return Math.max(0, netPaid);
 }
 
 export function reconcileInvoiceWithPayments(
@@ -177,12 +186,10 @@ export function reconcileInvoiceWithPayments(
   status: 'PAID' | 'PARTIAL' | 'OVERDUE' | 'UNPAID';
   approvedCount: number;
 } {
-  const approved = payments.filter(
-    (p) => String(p.approvalStatus || '').toUpperCase() === 'APPROVED' && Number(p.amount) > 0
-  );
+  const approved = payments.filter((p) => String(p.approvalStatus || '').toUpperCase() === 'APPROVED');
   const rawPaid = approved.reduce((s, p) => s + Math.round(Number(p.amount) || 0), 0);
   const totalAmount = Math.max(0, Math.round(invoice.amount));
-  const paidAmount = Math.min(totalAmount, rawPaid);
+  const paidAmount = Math.min(totalAmount, Math.max(0, rawPaid));
   const balanceDue = Math.max(0, totalAmount - paidAmount);
   const status = deriveInvoiceStatus({
     amount: totalAmount,
@@ -194,7 +201,7 @@ export function reconcileInvoiceWithPayments(
     paidAmount,
     balanceDue,
     status,
-    approvedCount: approved.length,
+    approvedCount: approved.filter((payment) => Number(payment.amount) > 0).length,
   };
 }
 
@@ -404,9 +411,31 @@ export function checkPlanBedLimit(params: {
   currentBeds: number;
   bedsToAdd: number;
   enforceSubscriptionLimits?: boolean;
-}): { allowed: boolean; maxBeds: number | null; planLabel: string; message?: string } {
-  const enforce = params.enforceSubscriptionLimits ?? SUBSCRIPTIONS_ENABLED;
+  subscription?: SubscriptionSnapshot | null;
+  now?: Date;
+}): {
+  allowed: boolean;
+  maxBeds: number | null;
+  planLabel: string;
+  message?: string;
+  subscriptionBlocked?: boolean;
+  subscriptionStatus?: SubscriptionStatus;
+} {
+  const enforce = params.enforceSubscriptionLimits ?? isSubscriptionsEnabled();
   const limits = getActiveEntitlement(params.planTier, enforce);
+  if (enforce && params.subscription) {
+    const access = resolveSubscriptionAccess(params.subscription, params.now);
+    if (!access.accessAllowed) {
+      return {
+        allowed: false,
+        maxBeds: limits.maxBeds,
+        planLabel: limits.label,
+        subscriptionBlocked: true,
+        subscriptionStatus: access.status,
+        message: 'Active subscription required to add beds.',
+      };
+    }
+  }
   if (limits.maxBeds === null) {
     return { allowed: true, maxBeds: null, planLabel: limits.label };
   }
@@ -425,9 +454,32 @@ export function checkPlanPropertyLimit(params: {
   planTier: string | null | undefined;
   currentProperties: number;
   enforceSubscriptionLimits?: boolean;
-}): { allowed: boolean; maxProperties: number | null; planLabel: string; message?: string } {
-  const enforce = params.enforceSubscriptionLimits ?? SUBSCRIPTIONS_ENABLED;
-  const limits = getActiveEntitlement(params.planTier, enforce);
+  subscription?: SubscriptionSnapshot | null;
+  customEntitlements?: Partial<Record<EntitlementPlanTier, Partial<PlanEntitlement>>> | Record<string, unknown> | null;
+  now?: Date;
+}): {
+  allowed: boolean;
+  maxProperties: number | null;
+  planLabel: string;
+  message?: string;
+  subscriptionBlocked?: boolean;
+  subscriptionStatus?: SubscriptionStatus;
+} {
+  const enforce = params.enforceSubscriptionLimits ?? isSubscriptionsEnabled();
+  const limits = getActiveEntitlement(params.planTier, enforce, params.customEntitlements);
+  if (enforce && params.subscription) {
+    const access = resolveSubscriptionAccess(params.subscription, params.now);
+    if (!access.accessAllowed) {
+      return {
+        allowed: false,
+        maxProperties: limits.maxProperties,
+        planLabel: limits.label,
+        subscriptionBlocked: true,
+        subscriptionStatus: access.status,
+        message: 'Active subscription required to add properties.',
+      };
+    }
+  }
   if (limits.maxProperties === null) {
     return { allowed: true, maxProperties: null, planLabel: limits.label };
   }
@@ -440,6 +492,233 @@ export function checkPlanPropertyLimit(params: {
     };
   }
   return { allowed: true, maxProperties: limits.maxProperties, planLabel: limits.label };
+}
+
+export function checkPlanRoomLimit(params: {
+  planTier: string | null | undefined;
+  currentRooms: number;
+  roomsToAdd?: number;
+  enforceSubscriptionLimits?: boolean;
+  subscription?: SubscriptionSnapshot | null;
+  customEntitlements?: Partial<Record<EntitlementPlanTier, Partial<PlanEntitlement>>> | Record<string, unknown> | null;
+  now?: Date;
+}): {
+  allowed: boolean;
+  maxRooms: number | null;
+  planLabel: string;
+  message?: string;
+  subscriptionBlocked?: boolean;
+  subscriptionStatus?: SubscriptionStatus;
+} {
+  const enforce = params.enforceSubscriptionLimits ?? isSubscriptionsEnabled();
+  const limits = getActiveEntitlement(params.planTier, enforce, params.customEntitlements);
+  if (enforce && params.subscription) {
+    const access = resolveSubscriptionAccess(params.subscription, params.now);
+    if (!access.accessAllowed) {
+      return {
+        allowed: false,
+        maxRooms: limits.maxRooms,
+        planLabel: limits.label,
+        subscriptionBlocked: true,
+        subscriptionStatus: access.status,
+        message: 'Active subscription required to add rooms.',
+      };
+    }
+  }
+  if (limits.maxRooms === null) {
+    return { allowed: true, maxRooms: null, planLabel: limits.label };
+  }
+  const roomsToAdd = params.roomsToAdd ?? 1;
+  if (params.currentRooms + roomsToAdd > limits.maxRooms) {
+    return {
+      allowed: false,
+      maxRooms: limits.maxRooms,
+      planLabel: limits.label,
+      message: `${limits.label} plan allows up to ${limits.maxRooms} room(s) (currently ${params.currentRooms}).`,
+    };
+  }
+  return { allowed: true, maxRooms: limits.maxRooms, planLabel: limits.label };
+}
+
+export function checkPlanManagerLimit(params: {
+  planTier: string | null | undefined;
+  currentManagers: number;
+  managersToAdd?: number;
+  enforceSubscriptionLimits?: boolean;
+  subscription?: SubscriptionSnapshot | null;
+  customEntitlements?: Partial<Record<EntitlementPlanTier, Partial<PlanEntitlement>>> | Record<string, unknown> | null;
+  now?: Date;
+}): {
+  allowed: boolean;
+  maxManagers: number | null;
+  planLabel: string;
+  message?: string;
+  subscriptionBlocked?: boolean;
+  subscriptionStatus?: SubscriptionStatus;
+} {
+  const enforce = params.enforceSubscriptionLimits ?? isSubscriptionsEnabled();
+  const limits = getActiveEntitlement(params.planTier, enforce, params.customEntitlements);
+  if (enforce && params.subscription) {
+    const access = resolveSubscriptionAccess(params.subscription, params.now);
+    if (!access.accessAllowed) {
+      return {
+        allowed: false,
+        maxManagers: limits.maxManagers,
+        planLabel: limits.label,
+        subscriptionBlocked: true,
+        subscriptionStatus: access.status,
+        message: 'Active subscription required to invite managers.',
+      };
+    }
+  }
+  if (limits.maxManagers === null) {
+    return { allowed: true, maxManagers: null, planLabel: limits.label };
+  }
+  const managersToAdd = params.managersToAdd ?? 1;
+  if (params.currentManagers + managersToAdd > limits.maxManagers) {
+    return {
+      allowed: false,
+      maxManagers: limits.maxManagers,
+      planLabel: limits.label,
+      message: `${limits.label} plan allows up to ${limits.maxManagers} manager(s) (currently ${params.currentManagers}).`,
+    };
+  }
+  return { allowed: true, maxManagers: limits.maxManagers, planLabel: limits.label };
+}
+
+export function checkPlanTenantLimit(params: {
+  planTier: string | null | undefined;
+  currentTenants: number;
+  tenantsToAdd?: number;
+  enforceSubscriptionLimits?: boolean;
+  subscription?: SubscriptionSnapshot | null;
+  customEntitlements?: Partial<Record<EntitlementPlanTier, Partial<PlanEntitlement>>> | Record<string, unknown> | null;
+  now?: Date;
+}): {
+  allowed: boolean;
+  maxTenants: number | null;
+  planLabel: string;
+  message?: string;
+  subscriptionBlocked?: boolean;
+  subscriptionStatus?: SubscriptionStatus;
+} {
+  const enforce = params.enforceSubscriptionLimits ?? isSubscriptionsEnabled();
+  const limits = getActiveEntitlement(params.planTier, enforce, params.customEntitlements);
+  if (enforce && params.subscription) {
+    const access = resolveSubscriptionAccess(params.subscription, params.now);
+    if (!access.accessAllowed) {
+      return {
+        allowed: false,
+        maxTenants: limits.maxTenants,
+        planLabel: limits.label,
+        subscriptionBlocked: true,
+        subscriptionStatus: access.status,
+        message: 'Active subscription required to admit residents.',
+      };
+    }
+  }
+  if (limits.maxTenants === null) {
+    return { allowed: true, maxTenants: null, planLabel: limits.label };
+  }
+  const tenantsToAdd = params.tenantsToAdd ?? 1;
+  if (params.currentTenants + tenantsToAdd > limits.maxTenants) {
+    return {
+      allowed: false,
+      maxTenants: limits.maxTenants,
+      planLabel: limits.label,
+      message: `${limits.label} plan allows up to ${limits.maxTenants} active resident(s) (currently ${params.currentTenants}).`,
+    };
+  }
+  return { allowed: true, maxTenants: limits.maxTenants, planLabel: limits.label };
+}
+
+export function checkPlanStorageLimit(params: {
+  planTier: string | null | undefined;
+  currentStorageBytes: number;
+  bytesToAdd: number;
+  enforceSubscriptionLimits?: boolean;
+  subscription?: SubscriptionSnapshot | null;
+  customEntitlements?: Partial<Record<EntitlementPlanTier, Partial<PlanEntitlement>>> | Record<string, unknown> | null;
+  now?: Date;
+}): {
+  allowed: boolean;
+  maxStorageBytes: number | null;
+  planLabel: string;
+  message?: string;
+  subscriptionBlocked?: boolean;
+  subscriptionStatus?: SubscriptionStatus;
+} {
+  const enforce = params.enforceSubscriptionLimits ?? isSubscriptionsEnabled();
+  const limits = getActiveEntitlement(params.planTier, enforce, params.customEntitlements);
+  if (enforce && params.subscription) {
+    const access = resolveSubscriptionAccess(params.subscription, params.now);
+    if (!access.accessAllowed) {
+      return {
+        allowed: false,
+        maxStorageBytes: limits.maxStorageBytes,
+        planLabel: limits.label,
+        subscriptionBlocked: true,
+        subscriptionStatus: access.status,
+        message: 'Active subscription required to upload files.',
+      };
+    }
+  }
+  if (limits.maxStorageBytes === null) {
+    return { allowed: true, maxStorageBytes: null, planLabel: limits.label };
+  }
+  if (params.currentStorageBytes + Math.max(0, params.bytesToAdd) > limits.maxStorageBytes) {
+    return {
+      allowed: false,
+      maxStorageBytes: limits.maxStorageBytes,
+      planLabel: limits.label,
+      message: `${limits.label} plan storage quota (${limits.maxStorageBytes} bytes) exceeded.`,
+    };
+  }
+  return { allowed: true, maxStorageBytes: limits.maxStorageBytes, planLabel: limits.label };
+}
+
+export function checkPlanFeatureAccess(params: {
+  feature: FeatureKey;
+  planTier: string | null | undefined;
+  enforceSubscriptionLimits?: boolean;
+  subscription?: SubscriptionSnapshot | null;
+  customEntitlements?: Partial<Record<EntitlementPlanTier, Partial<PlanEntitlement>>> | Record<string, unknown> | null;
+  now?: Date;
+}): {
+  allowed: boolean;
+  feature: FeatureKey;
+  planLabel: string;
+  message?: string;
+  subscriptionBlocked?: boolean;
+  subscriptionStatus?: SubscriptionStatus;
+} {
+  const enforce = params.enforceSubscriptionLimits ?? isSubscriptionsEnabled();
+  const limits = getActiveEntitlement(params.planTier, enforce, params.customEntitlements);
+  if (!enforce) {
+    return { allowed: true, feature: params.feature, planLabel: limits.label };
+  }
+  if (params.subscription) {
+    const access = resolveSubscriptionAccess(params.subscription, params.now);
+    if (!access.accessAllowed) {
+      return {
+        allowed: false,
+        feature: params.feature,
+        planLabel: limits.label,
+        subscriptionBlocked: true,
+        subscriptionStatus: access.status,
+        message: 'Active subscription required to use this feature.',
+      };
+    }
+  }
+  if (!isFeatureAvailable(params.feature, params.planTier, enforce, params.customEntitlements)) {
+    return {
+      allowed: false,
+      feature: params.feature,
+      planLabel: limits.label,
+      message: `${limits.label} plan does not include the "${params.feature}" feature.`,
+    };
+  }
+  return { allowed: true, feature: params.feature, planLabel: limits.label };
 }
 
 export function validateMaskedIdNumber(idType: string, idNumberMasked: string): { valid: boolean; message?: string } {
@@ -464,5 +743,19 @@ export function validateMaskedIdNumber(idType: string, idNumberMasked: string): 
     }
   }
   return { valid: true };
+}
+
+export function normalizePaymentReference(reference: string | null | undefined): string {
+  return (reference ?? '').trim().replace(/\s+/g, '').toUpperCase();
+}
+
+export function normalizePaymentScreenshotRef(screenshotUrl: string | null | undefined): string | null {
+  const trimmed = (screenshotUrl ?? '').trim();
+  if (!trimmed) return null;
+  const fileMatch = /^\/api\/files\/([1-9]\d*)(?:\?.*)?$/i.exec(trimmed);
+  if (fileMatch) {
+    return `/api/files/${fileMatch[1]}`;
+  }
+  return trimmed;
 }
 

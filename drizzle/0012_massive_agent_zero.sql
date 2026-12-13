@@ -1,0 +1,2 @@
+ALTER TABLE "tenants" ADD CONSTRAINT "tenants_email_notification_consent_check" CHECK (NOT "tenants"."email_notification_consent" OR ("tenants"."email_notification_consent_at" IS NOT NULL AND "tenants"."email_notification_opt_out_at" IS NULL));--> statement-breakpoint
+ALTER TABLE "tenants" ADD CONSTRAINT "tenants_whatsapp_notification_consent_check" CHECK (NOT "tenants"."whatsapp_notification_consent" OR ("tenants"."whatsapp_notification_consent_at" IS NOT NULL AND "tenants"."whatsapp_notification_opt_out_at" IS NULL));

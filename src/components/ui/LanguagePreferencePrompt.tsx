@@ -54,7 +54,7 @@ export function LanguagePreferencePrompt() {
           <button
             type="button"
             onClick={() => setLanguage('te')}
-            className="flex-1 rounded-lg bg-teal-700 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-teal-800 whitespace-nowrap"
+            className="flex-1 rounded-xl bg-[#065F46] px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#064E3B] whitespace-nowrap"
           >
             {LANGUAGE_PROMPT_COPY.useTelugu}
           </button>

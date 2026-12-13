@@ -1,4 +1,5 @@
 import { AlertTriangle, X } from 'lucide-react';
+import { useAccessibleDialog } from './useAccessibleDialog';
 
 interface ConfirmDialogProps {
   open: boolean;
@@ -23,10 +24,13 @@ export function ConfirmDialog({
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
+  const dialogRef = useAccessibleDialog(open, loading, onCancel);
   if (!open) return null;
 
   return (
     <div
+      ref={dialogRef}
+      tabIndex={-1}
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
@@ -72,7 +76,7 @@ export function ConfirmDialog({
             className={`rounded-lg px-4 py-2 text-sm font-medium text-white transition-colors disabled:opacity-60 ${
               destructive
                 ? 'bg-red-600 hover:bg-red-700'
-                : 'bg-teal-700 hover:bg-teal-800'
+                : 'bg-[#065F46] hover:bg-[#064E3B]'
             }`}
           >
             {loading ? 'Processing...' : confirmLabel}

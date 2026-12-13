@@ -1,0 +1,2 @@
+ALTER TABLE "notification_reconciliation_actions" DROP CONSTRAINT "notification_reconciliation_action_check";--> statement-breakpoint
+ALTER TABLE "notification_reconciliation_actions" ADD CONSTRAINT "notification_reconciliation_action_check" CHECK ("notification_reconciliation_actions"."action" IN ('CAPTURE_CONFIRMED', 'RELEASE_CONFIRMED_FAILURE', 'LINK_CAPTURE_TRANSACTION', 'COMPENSATING_CREDIT', 'COMPENSATING_DEBIT', 'MARK_INVESTIGATION'));

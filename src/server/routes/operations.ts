@@ -1,14 +1,15 @@
-import { Router } from 'express';
-import { and, count, desc, eq, inArray, isNull, or } from 'drizzle-orm';
+import { type Response, Router } from 'express';
+import { and, count, desc, eq, gt, inArray, isNull, or } from 'drizzle-orm';
 import { db, schema } from '../../db/index.ts';
-import { reconcileInvoiceWithPayments } from '../../lib/billing.ts';
-import { getActiveEntitlement, SUBSCRIPTIONS_ENABLED } from '../../lib/entitlements.ts';
+import { checkPlanManagerLimit, reconcileInvoiceWithPayments } from '../../lib/billing.ts';
+import { getActiveEntitlement, isSubscriptionsEnabled } from '../../lib/entitlements.ts';
+import { resolveSubscriptionAccess } from '../../lib/subscriptionPolicy.ts';
 import { formatMonthYear } from '../../lib/format.ts';
-import { hashPassword } from '../../lib/security.ts';
-import { storageService } from '../../lib/storage.ts';
+import { checkRateLimit } from '../../lib/security.ts';
 import {
   createComplaintSchema,
-  createExpenseSchema,
+  createExpenseRequestSchema,
+  expenseAdjustmentSchema,
   createNoticeSchema,
   inviteStaffSchema,
   updateComplaintSchema,
@@ -25,11 +26,15 @@ import {
 import {
   canAccessNoticeScope,
   canAccessOrganizationSettings,
+  canAttachUploadedFileReference,
+  isUploadedFileReference,
   parseUploadedFileId,
-  canAccessUploadedFile,
   resolvePropertyFilter,
 } from './authorization.ts';
-import { logAudit } from '../audit.ts';
+import { logAudit, recordAuditTx, redactAuditLogForRead } from '../audit.ts';
+import { createInvitation, deliverInvitation, InvitationConflictError, revokeInvitation } from '../invitations.ts';
+import { logServerError } from '../safeLogger.ts';
+import { adjustExpense, createExpenseRecord, listExpenseLedgerRows } from '../expenseLedger.ts';
 
 export const operationsRouter = Router();
 
@@ -151,55 +156,131 @@ operationsRouter.get('/complaints', requireAuth, requireRole('OWNER', 'MANAGER')
         .map(({ id, name, role }) => ({ id, name, role })),
     });
   } catch (err) {
-    console.error('GET /api/complaints error:', err);
+    logServerError('operations.complaints_list_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
     return res.status(500).json({ error: 'Failed to load complaints' });
   }
 });
 
-operationsRouter.post('/complaints', requireAuth, requireRole('OWNER', 'MANAGER'), async (req: AuthRequest, res) => {
-  try {
-    const user = req.user!;
-    const parsed = createComplaintSchema.safeParse(req.body);
-    if (!parsed.success || !parsed.data.tenantId) {
-      return res.status(400).json({ error: 'Valid tenant and complaint details are required' });
+export interface OperationsComplaintDeps {
+  database?: typeof db;
+  auditTxWriter?: typeof recordAuditTx;
+}
+
+export function createPostComplaintHandler(deps: OperationsComplaintDeps = {}) {
+  const database = deps.database ?? db;
+  const auditTxWriter = deps.auditTxWriter ?? recordAuditTx;
+
+  return async (req: AuthRequest, res: Response) => {
+    try {
+      const user = req.user!;
+      const parsed = createComplaintSchema.safeParse(req.body);
+      if (!parsed.success || !parsed.data.tenantId) {
+        return res.status(400).json({ error: 'Valid tenant and complaint details are required' });
+      }
+
+      const [tenant] = await database
+        .select()
+        .from(schema.tenants)
+        .where(
+          and(eq(schema.tenants.id, parsed.data.tenantId), eq(schema.tenants.organizationId, user.organizationId))
+        )
+        .limit(1);
+      if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
+      if (!canAccessProperty(user, tenant.propertyId)) return res.status(403).json({ error: 'Access denied' });
+
+      let photoFileId: number | null = null;
+      if (isUploadedFileReference(parsed.data.photoUrl)) {
+        photoFileId = parseUploadedFileId(parsed.data.photoUrl);
+        if (photoFileId === null) {
+          return res.status(400).json({ error: 'Invalid complaint photo file URL' });
+        }
+      }
+
+      const txResult = await database.transaction(async (tx) => {
+        if (photoFileId !== null) {
+          const [photoFile] = await tx
+            .select()
+            .from(schema.uploadedFiles)
+            .where(eq(schema.uploadedFiles.id, photoFileId))
+            .for('update')
+            .limit(1);
+          if (
+            !photoFile ||
+            !canAttachUploadedFileReference(user, photoFile, { allowedTenantId: tenant.id })
+          ) {
+            return { denied: true as const };
+          }
+          const [boundFile] = await tx
+            .update(schema.uploadedFiles)
+            .set({ tenantId: photoFile.tenantId ?? tenant.id })
+            .where(
+              and(
+                eq(schema.uploadedFiles.id, photoFileId),
+                eq(schema.uploadedFiles.organizationId, user.organizationId),
+                eq(schema.uploadedFiles.ownerUserId, user.id),
+                eq(schema.uploadedFiles.status, 'READY'),
+                or(isNull(schema.uploadedFiles.tenantId), eq(schema.uploadedFiles.tenantId, tenant.id))
+              )
+            )
+            .returning({ id: schema.uploadedFiles.id });
+          if (!boundFile) {
+            return { conflict: true as const };
+          }
+        }
+
+        const [created] = await tx
+          .insert(schema.complaints)
+          .values({
+            organizationId: user.organizationId,
+            propertyId: tenant.propertyId,
+            tenantId: tenant.id,
+            title: parsed.data.title,
+            category: parsed.data.category,
+            priority: parsed.data.priority,
+            description: parsed.data.description,
+            photoUrl: parsed.data.photoUrl || null,
+            status: 'OPEN',
+          })
+          .returning();
+
+        await auditTxWriter(tx, {
+          organizationId: user.organizationId,
+          actorUserId: user.id,
+          actorName: user.name,
+          actorRole: user.role,
+          action: 'COMPLAINT_CREATED',
+          entityType: 'COMPLAINT',
+          entityId: created.id,
+          metadata: { propertyId: tenant.propertyId, category: created.category, priority: created.priority },
+        });
+
+        return { created };
+      });
+
+      if ('denied' in txResult && txResult.denied) {
+        return res.status(403).json({ error: 'You can only attach your own ready uploaded complaint photos' });
+      }
+      if ('conflict' in txResult && txResult.conflict) {
+        return res.status(409).json({ error: 'Complaint photo is no longer available. Please upload again.' });
+      }
+
+      return res.status(201).json({ complaint: txResult.created });
+    } catch (err) {
+      logServerError('operations.complaint_create_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
+      return res.status(500).json({ error: 'Failed to log complaint' });
     }
+  };
+}
 
-    const [tenant] = await db
-      .select()
-      .from(schema.tenants)
-      .where(
-        and(eq(schema.tenants.id, parsed.data.tenantId), eq(schema.tenants.organizationId, user.organizationId))
-      )
-      .limit(1);
-    if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
-    if (!canAccessProperty(user, tenant.propertyId)) return res.status(403).json({ error: 'Access denied' });
+operationsRouter.post('/complaints', requireAuth, requireRole('OWNER', 'MANAGER'), createPostComplaintHandler());
 
-    const [created] = await db
-      .insert(schema.complaints)
-      .values({
-        organizationId: user.organizationId,
-        propertyId: tenant.propertyId,
-        tenantId: tenant.id,
-        title: parsed.data.title,
-        category: parsed.data.category,
-        priority: parsed.data.priority,
-        description: parsed.data.description,
-        photoUrl: parsed.data.photoUrl || null,
-        status: 'OPEN',
-      })
-      .returning();
-
-    return res.status(201).json({ complaint: created });
-  } catch (err) {
-    console.error('POST /api/complaints error:', err);
-    return res.status(500).json({ error: 'Failed to log complaint' });
-  }
-});
-
-operationsRouter.patch('/complaints/:id', requireAuth, requireRole('OWNER', 'MANAGER'), async (req: AuthRequest, res) => {
+operationsRouter.patch('/complaints/:id', requireAuth, requireRole('OWNER', 'MANAGER'),  async (req: AuthRequest, res) => {
   try {
     const user = req.user!;
     const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id) || id < 1) {
+      return res.status(400).json({ error: 'Invalid complaint ID' });
+    }
     const parsed = updateComplaintSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid update' });
@@ -226,17 +307,28 @@ operationsRouter.patch('/complaints/:id', requireAuth, requireRole('OWNER', 'MAN
       .where(eq(schema.complaints.id, id))
       .returning();
 
+    await logAudit({
+      user,
+      action: 'COMPLAINT_UPDATED',
+      entityType: 'COMPLAINT',
+      entityId: id,
+      metadata: { status: updated.status, priority: updated.priority, assignedToUserId: updated.assignedToUserId },
+    });
+
     return res.json({ complaint: updated });
   } catch (err) {
-    console.error('PATCH /api/complaints/:id error:', err);
+    logServerError('operations.complaint_update_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
     return res.status(500).json({ error: 'Failed to update complaint' });
   }
 });
 
-operationsRouter.post('/complaints/:id/comments', requireAuth, requireRole('OWNER', 'MANAGER'), async (req: AuthRequest, res) => {
+operationsRouter.post('/complaints/:id/comments', requireAuth, requireRole('OWNER', 'MANAGER'),  async (req: AuthRequest, res) => {
   try {
     const user = req.user!;
     const complaintId = Number(req.params.id);
+    if (!Number.isSafeInteger(complaintId) || complaintId < 1) {
+      return res.status(400).json({ error: 'Invalid complaint ID' });
+    }
     const body = String(req.body?.body || '').trim();
     if (body.length < 2) return res.status(400).json({ error: 'Comment text is required' });
 
@@ -260,9 +352,16 @@ operationsRouter.post('/complaints/:id/comments', requireAuth, requireRole('OWNE
       })
       .returning();
 
+    await logAudit({
+      user,
+      action: 'COMPLAINT_COMMENT_ADDED',
+      entityType: 'COMPLAINT',
+      entityId: complaintId,
+    });
+
     return res.status(201).json({ comment });
   } catch (err) {
-    console.error('POST /api/complaints/:id/comments error:', err);
+    logServerError('operations.complaint_comment_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
     return res.status(500).json({ error: 'Failed to post comment' });
   }
 });
@@ -275,7 +374,7 @@ operationsRouter.get('/notices', requireAuth, requireRole('OWNER', 'MANAGER'), a
       db
         .select()
         .from(schema.notices)
-        .where(eq(schema.notices.organizationId, user.organizationId))
+        .where(and(eq(schema.notices.organizationId, user.organizationId), isNull(schema.notices.archivedAt)))
         .orderBy(desc(schema.notices.pinned), desc(schema.notices.createdAt)),
       db
         .select()
@@ -295,12 +394,12 @@ operationsRouter.get('/notices', requireAuth, requireRole('OWNER', 'MANAGER'), a
 
     return res.json({ notices: visible });
   } catch (err) {
-    console.error('GET /api/notices error:', err);
+    logServerError('operations.notices_list_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
     return res.status(500).json({ error: 'Failed to load notices' });
   }
 });
 
-operationsRouter.post('/notices', requireAuth, requireRole('OWNER', 'MANAGER'), async (req: AuthRequest, res) => {
+operationsRouter.post('/notices', requireAuth, requireRole('OWNER', 'MANAGER'),  async (req: AuthRequest, res) => {
   try {
     const user = req.user!;
     const parsed = createNoticeSchema.safeParse(req.body);
@@ -324,21 +423,35 @@ operationsRouter.post('/notices', requireAuth, requireRole('OWNER', 'MANAGER'), 
       })
       .returning();
 
+    await logAudit({
+      user,
+      action: 'NOTICE_PUBLISHED',
+      entityType: 'NOTICE',
+      entityId: created.id,
+      metadata: { propertyId: created.propertyId, pinned: created.pinned },
+    });
+
     return res.status(201).json({ notice: created });
   } catch (err) {
-    console.error('POST /api/notices error:', err);
+    logServerError('operations.notice_create_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
     return res.status(500).json({ error: 'Failed to publish notice' });
   }
 });
 
-operationsRouter.patch('/notices/:id', requireAuth, requireRole('OWNER', 'MANAGER'), async (req: AuthRequest, res) => {
+operationsRouter.patch('/notices/:id', requireAuth, requireRole('OWNER', 'MANAGER'),  async (req: AuthRequest, res) => {
   try {
     const user = req.user!;
     const id = Number(req.params.id);
     const [existing] = await db
       .select()
       .from(schema.notices)
-      .where(and(eq(schema.notices.id, id), eq(schema.notices.organizationId, user.organizationId)))
+      .where(
+        and(
+          eq(schema.notices.id, id),
+          eq(schema.notices.organizationId, user.organizationId),
+          isNull(schema.notices.archivedAt)
+        )
+      )
       .limit(1);
     if (!existing) return res.status(404).json({ error: 'Notice not found' });
     if (!canAccessNoticeScope(user, existing.propertyId)) {
@@ -366,33 +479,62 @@ operationsRouter.patch('/notices/:id', requireAuth, requireRole('OWNER', 'MANAGE
       .where(eq(schema.notices.id, id))
       .returning();
 
+    await logAudit({
+      user,
+      action: 'NOTICE_UPDATED',
+      entityType: 'NOTICE',
+      entityId: id,
+      metadata: { propertyId: updated.propertyId, pinned: updated.pinned },
+    });
+
     return res.json({ notice: updated });
   } catch (err) {
-    console.error('PATCH /api/notices/:id error:', err);
+    logServerError('operations.notice_update_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
     return res.status(500).json({ error: 'Failed to update notice' });
   }
 });
 
-operationsRouter.delete('/notices/:id', requireAuth, requireRole('OWNER', 'MANAGER'), async (req: AuthRequest, res) => {
+operationsRouter.delete('/notices/:id', requireAuth, requireRole('OWNER', 'MANAGER'),  async (req: AuthRequest, res) => {
   try {
     const user = req.user!;
     const id = Number(req.params.id);
     const [existing] = await db
       .select()
       .from(schema.notices)
-      .where(and(eq(schema.notices.id, id), eq(schema.notices.organizationId, user.organizationId)))
+      .where(
+        and(
+          eq(schema.notices.id, id),
+          eq(schema.notices.organizationId, user.organizationId),
+          isNull(schema.notices.archivedAt)
+        )
+      )
       .limit(1);
     if (!existing) return res.status(404).json({ error: 'Notice not found' });
     if (!canAccessNoticeScope(user, existing.propertyId)) {
       return res.status(403).json({ error: 'Access denied' });
     }
 
+    const archivedAt = new Date();
     await db
-      .delete(schema.notices)
-      .where(and(eq(schema.notices.id, id), eq(schema.notices.organizationId, user.organizationId)));
+      .update(schema.notices)
+      .set({ archivedAt, updatedAt: archivedAt })
+      .where(
+        and(
+          eq(schema.notices.id, id),
+          eq(schema.notices.organizationId, user.organizationId),
+          isNull(schema.notices.archivedAt)
+        )
+      );
+    await logAudit({
+      user,
+      action: 'NOTICE_ARCHIVED',
+      entityType: 'NOTICE',
+      entityId: id,
+      metadata: { propertyId: existing.propertyId },
+    });
     return res.json({ ok: true });
   } catch (err) {
-    console.error('DELETE /api/notices/:id error:', err);
+    logServerError('operations.notice_delete_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
     return res.status(500).json({ error: 'Failed to delete notice' });
   }
 });
@@ -427,12 +569,12 @@ operationsRouter.get('/enquiries', requireAuth, requireRole('OWNER', 'MANAGER'),
       })),
     });
   } catch (err) {
-    console.error('GET /api/enquiries error:', err);
+    logServerError('operations.enquiries_list_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
     return res.status(500).json({ error: 'Failed to load enquiries' });
   }
 });
 
-operationsRouter.patch('/enquiries/:id', requireAuth, requireRole('OWNER', 'MANAGER'), async (req: AuthRequest, res) => {
+operationsRouter.patch('/enquiries/:id', requireAuth, requireRole('OWNER', 'MANAGER'),  async (req: AuthRequest, res) => {
   try {
     const user = req.user!;
     const id = Number(req.params.id);
@@ -461,7 +603,7 @@ operationsRouter.patch('/enquiries/:id', requireAuth, requireRole('OWNER', 'MANA
 
     return res.json({ enquiry: updated });
   } catch (err) {
-    console.error('PATCH /api/enquiries/:id error:', err);
+    logServerError('operations.enquiry_update_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
     return res.status(500).json({ error: 'Failed to update enquiry' });
   }
 });
@@ -486,16 +628,7 @@ operationsRouter.get('/expenses', requireAuth, requireRole('OWNER', 'MANAGER'), 
     if (targetIds.length === 0) return res.json({ expenses: [], pnl: [] });
 
     const [expenseRows, invoiceRows, approvedPaymentRows] = await Promise.all([
-      db
-        .select()
-        .from(schema.expenses)
-        .where(
-          and(
-            eq(schema.expenses.organizationId, user.organizationId),
-            inArray(schema.expenses.propertyId, targetIds)
-          )
-        )
-        .orderBy(desc(schema.expenses.expenseDate)),
+      listExpenseLedgerRows(user.organizationId, targetIds),
       db
         .select()
         .from(schema.invoices)
@@ -565,15 +698,15 @@ operationsRouter.get('/expenses', requireAuth, requireRole('OWNER', 'MANAGER'), 
       pnl,
     });
   } catch (err) {
-    console.error('GET /api/expenses error:', err);
+    logServerError('operations.expenses_list_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
     return res.status(500).json({ error: 'Failed to load expenses and P&L' });
   }
 });
 
-operationsRouter.post('/expenses', requireAuth, requireRole('OWNER', 'MANAGER'), async (req: AuthRequest, res) => {
+operationsRouter.post('/expenses', requireAuth, requireRole('OWNER', 'MANAGER'),  async (req: AuthRequest, res) => {
   try {
     const user = req.user!;
-    const parsed = createExpenseSchema.safeParse(req.body);
+    const parsed = createExpenseRequestSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid expense' });
     }
@@ -581,26 +714,96 @@ operationsRouter.post('/expenses', requireAuth, requireRole('OWNER', 'MANAGER'),
       return res.status(403).json({ error: 'Access denied to this property' });
     }
 
-    const [created] = await db
-      .insert(schema.expenses)
-      .values({
-        organizationId: user.organizationId,
-        propertyId: parsed.data.propertyId,
-        category: parsed.data.category,
-        amount: parsed.data.amount,
-        expenseDate: parsed.data.expenseDate,
-        vendor: parsed.data.vendor,
-        note: parsed.data.note,
-        recordedByUserId: user.id,
-      })
-      .returning();
+    const result = await createExpenseRecord({
+      actor: user,
+      expense: parsed.data,
+      idempotencyKey: parsed.data.idempotencyKey,
+    });
+    if (result.kind === 'idempotency-conflict') {
+      return res.status(409).json({ error: 'This expense request key was already used with different details.' });
+    }
 
-    return res.status(201).json({ expense: created });
+    const expense = result.expense;
+    return res.status(result.kind === 'created' ? 201 : 200).json({
+      expense: {
+        id: expense.id,
+        organizationId: expense.organizationId,
+        propertyId: expense.propertyId,
+        category: expense.category,
+        amount: expense.amount,
+        expenseDate: expense.expenseDate,
+        vendor: expense.vendor,
+        note: expense.note,
+        recordedByUserId: expense.recordedByUserId,
+        createdAt: expense.createdAt,
+        updatedAt: expense.updatedAt,
+      },
+      duplicate: result.kind === 'duplicate',
+    });
   } catch (err) {
-    console.error('POST /api/expenses error:', err);
-    return res.status(500).json({ error: 'Failed to log expense' });
+    logServerError('operations.expense_create_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
+    return res.status(500).json({ error: 'Expense outcome may be uncertain. Retry with the same idempotency key.' });
   }
 });
+
+operationsRouter.post(
+  '/expenses/:id/adjustments',
+  requireAuth,
+  requireRole('OWNER', 'MANAGER'),
+  async (req: AuthRequest, res) => {
+    try {
+      const user = req.user!;
+      const expenseId = Number(req.params.id);
+      if (!Number.isSafeInteger(expenseId) || expenseId < 1) {
+        return res.status(404).json({ error: 'Expense not found.' });
+      }
+
+      const parsed = expenseAdjustmentSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid expense adjustment.' });
+      }
+
+      const allowedPropertyIds = getAllowedPropertyIds(user, user.organizationPropertyIds ?? []);
+      const result = await adjustExpense({
+        actor: user,
+        expenseId,
+        allowedPropertyIds,
+        adjustment: parsed.data,
+      });
+      if (result.kind === 'not-found') {
+        return res.status(404).json({ error: 'Expense not found.' });
+      }
+      if (result.kind !== 'created' && result.kind !== 'duplicate') {
+        const messages = {
+          'idempotency-conflict': 'This adjustment request key was already used with different details.',
+          'already-reversed': 'This expense has already been reversed.',
+          'no-change': 'The corrected amount must differ from the current amount.',
+          'no-balance': 'This expense has no remaining amount to reverse.',
+        } as const;
+        return res.status(409).json({ error: messages[result.kind] });
+      }
+
+      const adjustment = result.adjustment;
+      return res.status(result.kind === 'created' ? 201 : 200).json({
+        adjustment: {
+          id: adjustment.id,
+          expenseId: adjustment.expenseId,
+          type: adjustment.adjustmentType,
+          amountDelta: adjustment.amountDelta,
+          targetAmount: adjustment.targetAmount,
+          reason: adjustment.reason,
+          createdByUserId: adjustment.createdByUserId,
+          createdAt: adjustment.createdAt,
+        },
+        currentAmount: result.currentAmount,
+        duplicate: result.kind === 'duplicate',
+      });
+    } catch (err) {
+      logServerError('operations.expense_adjustment_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
+      return res.status(500).json({ error: 'Could not adjust expense. Retry the same request safely.' });
+    }
+  }
+);
 
 operationsRouter.get('/reports/pnl.csv', requireAuth, requireRole('OWNER', 'MANAGER'), async (req: AuthRequest, res) => {
   try {
@@ -626,10 +829,7 @@ operationsRouter.get('/reports/pnl.csv', requireAuth, requireRole('OWNER', 'MANA
     }
 
     const [expenseRows, invoiceRows, approvedPaymentRows] = await Promise.all([
-      db
-        .select()
-        .from(schema.expenses)
-        .where(and(eq(schema.expenses.organizationId, user.organizationId), inArray(schema.expenses.propertyId, targetIds))),
+      listExpenseLedgerRows(user.organizationId, targetIds),
       db
         .select()
         .from(schema.invoices)
@@ -674,339 +874,348 @@ operationsRouter.get('/reports/pnl.csv', requireAuth, requireRole('OWNER', 'MANA
     res.setHeader('Content-Disposition', 'attachment; filename="pgdesk-pnl-report.csv"');
     return res.send(lines.join('\n'));
   } catch (err) {
-    console.error('GET /api/reports/pnl.csv error:', err);
+    logServerError('operations.pnl_csv_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
     return res.status(500).json({ error: 'Failed to export P&L CSV' });
   }
 });
 
 // ---------- SETTINGS & STAFF (OWNER ONLY FOR SENSITIVE CHANGES) ----------
-operationsRouter.get('/settings', requireAuth, async (req: AuthRequest, res) => {
-  const user = req.user!;
-  if (!canAccessOrganizationSettings(user.role)) {
-    return res.status(403).json({ error: 'Insufficient permissions for this action' });
-  }
+export interface SettingsGetDeps {
+  loadOrganization?: (organizationId: number) => Promise<typeof schema.organizations.$inferSelect | undefined>;
+  loadStaff?: (organizationId: number) => Promise<Array<{
+    id: number;
+    name: string;
+    email: string;
+    phone: string | null;
+    role: string;
+    assignedPropertyIds: number[] | null;
+    isActive: boolean;
+  }>>;
+  loadAuditLogs?: (organizationId: number) => Promise<Array<{
+    id: number;
+    actorName: string;
+    actorRole: string;
+    action: string;
+    entityType: string;
+    entityId: string;
+    metadata: unknown;
+    createdAt: Date;
+  }>>;
+  loadProperties?: (organizationId: number) => Promise<Array<{ id: number; name: string }>>;
+  loadCounts?: (organizationId: number) => Promise<{ propertiesCount: number; bedsCount: number }>;
+}
 
-  try {
-    const [org] = await db
-      .select()
-      .from(schema.organizations)
-      .where(eq(schema.organizations.id, user.organizationId))
-      .limit(1);
+export function createGetSettingsHandler(deps: SettingsGetDeps = {}) {
+  const loadOrganization =
+    deps.loadOrganization ??
+    (async (organizationId: number) => {
+      const [org] = await db
+        .select()
+        .from(schema.organizations)
+        .where(eq(schema.organizations.id, organizationId))
+        .limit(1);
+      return org;
+    });
 
-    const staff =
-      user.role === 'OWNER'
-        ? await db
-            .select({
-              id: schema.users.id,
-              name: schema.users.name,
-              email: schema.users.email,
-              phone: schema.users.phone,
-              role: schema.users.role,
-              assignedPropertyIds: schema.users.assignedPropertyIds,
-              isActive: schema.users.isActive,
-            })
-            .from(schema.users)
-            .where(eq(schema.users.organizationId, user.organizationId))
-        : [];
-
-    const auditLogs =
-      user.role === 'OWNER'
-        ? await db
-            .select()
-            .from(schema.auditLogs)
-            .where(eq(schema.auditLogs.organizationId, user.organizationId))
-            .orderBy(desc(schema.auditLogs.createdAt))
-            .limit(20)
-        : [];
-
-    const [[propCountRow], [bedCountRow]] = await Promise.all([
+  const loadStaff =
+    deps.loadStaff ??
+    (async (organizationId: number) =>
       db
-        .select({ total: count() })
+        .select({
+          id: schema.users.id,
+          name: schema.users.name,
+          email: schema.users.email,
+          phone: schema.users.phone,
+          role: schema.users.role,
+          assignedPropertyIds: schema.users.assignedPropertyIds,
+          isActive: schema.users.isActive,
+        })
+        .from(schema.users)
+        .where(eq(schema.users.organizationId, organizationId)));
+
+  const loadAuditLogs =
+    deps.loadAuditLogs ??
+    (async (organizationId: number) =>
+      db
+        .select({
+          id: schema.auditLogs.id,
+          actorName: schema.auditLogs.actorName,
+          actorRole: schema.auditLogs.actorRole,
+          action: schema.auditLogs.action,
+          entityType: schema.auditLogs.entityType,
+          entityId: schema.auditLogs.entityId,
+          metadata: schema.auditLogs.metadata,
+          createdAt: schema.auditLogs.createdAt,
+        })
+        .from(schema.auditLogs)
+        .where(eq(schema.auditLogs.organizationId, organizationId))
+        .orderBy(desc(schema.auditLogs.createdAt))
+        .limit(20));
+
+  const loadProperties =
+    deps.loadProperties ??
+    (async (organizationId: number) =>
+      db
+        .select({ id: schema.properties.id, name: schema.properties.name })
         .from(schema.properties)
-        .where(and(eq(schema.properties.organizationId, user.organizationId), isNull(schema.properties.deletedAt))),
-      db.select({ total: count() }).from(schema.beds).where(eq(schema.beds.organizationId, user.organizationId)),
-    ]);
+        .where(
+          and(
+            eq(schema.properties.organizationId, organizationId),
+            isNull(schema.properties.deletedAt)
+          )
+        ));
 
-    const limits = getActiveEntitlement(org?.planTier, SUBSCRIPTIONS_ENABLED);
-
-    return res.json({
-      organization: org,
-      subscriptionsEnabled: SUBSCRIPTIONS_ENABLED,
-      quota: {
+  const loadCounts =
+    deps.loadCounts ??
+    (async (organizationId: number) => {
+      const [[propCountRow], [bedCountRow]] = await Promise.all([
+        db
+          .select({ total: count() })
+          .from(schema.properties)
+          .where(and(eq(schema.properties.organizationId, organizationId), isNull(schema.properties.deletedAt))),
+        db.select({ total: count() }).from(schema.beds).where(eq(schema.beds.organizationId, organizationId)),
+      ]);
+      return {
         propertiesCount: propCountRow?.total ?? 0,
         bedsCount: bedCountRow?.total ?? 0,
-        limits,
-      },
-      staff: staff.filter((s) => s.role !== 'TENANT'),
-      auditLogs,
+      };
     });
-  } catch (err) {
-    console.error('GET /api/settings error:', err);
-    return res.status(500).json({ error: 'Failed to load settings' });
-  }
-});
 
-operationsRouter.patch('/settings', requireAuth, requireRole('OWNER'), async (req: AuthRequest, res) => {
-  try {
+  return async (req: AuthRequest, res: Response) => {
     const user = req.user!;
-    const parsed = updateSettingsSchema.safeParse(req.body);
-    if (!parsed.success) {
-      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid settings' });
+    if (!canAccessOrganizationSettings(user.role)) {
+      return res.status(403).json({ error: 'Insufficient permissions for this action' });
     }
 
-    const [updated] = await db
-      .update(schema.organizations)
-      .set({
+    try {
+      const org = await loadOrganization(user.organizationId);
+      const staff = user.role === 'OWNER' ? await loadStaff(user.organizationId) : [];
+      const rawAuditLogs = user.role === 'OWNER' ? await loadAuditLogs(user.organizationId) : [];
+      const auditLogs = rawAuditLogs.map((row) =>
+        redactAuditLogForRead({
+          id: row.id,
+          actorName: row.actorName,
+          actorRole: row.actorRole,
+          action: row.action,
+          entityType: row.entityType,
+          entityId: row.entityId,
+          metadata: row.metadata,
+          createdAt: row.createdAt,
+        })
+      );
+
+      const [properties, counts] = await Promise.all([
+        user.role === 'OWNER' ? loadProperties(user.organizationId) : Promise.resolve([]),
+        loadCounts(user.organizationId),
+      ]);
+
+      const subscriptionsEnabled = isSubscriptionsEnabled();
+      const limits = getActiveEntitlement(org?.planTier, subscriptionsEnabled);
+
+      return res.json({
+        organization: org,
+        subscription: org ? resolveSubscriptionAccess(org) : null,
+        subscriptionsEnabled,
+        quota: {
+          propertiesCount: counts.propertiesCount,
+          bedsCount: counts.bedsCount,
+          limits,
+        },
+        properties,
+        staff: staff.filter((s) => s.role !== 'TENANT'),
+        auditLogs,
+      });
+    } catch (err) {
+      logServerError('operations.settings_get_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
+      return res.status(500).json({ error: 'Failed to load settings' });
+    }
+  };
+}
+
+operationsRouter.get('/settings', requireAuth, createGetSettingsHandler());
+
+export interface SettingsPatchDeps {
+  updateOrganization?: (
+    organizationId: number,
+    values: Record<string, unknown>
+  ) => Promise<typeof schema.organizations.$inferSelect | undefined>;
+  recordAudit?: typeof logAudit;
+}
+
+export function createPatchSettingsHandler(deps: SettingsPatchDeps = {}) {
+  const updateOrganization =
+    deps.updateOrganization ??
+    (async (organizationId: number, values: Record<string, unknown>) => {
+      const [updated] = await db
+        .update(schema.organizations)
+        .set(values)
+        .where(eq(schema.organizations.id, organizationId))
+        .returning();
+      return updated;
+    });
+  const recordAudit = deps.recordAudit ?? logAudit;
+
+  return async (req: AuthRequest, res: Response) => {
+    try {
+      const user = req.user!;
+      if (
+        req.body &&
+        typeof req.body === 'object' &&
+        Object.prototype.hasOwnProperty.call(req.body, 'planTier') &&
+        (req.body as Record<string, unknown>).planTier !== undefined
+      ) {
+        return res.status(403).json({
+          error: 'Subscription plan tier can only be updated by platform administration.',
+        });
+      }
+
+      const parsed = updateSettingsSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid settings' });
+      }
+
+      const updated = await updateOrganization(user.organizationId, {
         ...parsed.data,
         updatedAt: new Date(),
-      })
-      .where(eq(schema.organizations.id, user.organizationId))
-      .returning();
+      });
+      if (!updated) {
+        return res.status(404).json({ error: 'Organization not found' });
+      }
 
-    await logAudit({
-      user,
-      action: 'ORG_SETTINGS_UPDATED',
-      entityType: 'ORGANIZATION',
-      entityId: user.organizationId,
-      metadata: {
-        upiId: parsed.data.upiId,
-        lateFeePerDay: parsed.data.lateFeePerDay,
-        gstin: parsed.data.gstin,
-        gstRatePct: parsed.data.gstRatePct,
-        planTier: parsed.data.planTier,
-      },
-    });
+      await recordAudit({
+        user,
+        action: 'ORG_SETTINGS_UPDATED',
+        entityType: 'ORGANIZATION',
+        entityId: user.organizationId,
+        metadata: {
+          upiUpdated: Boolean(parsed.data.upiId?.trim()),
+          gstinUpdated: Boolean(parsed.data.gstin?.trim()),
+          lateFeePerDay: parsed.data.lateFeePerDay,
+          gstRatePct: parsed.data.gstRatePct,
+        },
+      });
 
-    return res.json({ organization: updated });
-  } catch (err) {
-    console.error('PATCH /api/settings error:', err);
-    return res.status(500).json({ error: 'Failed to update organization settings' });
-  }
-});
+      return res.json({ organization: updated });
+    } catch (err) {
+      logServerError('operations.settings_update_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
+      return res.status(500).json({ error: 'Failed to update organization settings' });
+    }
+  };
+}
 
-operationsRouter.post('/staff', requireAuth, requireRole('OWNER'), async (req: AuthRequest, res) => {
+operationsRouter.patch(
+  '/settings',
+  requireAuth,
+  requireRole('OWNER'),
+  createPatchSettingsHandler()
+);
+
+operationsRouter.post('/staff', requireAuth, requireRole('OWNER'),  async (req: AuthRequest, res) => {
   try {
     const user = req.user!;
+    if (!(await checkRateLimit(`staff-invite:${user.id}`, 20, 15 * 60 * 1000))) {
+      return res.status(429).json({ error: 'Too many invitation requests. Please try again later.' });
+    }
     const parsed = inviteStaffSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid staff details' });
     }
 
-    const cleanPhone = parsed.data.phone.replace(/\D/g, '').slice(-10);
-    const [created] = await db
-      .insert(schema.users)
-      .values({
-        organizationId: user.organizationId,
-        name: parsed.data.name,
-        email: parsed.data.email.toLowerCase(),
-        phone: cleanPhone,
-        passwordHash: hashPassword(parsed.data.password),
-        role: parsed.data.role,
-        assignedPropertyIds: parsed.data.assignedPropertyIds,
-        isActive: true,
-      })
-      .returning({
-        id: schema.users.id,
-        name: schema.users.name,
-        email: schema.users.email,
-        phone: schema.users.phone,
-        role: schema.users.role,
-        assignedPropertyIds: schema.users.assignedPropertyIds,
-        isActive: schema.users.isActive,
-      });
-
-    await logAudit({
-      user,
-      action: 'STAFF_INVITED',
-      entityType: 'USER',
-      entityId: created.id,
-      metadata: { email: created.email, role: created.role },
-    });
-
-    return res.status(201).json({ staff: created });
-  } catch (err: any) {
-    if (err?.code === '23505') {
-      return res.status(409).json({ error: 'A user with this email already exists' });
-    }
-    console.error('POST /api/staff error:', err);
-    return res.status(500).json({ error: 'Failed to invite staff member' });
-  }
-});
-
-// ---------- PRIVATE FILE UPLOAD / DOWNLOAD ----------
-operationsRouter.post('/files/upload', requireAuth, async (req: AuthRequest, res) => {
-  try {
-    const user = req.user!;
-    const fileName = String(req.body?.fileName || 'document.jpg');
-    const mimeType = String(req.body?.mimeType || 'image/jpeg');
-    const base64Data = String(req.body?.base64Data || '');
-    const rawFolder = String(req.body?.folder || 'id-docs');
-    const ALLOWED_FOLDERS = ['id-docs', 'complaints', 'receipts', 'properties', 'avatars'] as const;
-    const folder = ALLOWED_FOLDERS.includes(rawFolder as any)
-      ? (rawFolder as (typeof ALLOWED_FOLDERS)[number])
-      : 'id-docs';
-
-    if (!base64Data) {
-      return res.status(400).json({ error: 'File content is required' });
+    const assignedPropertyIds = [...new Set(parsed.data.assignedPropertyIds)];
+    if (assignedPropertyIds.some((id) => !user.organizationPropertyIds?.includes(id))) {
+      return res.status(400).json({ error: 'One or more assigned properties are unavailable.' });
     }
 
-    const saved = await storageService.saveBase64File({
-      fileName,
-      mimeType,
-      base64Data,
-      organizationId: user.organizationId,
-      folder,
-    });
-
-    const [record] = await db
-      .insert(schema.uploadedFiles)
-      .values({
-        organizationId: user.organizationId,
-        ownerUserId: user.id,
-        fileName: saved.fileName,
-        mimeType: saved.mimeType,
-        sizeBytes: saved.sizeBytes,
-        storageKey: saved.storageKey,
-        provider: saved.provider,
-        externalUrl: saved.externalUrl || null,
-        contentBase64: saved.contentBase64 || null,
-        isPrivate: folder === 'id-docs',
-      })
-      .returning();
-
-    return res.status(201).json({
-      file: {
-        id: record.id,
-        url: `/api/files/${record.id}`,
-        fileName: record.fileName,
-        mimeType: record.mimeType,
-        provider: record.provider,
-      },
-    });
-  } catch (err: any) {
-    console.error('POST /api/files/upload error:', err);
-    return res.status(400).json({ error: err.message || 'Upload failed' });
-  }
-});
-
-operationsRouter.get('/files/:id', requireAuth, async (req: AuthRequest, res) => {
-  try {
-    const user = req.user!;
-    const fileId = parseUploadedFileId(`/api/files/${req.params.id}`);
-    if (fileId === null) {
-      return res.status(400).json({ error: 'Invalid file ID' });
-    }
-
-    const [file] = await db
-      .select()
-      .from(schema.uploadedFiles)
-      .where(
-        and(
-          eq(schema.uploadedFiles.id, fileId),
-          eq(schema.uploadedFiles.organizationId, user.organizationId)
-        )
-      )
-      .limit(1);
-
-    if (!file) return res.status(404).json({ error: 'File not found' });
-
-    const linkedRecords: Array<{ userId: number | null; propertyId: number }> = await db
-      .select({ userId: schema.tenants.userId, propertyId: schema.tenants.propertyId })
-      .from(schema.uploadedFiles)
-      .innerJoin(schema.tenants, eq(schema.tenants.id, schema.uploadedFiles.tenantId))
-      .where(
-        and(
-          eq(schema.uploadedFiles.id, file.id),
-          eq(schema.uploadedFiles.organizationId, user.organizationId),
-          eq(schema.tenants.organizationId, user.organizationId),
-          isNull(schema.tenants.deletedAt)
-        )
-      );
-
-    if (!file.isPrivate && user.role !== 'OWNER') {
-      const [complaintRecords, paymentRecords, properties] = await Promise.all([
+    if (isSubscriptionsEnabled()) {
+      const now = new Date();
+      const [[org], [activeManagerCountRow], [pendingManagerInviteCountRow]] = await Promise.all([
         db
-          .select({ userId: schema.tenants.userId, propertyId: schema.complaints.propertyId })
-          .from(schema.complaints)
-          .innerJoin(
-            schema.tenants,
-            and(
-              eq(schema.tenants.id, schema.complaints.tenantId),
-              eq(schema.tenants.organizationId, schema.complaints.organizationId),
-              eq(schema.tenants.propertyId, schema.complaints.propertyId),
-              isNull(schema.tenants.deletedAt)
-            )
-          )
+          .select()
+          .from(schema.organizations)
+          .where(eq(schema.organizations.id, user.organizationId))
+          .limit(1),
+        db
+          .select({ total: count() })
+          .from(schema.users)
           .where(
             and(
-              eq(schema.complaints.organizationId, user.organizationId),
-              eq(schema.complaints.photoUrl, `/api/files/${file.id}`)
+              eq(schema.users.organizationId, user.organizationId),
+              eq(schema.users.role, 'MANAGER'),
+              eq(schema.users.isActive, true)
             )
           ),
         db
-          .select({ userId: schema.tenants.userId, propertyId: schema.invoices.propertyId })
-          .from(schema.payments)
-          .innerJoin(
-            schema.invoices,
-            and(
-              eq(schema.invoices.id, schema.payments.invoiceId),
-              eq(schema.invoices.organizationId, schema.payments.organizationId),
-              eq(schema.invoices.tenantId, schema.payments.tenantId)
-            )
-          )
-          .innerJoin(
-            schema.tenants,
-            and(
-              eq(schema.tenants.id, schema.payments.tenantId),
-              eq(schema.tenants.organizationId, schema.payments.organizationId),
-              eq(schema.tenants.propertyId, schema.invoices.propertyId),
-              isNull(schema.tenants.deletedAt)
-            )
-          )
+          .select({ total: count() })
+          .from(schema.invitations)
           .where(
             and(
-              eq(schema.payments.organizationId, user.organizationId),
-              eq(schema.payments.screenshotUrl, `/api/files/${file.id}`)
-            )
-          ),
-        db
-          .select({ id: schema.properties.id, photos: schema.properties.photos })
-          .from(schema.properties)
-          .where(
-            and(
-              eq(schema.properties.organizationId, user.organizationId),
-              isNull(schema.properties.deletedAt)
+              eq(schema.invitations.organizationId, user.organizationId),
+              eq(schema.invitations.role, 'MANAGER'),
+              isNull(schema.invitations.acceptedAt),
+              isNull(schema.invitations.revokedAt),
+              isNull(schema.invitations.expiredAt),
+              gt(schema.invitations.expiresAt, now)
             )
           ),
       ]);
-
-      linkedRecords.push(...complaintRecords, ...paymentRecords);
-      linkedRecords.push(
-        ...properties
-          .filter((property) => property.photos.includes(`/api/files/${file.id}`))
-          .map((property) => ({ userId: null, propertyId: property.id }))
-      );
-    }
-
-    if (!canAccessUploadedFile(user, file, linkedRecords)) {
-      return res.status(403).json({ error: 'Access denied to file' });
-    }
-
-    if ((file.provider === 'gcs' || file.provider === 's3') && storageService.getSignedDownloadUrl) {
-      const signedUrl = await storageService.getSignedDownloadUrl(file.storageKey, 600);
-      if (signedUrl) {
-        return res.redirect(302, signedUrl);
+      const managerLimit = checkPlanManagerLimit({
+        planTier: org?.planTier,
+        currentManagers:
+          (activeManagerCountRow?.total ?? 0) + (pendingManagerInviteCountRow?.total ?? 0),
+        managersToAdd: 1,
+        subscription: org ?? null,
+        now,
+      });
+      if (!managerLimit.allowed) {
+        return res.status(managerLimit.subscriptionBlocked ? 402 : 403).json({
+          error: managerLimit.message,
+          ...(managerLimit.subscriptionBlocked
+            ? { code: 'SUBSCRIPTION_REQUIRED', subscriptionStatus: managerLimit.subscriptionStatus }
+            : { code: 'PLAN_LIMIT_EXCEEDED' }),
+        });
       }
     }
 
-    const buffer = await storageService.readFileBuffer(file.storageKey, file.contentBase64);
-    if (!buffer) return res.status(404).json({ error: 'File content unavailable' });
+    const created = await createInvitation({
+      organizationId: user.organizationId,
+      createdByUserId: user.id,
+      actorName: user.name,
+      actorRole: user.role,
+      name: parsed.data.name,
+      email: parsed.data.email,
+      phone: parsed.data.phone?.replace(/\D/g, '').slice(-10) || null,
+      role: 'MANAGER',
+      assignedPropertyIds,
+    });
 
-    res.setHeader('Content-Type', file.mimeType);
-    res.setHeader('Content-Disposition', `inline; filename="${file.fileName}"`);
-    return res.send(buffer);
+    try {
+      const delivery = await deliverInvitation({
+        name: parsed.data.name,
+        email: parsed.data.email,
+        role: 'MANAGER',
+        token: created.token,
+      });
+      return res.status(202).json({
+        invitationId: created.invitation.id,
+        message: 'Manager invitation issued.',
+        ...(delivery.invitationUrl ? { invitationUrl: delivery.invitationUrl } : {}),
+      });
+    } catch (deliveryError) {
+      await revokeInvitation({
+        invitationId: created.invitation.id,
+        organizationId: user.organizationId,
+        actorUserId: user.id,
+        actorName: user.name,
+        actorRole: user.role,
+      });
+      logServerError('operations.staff_invitation_delivery_failed', deliveryError, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
+      return res.status(503).json({ error: 'Invitation delivery is unavailable. Please try again later.' });
+    }
   } catch (err) {
-    console.error('GET /api/files/:id error:', err);
-    return res.status(500).json({ error: 'Failed to retrieve file' });
+    if (err instanceof InvitationConflictError) {
+      return res.status(err.status).json({ error: err.message });
+    }
+    logServerError('operations.staff_invite_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
+    return res.status(500).json({ error: 'Failed to issue staff invitation' });
   }
 });

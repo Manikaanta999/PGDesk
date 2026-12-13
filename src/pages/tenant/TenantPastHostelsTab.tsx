@@ -55,7 +55,7 @@ export function TenantPastHostelsTab({ pastStays }: TenantPastHostelsTabProps) {
                   <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
                     <div>
                       <div className="flex items-center gap-2 text-xs font-semibold text-slate-500 dark:text-slate-400">
-                        <Building2 className="h-3.5 w-3.5 text-teal-700 dark:text-teal-400" />
+                        <Building2 className="h-3.5 w-3.5 text-[#065F46] dark:text-emerald-400" />
                         <span>Completed Stay · Moved Out</span>
                       </div>
                       <h2 className="mt-1 font-display text-lg font-bold text-slate-900 dark:text-white">
@@ -159,7 +159,7 @@ export function TenantPastHostelsTab({ pastStays }: TenantPastHostelsTabProps) {
                                         `Receipt-${inv.invoiceNumber}.pdf`
                                       ).catch((e) => showToast(e.message || 'Could not download receipt', 'error'))
                                     }
-                                    className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 font-semibold text-teal-700 hover:bg-slate-50 dark:border-slate-700 dark:text-teal-400 dark:hover:bg-slate-800"
+                                    className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 font-semibold text-[#065F46] hover:bg-slate-50 dark:border-slate-700 dark:text-emerald-400 dark:hover:bg-slate-800"
                                   >
                                     <Download className="h-3.5 w-3.5" />
                                     <span>Download Receipt PDF</span>

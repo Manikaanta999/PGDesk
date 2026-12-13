@@ -1,12 +1,14 @@
+import { Select } from '../../components/ui/Select';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Mail, MessageCircle, Phone, UserPlus } from 'lucide-react';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
+import { ErrorRetryCard } from '../../components/ui/ErrorRetryCard';
 import { useLanguage } from '../../context/LanguageContext';
 import { useToast } from '../../context/ToastContext';
 import { apiFetch } from '../../lib/api';
 import { formatEnquiryStage } from '../../lib/dashboardHelpers';
-import { formatDateIN, formatIndianPhone } from '../../lib/format';
+import { formatDateIN, formatIndianPhone, isExternalMessagingDisabled } from '../../lib/format';
 
 interface EnquiryItem {
   id: number;
@@ -39,8 +41,10 @@ export function LeadsPage() {
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [draftNotes, setDraftNotes] = useState<Record<number, string>>({});
   const [savingId, setSavingId] = useState<number | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const loadEnquiries = useCallback(async () => {
+    setLoadError(null);
     try {
       const res = await apiFetch<{ enquiries: EnquiryItem[] }>('/api/enquiries');
       setEnquiries(res.enquiries);
@@ -50,7 +54,9 @@ export function LeadsPage() {
       });
       setDraftNotes(map);
     } catch (err: any) {
-      showToast(err.message || 'Failed to load enquiries', 'error');
+      const msg = err.message || 'Failed to load enquiries';
+      setLoadError(msg);
+      showToast(msg, 'error');
     }
   }, [showToast]);
 
@@ -95,7 +101,7 @@ export function LeadsPage() {
   };
 
   const buildWhatsAppLeadUrl = (lead: EnquiryItem) => {
-    if (!lead.phone) return '';
+    if (isExternalMessagingDisabled() || !lead.phone) return '';
     const cleanPhone = lead.phone.replace(/\D/g, '').slice(-10);
     if (!cleanPhone) return '';
     const text = `Hello ${lead.name}, thank you for enquiring about ${lead.propertyName}. Let us know when you would like to visit the hostel.`;
@@ -109,7 +115,7 @@ export function LeadsPage() {
       title={tHeading('heading.pageEnquiries')}
       breadcrumb="Home / Room Enquiries"
       actions={
-        <select
+        <Select
           aria-label="Filter enquiries by stage"
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value)}
@@ -121,10 +127,17 @@ export function LeadsPage() {
               {formatEnquiryStage(st)} ({stageCounts[st]})
             </option>
           ))}
-        </select>
+        </Select>
       }
     >
       <div className="space-y-6">
+        {loadError && (
+          <ErrorRetryCard
+            title="Could not load room enquiries"
+            message={loadError}
+            onRetry={() => void loadEnquiries()}
+          />
+        )}
         {/* 5 Stage Count Cards */}
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
           {STAGES.map((stage) => {
@@ -136,7 +149,7 @@ export function LeadsPage() {
                 onClick={() => setStatusFilter((prev) => (prev === stage ? 'ALL' : stage))}
                 className={`rounded-xl border p-4 text-left transition-colors ${
                   active
-                    ? 'border-teal-700 bg-teal-50/40 dark:border-teal-500 dark:bg-teal-950/20'
+                    ? 'border-teal-700 bg-emerald-50/40 dark:border-teal-500 dark:bg-teal-950/20'
                     : 'border-slate-200 bg-white hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900'
                 }`}
               >
@@ -166,7 +179,7 @@ export function LeadsPage() {
                 >
                   <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
                     <div>
-                      <p className="text-xs font-medium text-teal-700 dark:text-teal-400">
+                      <p className="text-xs font-medium text-[#065F46] dark:text-emerald-400">
                         {lead.propertyName} · {lead.preferredRoomType} Sharing · Received {formatDateIN(lead.createdAt)}
                       </p>
                       <h2 className="mt-1 font-display text-lg font-semibold text-slate-900 dark:text-white">
@@ -204,16 +217,18 @@ export function LeadsPage() {
                             <Phone className="h-3.5 w-3.5" />
                             <span>Call</span>
                           </a>
-                          <a
-                            href={buildWhatsAppLeadUrl(lead)}
-                            target="_blank"
-                            rel="noreferrer"
-                            aria-label={`WhatsApp ${lead.name}`}
-                            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
-                          >
-                            <MessageCircle className="h-3.5 w-3.5 text-teal-700 dark:text-teal-400" />
-                            <span>WhatsApp</span>
-                          </a>
+                          {!isExternalMessagingDisabled() && (
+                            <a
+                              href={buildWhatsAppLeadUrl(lead)}
+                              target="_blank"
+                              rel="noreferrer"
+                              aria-label={`WhatsApp ${lead.name}`}
+                              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                            >
+                              <MessageCircle className="h-3.5 w-3.5 text-[#065F46] dark:text-emerald-400" />
+                              <span>WhatsApp</span>
+                            </a>
+                          )}
                         </>
                       )}
                       {lead.status !== 'CONVERTED_TO_STUDENT' && lead.status !== 'REJECTED' && (
@@ -225,13 +240,13 @@ export function LeadsPage() {
                               `/dashboard/tenants?new=1&enquiryId=${lead.id}&name=${encodeURIComponent(lead.name)}&phone=${encodeURIComponent(lead.phone || '')}&email=${encodeURIComponent(lead.email || '')}&propertyId=${lead.propertyId}`
                             )
                           }
-                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
+                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#065F46] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
                         >
                           <UserPlus className="h-3.5 w-3.5" />
                           <span>Approve &amp; Create Student</span>
                         </button>
                       )}
-                      <select
+                      <Select
                         aria-label={`Pipeline stage for ${lead.name}`}
                         disabled={isSaving}
                         value={lead.status}
@@ -245,7 +260,7 @@ export function LeadsPage() {
                             {formatEnquiryStage(st)}
                           </option>
                         ))}
-                      </select>
+                      </Select>
                     </div>
                   </div>
 

@@ -1,21 +1,22 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import { Select } from '../../components/ui/Select';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
-  Check,
   Copy,
   Download,
   FileText,
   IndianRupee,
-  KeyRound,
   Link2,
   LogOut,
+  MoveRight,
   Pencil,
   ShieldCheck,
   Unlink,
   X,
 } from 'lucide-react';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
+import { AccessibleModal } from '../../components/ui/AccessibleModal';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { ApiError, apiFetch, downloadAuthorizedFile } from '../../lib/api';
@@ -29,20 +30,19 @@ import {
   formatTenantStatus,
   validatePaymentAmount,
 } from '../../lib/dashboardHelpers';
-import { formatDateIN, formatIndianPhone, formatINR, formatMonthYear } from '../../lib/format';
+import { formatDateIN, formatIndianPhone, formatINR, formatMonthYear, formatTitleCase } from '../../lib/format';
 import { getKycStatusLabel, getMoveOutRequestLabel } from '../../lib/studentPortalHelpers';
 
 interface TenantDetailResponse {
   tenant: {
     id: number;
+    propertyId: number;
     name: string;
     phone: string | null;
     email: string | null;
     userId?: number | null;
     accountLinkStatus?: string;
     linkedAt?: string | null;
-    linkRequestedAt?: string | null;
-    linkCodeExpiresAt?: string | null;
     dateOfBirth: string | null;
     idType: string;
     idNumberMasked: string;
@@ -63,7 +63,6 @@ interface TenantDetailResponse {
     depositDeductions: number;
     depositSettlementNote: string | null;
   };
-  linkRequester?: { id: number; name: string; email: string } | null;
   property: { id: number; name: string } | null;
   bed: { id: number; bedLabel: string } | null;
   room: { id: number; roomNumber: string; roomType: string; isAc: boolean } | null;
@@ -109,6 +108,8 @@ interface TenantDetailResponse {
 export function TenantDetailPage() {
   const { id } = useParams<{ id: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
+  const { user } = useAuth();
+  const isOwner = user?.role === 'OWNER';
   const { showToast } = useToast();
   const [data, setData] = useState<TenantDetailResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -118,15 +119,22 @@ export function TenantDetailPage() {
   const [deductions, setDeductions] = useState(0);
   const [note, setNote] = useState('Room inspection completed; keys & biometric tag returned.');
   const [processingMoveOut, setProcessingMoveOut] = useState(false);
+  const [transferOpen, setTransferOpen] = useState(false);
+  const [transferBusy, setTransferBusy] = useState(false);
+  const [transferProperties, setTransferProperties] = useState<Array<{ id: number; name: string }>>([]);
+  const [transferPropertyId, setTransferPropertyId] = useState('');
+  const [transferBedId, setTransferBedId] = useState('');
+  const [transferBeds, setTransferBeds] = useState<Array<{ id: number; label: string }>>([]);
+  const [transferBedsLoading, setTransferBedsLoading] = useState(false);
+  const transferBedsRequestId = useRef(0);
 
   const [editOpen, setEditOpen] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
   const [kycUpdating, setKycUpdating] = useState(false);
   const [reviewingReqId, setReviewingReqId] = useState<number | null>(null);
-  const [generatedLinkCode, setGeneratedLinkCode] = useState<string | null>(null);
-  const [generatingLinkCode, setGeneratingLinkCode] = useState(false);
   const [decidingLink, setDecidingLink] = useState(false);
-  const [copiedLinkCode, setCopiedLinkCode] = useState(false);
+  const [invitingTenant, setInvitingTenant] = useState(false);
+  const [invitationUrl, setInvitationUrl] = useState<string | null>(null);
 
   const [payInvoiceTarget, setPayInvoiceTarget] = useState<{
     id: number;
@@ -142,6 +150,7 @@ export function TenantDetailPage() {
   const [editForm, setEditForm] = useState({
     name: '',
     phone: '',
+    email: '',
     dateOfBirth: '',
     occupation: '',
     companyOrCollege: '',
@@ -149,6 +158,8 @@ export function TenantDetailPage() {
     emergencyContactName: '',
     emergencyContactRelation: '',
     emergencyContactPhone: '',
+    monthlyRent: 6000,
+    securityDeposit: 0,
     idType: 'Aadhaar' as 'Aadhaar' | 'PAN' | 'Passport' | 'Driving License' | 'College ID',
     idNumberMasked: '',
   });
@@ -175,18 +186,111 @@ export function TenantDetailPage() {
     }
   }, [id, refreshSession, showToast]);
 
+  const loadTransferBeds = async (propertyId: number) => {
+    const requestId = ++transferBedsRequestId.current;
+    setTransferBedsLoading(true);
+    setTransferBeds([]);
+    try {
+      const result = await apiFetch<{
+        floors: Array<{
+          rooms: Array<{
+            roomNumber: string;
+            beds: Array<{ id: number; bedLabel: string; status: string; tenant: unknown }>;
+          }>;
+        }>;
+      }>(`/api/properties/${propertyId}/bed-map`);
+      if (requestId === transferBedsRequestId.current) {
+        setTransferBeds(
+          result.floors.flatMap((floor) =>
+            floor.rooms.flatMap((room) =>
+              room.beds
+                .filter((bed) => bed.status === 'VACANT' && bed.tenant === null)
+                .map((bed) => ({ id: bed.id, label: `Room ${room.roomNumber} · ${bed.bedLabel}` }))
+            )
+          )
+        );
+      }
+    } catch (error: any) {
+      if (requestId === transferBedsRequestId.current) {
+        showToast(error.message || 'Could not load available beds.', 'error');
+      }
+    } finally {
+      if (requestId === transferBedsRequestId.current) setTransferBedsLoading(false);
+    }
+  };
+
+  const openTransfer = async () => {
+    try {
+      const result = await apiFetch<{ properties: Array<{ id: number; name: string }> }>('/api/properties');
+      setTransferProperties(result.properties);
+      setTransferPropertyId(String(tenant.propertyId));
+      setTransferBedId('');
+      setTransferOpen(true);
+      await loadTransferBeds(tenant.propertyId);
+    } catch (error: any) {
+      showToast(error.message || 'Could not load transfer options.', 'error');
+    }
+  };
+
+  const handleTransferSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const targetBedId = Number(transferBedId);
+    if (!Number.isSafeInteger(targetBedId) || targetBedId < 1) {
+      showToast('Choose an available bed.', 'error');
+      return;
+    }
+    setTransferBusy(true);
+    try {
+      await apiFetch(`/api/tenants/${tenant.id}/transfer`, {
+        method: 'POST',
+        body: JSON.stringify({ targetBedId }),
+      });
+      showToast('Tenant transferred. Existing invoices and payments remain in their original property ledger.');
+      setTransferOpen(false);
+      await loadDetail();
+    } catch (error: any) {
+      showToast(error.message || 'Tenant transfer could not be completed.', 'error');
+    } finally {
+      setTransferBusy(false);
+    }
+  };
+
   useEffect(() => {
     loadDetail();
   }, [loadDetail]);
 
   useEffect(() => {
-    if (!data || searchParams.get('moveOut') !== '1') return;
-    if (data.tenant.status !== 'LEFT') {
-      setMoveOutOpen(true);
+    if (!data) return;
+    if (searchParams.get('moveOut') === '1') {
+      if (data.tenant.status !== 'LEFT') {
+        setMoveOutOpen(true);
+      }
+      const next = new URLSearchParams(searchParams);
+      next.delete('moveOut');
+      setSearchParams(next, { replace: true });
+    } else if (searchParams.get('edit') === '1') {
+      const t = data.tenant;
+      setEditForm({
+        name: t.name,
+        phone: t.phone || '',
+        email: t.email || '',
+        dateOfBirth: t.dateOfBirth || '',
+        occupation: t.occupation || '',
+        companyOrCollege: t.companyOrCollege || '',
+        permanentAddress: t.permanentAddress || '',
+        emergencyContactName: t.emergencyContactName || '',
+        emergencyContactRelation: t.emergencyContactRelation || '',
+        emergencyContactPhone: t.emergencyContactPhone || '',
+        monthlyRent: t.monthlyRent ?? 6000,
+        securityDeposit: t.securityDeposit ?? 0,
+        idType: (t.idType as any) || 'Aadhaar',
+        idNumberMasked: t.idNumberMasked || '',
+      });
+      setEditOpen(true);
+      const next = new URLSearchParams(searchParams);
+      next.delete('edit');
+      setSearchParams(next, { replace: true });
     }
-    const next = new URLSearchParams(searchParams);
-    next.delete('moveOut');
-    setSearchParams(next, { replace: true });
   }, [data, searchParams, setSearchParams]);
 
   if (loading) {
@@ -211,7 +315,7 @@ export function TenantDetailPage() {
             <button
               type="button"
               onClick={loadDetail}
-              className="inline-flex min-h-[44px] items-center rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800"
+              className="inline-flex min-h-[44px] items-center rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B]"
             >
               Try Again
             </button>
@@ -229,7 +333,6 @@ export function TenantDetailPage() {
 
   const {
     tenant,
-    linkRequester,
     property,
     bed,
     room,
@@ -249,6 +352,7 @@ export function TenantDetailPage() {
     setEditForm({
       name: tenant.name,
       phone: tenant.phone || '',
+      email: tenant.email || '',
       dateOfBirth: tenant.dateOfBirth || '',
       occupation: tenant.occupation || '',
       companyOrCollege: tenant.companyOrCollege || '',
@@ -256,6 +360,8 @@ export function TenantDetailPage() {
       emergencyContactName: tenant.emergencyContactName || '',
       emergencyContactRelation: tenant.emergencyContactRelation || '',
       emergencyContactPhone: tenant.emergencyContactPhone || '',
+      monthlyRent: tenant.monthlyRent ?? 6000,
+      securityDeposit: tenant.securityDeposit ?? 0,
       idType: (tenant.idType as any) || 'Aadhaar',
       idNumberMasked: tenant.idNumberMasked || '',
     });
@@ -325,38 +431,32 @@ export function TenantDetailPage() {
     }
   };
 
-  const handleGenerateLinkCode = async () => {
-    setGeneratingLinkCode(true);
+  const handleInviteTenant = async () => {
+    setInvitingTenant(true);
     try {
-      const res = await apiFetch<{ linkCode: string; message?: string }>(`/api/tenants/${tenant.id}/invite-link`, {
+      const res = await apiFetch<{ message?: string; invitationUrl?: string }>(
+        `/api/invitations/tenants/${tenant.id}`,
+        {
         method: 'POST',
-      });
-      setGeneratedLinkCode(res.linkCode);
-      setCopiedLinkCode(false);
-      showToast(res.message || 'One-time link code generated');
-      await loadDetail();
+        }
+      );
+      showToast(res.message || 'Invitation issued');
+      setInvitationUrl(res.invitationUrl ?? null);
     } catch (err: any) {
-      showToast(err.message || 'Could not generate link code', 'error');
+      showToast(err.message || 'Could not issue portal invitation', 'error');
     } finally {
-      setGeneratingLinkCode(false);
+      setInvitingTenant(false);
     }
   };
 
-  const handleLinkDecision = async (decision: 'APPROVE' | 'REJECT' | 'UNLINK') => {
+  const handleUnlinkTenant = async () => {
     setDecidingLink(true);
     try {
-      await apiFetch(`/api/tenants/${tenant.id}/link-decision`, {
+      await apiFetch(`/api/tenants/${tenant.id}/unlink`, {
         method: 'POST',
-        body: JSON.stringify({ decision }),
       });
-      showToast(
-        decision === 'APPROVE'
-          ? 'Student account linked'
-          : decision === 'REJECT'
-            ? 'Link request rejected'
-            : 'Student account unlinked'
-      );
-      setGeneratedLinkCode(null);
+      showToast('Student portal account unlinked');
+      setInvitationUrl(null);
       await loadDetail();
     } catch (err: any) {
       showToast(err.message || 'Could not update link status', 'error');
@@ -365,14 +465,13 @@ export function TenantDetailPage() {
     }
   };
 
-  const handleCopyLinkCode = async () => {
-    if (!generatedLinkCode) return;
+  const handleCopyInvitationUrl = async () => {
+    if (!invitationUrl) return;
     try {
-      await navigator.clipboard.writeText(generatedLinkCode);
-      setCopiedLinkCode(true);
-      showToast('Student link code copied');
+      await navigator.clipboard.writeText(invitationUrl);
+      showToast('Invitation link copied');
     } catch {
-      showToast('Copy failed — select and copy code manually', 'error');
+      showToast('Could not copy invitation link', 'error');
     }
   };
 
@@ -445,8 +544,8 @@ export function TenantDetailPage() {
 
   return (
     <DashboardLayout
-      title={tenant.name}
-      breadcrumb={`Home / Students / ${tenant.name}`}
+      title={formatTitleCase(tenant.name)}
+      breadcrumb={`Home / Students / ${formatTitleCase(tenant.name)}`}
       actions={
         <div className="flex flex-wrap items-center gap-2">
           <Link
@@ -467,8 +566,18 @@ export function TenantDetailPage() {
           {tenant.status !== 'LEFT' && (
             <button
               type="button"
+              onClick={() => void openTransfer()}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              <MoveRight className="h-3.5 w-3.5" />
+              <span>Transfer Bed / Property</span>
+            </button>
+          )}
+          {tenant.status !== 'LEFT' && (
+            <button
+              type="button"
               onClick={() => setMoveOutOpen(true)}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-teal-700 dark:hover:bg-teal-800"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-[#065F46] dark:hover:bg-[#064E3B]"
             >
               <LogOut className="h-3.5 w-3.5" />
               <span>Move-Out &amp; Settle Deposit</span>
@@ -483,7 +592,7 @@ export function TenantDetailPage() {
           <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
             <div className="flex items-start justify-between">
               <div>
-                <h2 className="font-display text-lg font-semibold">{tenant.name}</h2>
+                <h2 className="font-display text-lg font-semibold">{formatTitleCase(tenant.name)}</h2>
                 <p className="text-xs text-slate-500">
                   {tenant.occupation} {tenant.companyOrCollege ? `· ${tenant.companyOrCollege}` : ''}
                 </p>
@@ -608,7 +717,7 @@ export function TenantDetailPage() {
                         showToast(e.message || 'Could not open KYC document', 'error')
                       )
                     }
-                    className="mt-1 inline-flex items-center gap-1 text-teal-700 hover:underline dark:text-teal-400"
+                    className="mt-1 inline-flex items-center gap-1 text-[#065F46] hover:underline dark:text-emerald-400"
                   >
                     <FileText className="h-3.5 w-3.5" />
                     <span>Open Private KYC Document</span>
@@ -620,7 +729,7 @@ export function TenantDetailPage() {
                       type="button"
                       disabled={kycUpdating}
                       onClick={() => handleKycStatusChange('VERIFIED')}
-                      className="rounded-lg bg-teal-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
+                      className="rounded-lg bg-[#065F46] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
                     >
                       Mark Verified
                     </button>
@@ -668,106 +777,70 @@ export function TenantDetailPage() {
           <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <Link2 className="h-4 w-4 text-teal-700 dark:text-teal-400" />
+                <Link2 className="h-4 w-4 text-[#065F46] dark:text-emerald-400" />
                 <h3 className="font-display text-sm font-semibold">Student Portal Account Link</h3>
               </div>
-              <span className="text-xs font-semibold text-teal-700 dark:text-teal-400">
+              <span className="text-xs font-semibold text-[#065F46] dark:text-emerald-400">
                 {formatAccountLinkStatus(tenant.accountLinkStatus)}
               </span>
             </div>
 
             <div className="mt-3 space-y-3 text-xs">
-              {tenant.userId ? (
-                <>
-                  <p className="text-slate-600 dark:text-slate-400">
-                    Linked to a student portal account{tenant.linkedAt ? ` on ${formatDateIN(tenant.linkedAt)}` : ''}. The
-                    student can view their room, rent bills, notices, and complaints (read-only for rent terms).
-                  </p>
-                  <button
-                    type="button"
-                    disabled={decidingLink}
-                    onClick={() => handleLinkDecision('UNLINK')}
-                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-red-200 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-60 dark:border-red-900 dark:text-red-400 dark:hover:bg-red-950/30"
-                  >
-                    <Unlink className="h-3.5 w-3.5" />
-                    <span>{decidingLink ? 'Unlinking...' : 'Unlink Student Account'}</span>
-                  </button>
-                </>
+              <p className="text-slate-600 dark:text-slate-400">
+                {tenant.userId
+                  ? `Linked to a student portal account${tenant.linkedAt ? ` on ${formatDateIN(tenant.linkedAt)}` : ''}.`
+                  : tenant.email
+                    ? `An invitation will be sent to ${tenant.email}. The email link verifies the address and can only activate this resident record.`
+                    : 'Add an email address to this resident record before sending a portal invitation.'}
+              </p>
+              {!isOwner ? (
+                <p className="text-slate-500 dark:text-slate-400">
+                  Only the hostel owner can send portal invitations or unlink student accounts.
+                </p>
+              ) : tenant.userId ? (
+                <button
+                  type="button"
+                  disabled={decidingLink}
+                  onClick={handleUnlinkTenant}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-red-200 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-60 dark:border-red-900 dark:text-red-400 dark:hover:bg-red-950/30"
+                >
+                  <Unlink className="h-3.5 w-3.5" />
+                  <span>{decidingLink ? 'Unlinking...' : 'Unlink Student Account'}</span>
+                </button>
               ) : (
-                <>
-                  <p className="text-slate-600 dark:text-slate-400">
-                    Student login accounts are optional. Share a one-time link code or approve a student&apos;s request
-                    to connect their account to this stay.
-                  </p>
-
-                  {linkRequester && (
-                    <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-3 dark:border-amber-900/60 dark:bg-amber-950/20">
-                      <p className="font-semibold text-amber-900 dark:text-amber-200">
-                        Pending Link Request
-                      </p>
-                      <p className="mt-1 text-slate-700 dark:text-slate-300">
-                        {linkRequester.name} (<span className="font-mono">{linkRequester.email}</span>)
-                      </p>
-                      {tenant.linkRequestedAt && (
-                        <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                          Requested {formatDateIN(tenant.linkRequestedAt)}
-                        </p>
-                      )}
-                      <div className="mt-2.5 flex flex-wrap gap-2">
-                        <button
-                          type="button"
-                          disabled={decidingLink}
-                          onClick={() => handleLinkDecision('APPROVE')}
-                          className="rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
-                        >
-                          Approve Link
-                        </button>
-                        <button
-                          type="button"
-                          disabled={decidingLink}
-                          onClick={() => handleLinkDecision('REJECT')}
-                          className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-red-400"
-                        >
-                          Reject
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  {generatedLinkCode && (
-                    <div className="rounded-lg border border-teal-200 bg-teal-50/70 p-3 dark:border-teal-900/60 dark:bg-teal-950/30">
-                      <p className="font-semibold text-teal-900 dark:text-teal-200">
-                        One-Time Student Link Code
-                      </p>
-                      <div className="mt-1.5 flex items-center justify-between gap-2 rounded border border-teal-200 bg-white px-2.5 py-2 dark:border-teal-800 dark:bg-slate-950">
-                        <code className="font-mono text-xs font-bold text-slate-900 dark:text-white">
-                          {generatedLinkCode}
-                        </code>
-                        <button
-                          type="button"
-                          onClick={handleCopyLinkCode}
-                          className="inline-flex items-center gap-1 rounded border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-                        >
-                          {copiedLinkCode ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
-                          <span>{copiedLinkCode ? 'Copied' : 'Copy'}</span>
-                        </button>
-                      </div>
-                      <p className="mt-1.5 text-[11px] text-teal-800 dark:text-teal-300">
-                        Valid for 7 days. Student can redeem this in their Student Portal.
-                      </p>
-                    </div>
-                  )}
-
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    disabled={generatingLinkCode}
-                    onClick={handleGenerateLinkCode}
-                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                    disabled={invitingTenant || !tenant.email}
+                    onClick={handleInviteTenant}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#065F46] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
                   >
-                    <KeyRound className="h-3.5 w-3.5 text-teal-700 dark:text-teal-400" />
-                    <span>{generatingLinkCode ? 'Generating...' : 'Generate One-Time Link Code'}</span>
+                    {invitingTenant ? 'Sending...' : 'Create / Send Invite Link'}
                   </button>
-                </>
+                  {!tenant.email && (
+                    <button
+                      type="button"
+                      onClick={openEditModal}
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                      <span>Add Email First</span>
+                    </button>
+                  )}
+                </div>
+              )}
+              {invitationUrl && (
+                <div className="flex gap-2 rounded-lg border border-teal-200 bg-emerald-50 p-3 dark:border-teal-900/60 dark:bg-teal-950/30">
+                  <input readOnly value={invitationUrl} aria-label="Invitation link" className="min-w-0 flex-1 rounded border border-slate-200 bg-white px-2 py-1 text-[11px] dark:border-slate-700 dark:bg-slate-950" />
+                  <button
+                    type="button"
+                    aria-label="Copy invitation link"
+                    onClick={handleCopyInvitationUrl}
+                    className="rounded border border-slate-200 px-2 dark:border-slate-700"
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               )}
             </div>
           </div>
@@ -827,7 +900,7 @@ export function TenantDetailPage() {
                             setLeaveDate(req.requestedLeaveDate);
                             setMoveOutOpen(true);
                           }}
-                          className="rounded-lg bg-teal-700 px-3 py-1.5 font-semibold text-white hover:bg-teal-800"
+                          className="rounded-lg bg-[#065F46] px-3 py-1.5 font-semibold text-white hover:bg-[#064E3B]"
                         >
                           Approve &amp; Settle Move-Out
                         </button>
@@ -892,7 +965,7 @@ export function TenantDetailPage() {
                               <button
                                 type="button"
                                 onClick={() => openInvoicePayModal(inv)}
-                                className="inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-teal-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-teal-800 whitespace-nowrap"
+                                className="inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-[#065F46] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[#064E3B] whitespace-nowrap"
                               >
                                 <IndianRupee className="h-3 w-3" />
                                 <span>Record Pay</span>
@@ -908,7 +981,7 @@ export function TenantDetailPage() {
                                   ).catch((e) => showToast(e.message || 'Download failed', 'error'))
                                 }
                                 aria-label={`Download PDF receipt for ${inv.invoiceNumber}`}
-                                className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-teal-700 hover:bg-slate-50 dark:border-slate-700 dark:text-teal-400 dark:hover:bg-slate-800"
+                                className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-[#065F46] hover:bg-slate-50 dark:border-slate-700 dark:text-emerald-400 dark:hover:bg-slate-800"
                               >
                                 <Download className="h-3.5 w-3.5" />
                                 <span>PDF</span>
@@ -975,7 +1048,7 @@ export function TenantDetailPage() {
                                   <button
                                     type="button"
                                     onClick={() => openInvoicePayModal(inv)}
-                                    className="rounded-lg bg-teal-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-teal-800 whitespace-nowrap"
+                                    className="rounded-lg bg-[#065F46] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[#064E3B] whitespace-nowrap"
                                   >
                                     Record Pay
                                   </button>
@@ -990,7 +1063,7 @@ export function TenantDetailPage() {
                                       ).catch((e) => showToast(e.message || 'Download failed', 'error'))
                                     }
                                     aria-label={`Download PDF receipt for ${inv.invoiceNumber}`}
-                                    className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:underline dark:text-teal-400"
+                                    className="inline-flex items-center gap-1 text-xs font-medium text-[#065F46] hover:underline dark:text-emerald-400"
                                   >
                                     <Download className="h-3.5 w-3.5" />
                                     <span>PDF</span>
@@ -1061,9 +1134,88 @@ export function TenantDetailPage() {
         </div>
       </div>
 
+      {transferOpen && (
+        <AccessibleModal
+          open
+          busy={transferBusy}
+          onClose={() => setTransferOpen(false)}
+          ariaLabel="Transfer Bed / Property"
+        >
+          <form
+            onSubmit={handleTransferSubmit}
+            className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900"
+          >
+            <div className="flex items-center justify-between pb-4">
+              <h3 className="font-display text-lg font-semibold">Transfer Bed / Property</h3>
+              <button type="button" onClick={() => setTransferOpen(false)} aria-label="Close transfer">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="mb-4 text-xs text-slate-500 dark:text-slate-400">
+              The tenant and financial record IDs stay unchanged. Existing invoices and payments remain assigned to the property where they were created.
+            </p>
+            <label className="block text-xs font-medium">
+              Destination property
+              <Select
+                required
+                value={transferPropertyId}
+                onChange={(event) => {
+                  const propertyId = Number(event.target.value);
+                  setTransferPropertyId(event.target.value);
+                  setTransferBedId('');
+                  if (Number.isSafeInteger(propertyId) && propertyId > 0) void loadTransferBeds(propertyId);
+                }}
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+              >
+                {transferProperties.map((property) => (
+                  <option key={property.id} value={property.id}>{property.name}</option>
+                ))}
+              </Select>
+            </label>
+            <label className="mt-4 block text-xs font-medium">
+              Available destination bed
+              <Select
+                name="targetBedId"
+                required
+                value={transferBedId}
+                onChange={(event) => setTransferBedId(event.target.value)}
+                disabled={transferBedsLoading || transferBeds.length === 0}
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950"
+              >
+                <option value="" disabled>
+                  {transferBedsLoading ? 'Loading beds...' : transferBeds.length ? 'Select a bed' : 'No available beds'}
+                </option>
+                {transferBeds.map((bed) => <option key={bed.id} value={bed.id}>{bed.label}</option>)}
+              </Select>
+            </label>
+            <div className="mt-6 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setTransferOpen(false)}
+                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium dark:border-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={transferBusy || transferBedsLoading || transferBeds.length === 0}
+                className="rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white disabled:opacity-60"
+              >
+                {transferBusy ? 'Transferring...' : 'Confirm transfer'}
+              </button>
+            </div>
+          </form>
+        </AccessibleModal>
+      )}
+
       {/* Move-Out & Deposit Settlement Modal */}
       {moveOutOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4" role="dialog" aria-modal="true">
+        <AccessibleModal
+          open
+          busy={processingMoveOut}
+          onClose={() => setMoveOutOpen(false)}
+          ariaLabel="Move-Out and Deposit Settlement"
+        >
           <form
             onSubmit={handleMoveOutSubmit}
             className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900"
@@ -1091,7 +1243,7 @@ export function TenantDetailPage() {
                 </div>
                 <div className="flex justify-between border-t border-slate-200 pt-2 text-sm font-bold dark:border-slate-800">
                   <span>{settlement.netRefundable > 0 ? 'Net Refundable to Tenant' : 'Net Payable by Tenant'}</span>
-                  <span className="font-mono text-teal-700 dark:text-teal-400">
+                  <span className="font-mono text-[#065F46] dark:text-emerald-400">
                     {formatINR(settlement.netRefundable || settlement.netPayableByTenant)}
                   </span>
                 </div>
@@ -1139,18 +1291,23 @@ export function TenantDetailPage() {
               <button
                 type="submit"
                 disabled={processingMoveOut}
-                className="rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
+                className="rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
               >
                 {processingMoveOut ? 'Finalizing...' : 'Confirm Move-Out & Vacate Bed'}
               </button>
             </div>
           </form>
-        </div>
+        </AccessibleModal>
       )}
 
       {/* Edit Profile & KYC Modal */}
       {editOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4" role="dialog" aria-modal="true">
+        <AccessibleModal
+          open
+          busy={savingEdit}
+          onClose={() => setEditOpen(false)}
+          ariaLabel="Edit Resident Details and KYC"
+        >
           <form
             onSubmit={handleEditSubmit}
             className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900"
@@ -1180,6 +1337,41 @@ export function TenantDetailPage() {
                   className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                 />
               </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium">
+                  Student Email {tenant.userId ? '(Unlink portal account before changing)' : '(Used for Portal Invite Link)'}
+                </label>
+                <input
+                  type="email"
+                  disabled={Boolean(tenant.userId)}
+                  value={editForm.email}
+                  onChange={(e) => setEditForm({ ...editForm, email: e.target.value })}
+                  placeholder="student@example.com"
+                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium">Monthly Rent (₹)</label>
+                <input
+                  type="number"
+                  min={1000}
+                  max={200000}
+                  value={editForm.monthlyRent}
+                  onChange={(e) => setEditForm({ ...editForm, monthlyRent: Number(e.target.value) })}
+                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium">Security Deposit (₹)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={500000}
+                  value={editForm.securityDeposit}
+                  onChange={(e) => setEditForm({ ...editForm, securityDeposit: Number(e.target.value) })}
+                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                />
+              </div>
               <div>
                 <label className="block text-xs font-medium">Date of Birth</label>
                 <input
@@ -1207,7 +1399,7 @@ export function TenantDetailPage() {
               </div>
               <div>
                 <label className="block text-xs font-medium">ID Document Type</label>
-                <select
+                <Select
                   value={editForm.idType}
                   onChange={(e) => setEditForm({ ...editForm, idType: e.target.value as any })}
                   className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
@@ -1217,7 +1409,7 @@ export function TenantDetailPage() {
                   <option value="Passport">Passport</option>
                   <option value="Driving License">Driving License</option>
                   <option value="College ID">College ID</option>
-                </select>
+                </Select>
               </div>
               <div>
                 <label className="block text-xs font-medium">Masked ID Number</label>
@@ -1273,18 +1465,23 @@ export function TenantDetailPage() {
               <button
                 type="submit"
                 disabled={savingEdit}
-                className="rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
+                className="rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
               >
                 {savingEdit ? 'Saving...' : 'Save Changes'}
               </button>
             </div>
           </form>
-        </div>
+        </AccessibleModal>
       )}
 
       {/* Record Payment Modal */}
       {payInvoiceTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4" role="dialog" aria-modal="true">
+        <AccessibleModal
+          open
+          busy={savingPayment}
+          onClose={() => setPayInvoiceTarget(null)}
+          ariaLabel="Record Payment"
+        >
           <form
             onSubmit={handleRecordInvoicePayment}
             className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900"
@@ -1316,7 +1513,7 @@ export function TenantDetailPage() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium">Payment Method *</label>
-                  <select
+                  <Select
                     value={payMethod}
                     onChange={(e) => setPayMethod(e.target.value as any)}
                     className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
@@ -1325,7 +1522,7 @@ export function TenantDetailPage() {
                     <option value="CASH">Cash</option>
                     <option value="BANK">Bank / IMPS</option>
                     <option value="ONLINE">Online</option>
-                  </select>
+                  </Select>
                 </div>
                 <div>
                   <label className="block text-xs font-medium">Payment Date *</label>
@@ -1359,13 +1556,13 @@ export function TenantDetailPage() {
               <button
                 type="submit"
                 disabled={savingPayment}
-                className="rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
+                className="rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
               >
                 {savingPayment ? 'Saving...' : 'Save Payment'}
               </button>
             </div>
           </form>
-        </div>
+        </AccessibleModal>
       )}
     </DashboardLayout>
   );

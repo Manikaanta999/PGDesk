@@ -1,0 +1,330 @@
+import crypto from 'node:crypto';
+import { eq } from 'drizzle-orm';
+import { Response, Router } from 'express';
+import { z } from 'zod';
+import { db, schema } from '../../db/index.ts';
+import { PLATFORM_ORG_SLUG } from '../../lib/platformAuth.ts';
+import { checkRateLimit } from '../../lib/security.ts';
+import {
+  platformOrganizationInvitationSchema,
+  platformOwnerInvitationSchema,
+} from '../../lib/validation.ts';
+import { AuthRequest, requireAuth, requirePlatformAdmin } from '../../middleware/auth.ts';
+import {
+  createInvitation,
+  deliverInvitation,
+  revokeInvitation,
+} from '../invitations.ts';
+import {
+  createPricingPreviewHandler,
+  createPricingPublicationChallengeHandler,
+  createPricingPublishHandler,
+  createPricingRetireHandler,
+  createPricingVersionDetailsHandler,
+  createPricingVersionDraftHandler,
+  createPricingVersionHistoryHandler,
+  updatePricingVersionDraftHandler,
+} from './platformPricingVersions.ts';
+import { createOrganizationDirectoryHandler } from './platformOrganizationDirectory.ts';
+import { createOrganizationDetailsHandler } from './platformOrganizationDetails.ts';
+import { platformDemoLeadsRouter } from './platformDemoLeads.ts';
+import { platformBusinessRouter } from './platformBusiness.ts';
+import { platformCouponsRouter } from './platformCoupons.ts';
+import { createOrganizationEditHandler, createOrganizationLifecycleHandler, createOwnerStatusHandler, createPilotConversionHandler } from './platformOrganizationOperations.ts';
+import { createPlatformInvitationListHandler } from './platformInvitations.ts';
+import { createPlatformNotificationPricingHandlers } from './platformNotificationPricing.ts';
+import { createPlatformNotificationCommerceHandlers } from './platformNotificationCommerce.ts';
+import { createPlatformNotificationReconciliationHandlers } from './platformNotificationReconciliation.ts';
+import { reconcileSubscriptionRefundStatus } from '../subscriptionBilling.ts';
+import { getSubscriptionPaymentAdapter } from '../paymentAdapter.ts';
+import { NotificationWalletRechargeError, reconcileNotificationWalletRechargeRefund, requestNotificationWalletRechargeRefund } from '../notificationWalletRecharge.ts';
+import { logServerError } from '../safeLogger.ts';
+
+export const platformRouter = Router();
+
+platformRouter.use(requireAuth, requirePlatformAdmin);
+platformRouter.use('/demo-leads', platformDemoLeadsRouter);
+platformRouter.use('/business', platformBusinessRouter);
+platformRouter.use('/coupons', platformCouponsRouter);
+platformRouter.get('/pricing-versions', createPricingVersionHistoryHandler());
+platformRouter.get('/organizations', createOrganizationDirectoryHandler());
+platformRouter.get('/invitations', createPlatformInvitationListHandler());
+const notificationPricingHandlers = createPlatformNotificationPricingHandlers();
+const notificationCommerceHandlers = createPlatformNotificationCommerceHandlers();
+const notificationReconciliationHandlers = createPlatformNotificationReconciliationHandlers();
+platformRouter.get('/notification-pricing', notificationPricingHandlers.list);
+platformRouter.post('/notification-pricing', notificationPricingHandlers.create);
+platformRouter.patch('/notification-pricing/:ruleId/status', notificationPricingHandlers.setActive);
+platformRouter.get('/notification-commerce', notificationCommerceHandlers.list);
+platformRouter.post('/notification-commerce/wallet-adjustments', notificationCommerceHandlers.adjust);
+platformRouter.get('/notification-commerce/reconciliation', notificationReconciliationHandlers.preview);
+platformRouter.post('/notification-commerce/reconciliation/actions', notificationReconciliationHandlers.correct);
+platformRouter.post('/notification-commerce/recharges/:id/refund', async(req:AuthRequest,res)=>{
+  const rechargeId=Number(req.params.id);if(!Number.isSafeInteger(rechargeId)||rechargeId<1)return res.status(400).json({error:'Invalid recharge ID.'});
+  try{const [order]=await db.select({provider:schema.notificationWalletRechargeOrders.provider}).from(schema.notificationWalletRechargeOrders).where(eq(schema.notificationWalletRechargeOrders.id,rechargeId)).limit(1);if(!order)return res.status(404).json({error:'Notification wallet recharge not found.'});if(!['PAYTM','RAZORPAY','SANDBOX'].includes(order.provider))return res.status(409).json({error:'Recharge provider is not supported for refunds.'});const result=await requestNotificationWalletRechargeRefund({rechargeId,reason:typeof req.body?.reason==='string'?req.body.reason:'',amountPaiseInput:req.body?.amountPaise,actorUserId:req.user!.id,adapter:getSubscriptionPaymentAdapter(order.provider as 'PAYTM'|'RAZORPAY'|'SANDBOX')});return res.status(result.replay?200:202).json({status:result.status,replay:result.replay});}
+  catch(error){if(error instanceof NotificationWalletRechargeError)return res.status(error.statusCode).json({code:error.code,error:error.message});logServerError('platform.notification_wallet_refund_failed',error,{req,res,actorId:req.user?.id,organizationId:req.user?.organizationId,context:{rechargeId}});return res.status(500).json({error:'Notification wallet refund request failed.'});}
+});
+platformRouter.post('/notification-commerce/recharges/:id/refund/reconcile', async(req:AuthRequest,res)=>{
+  const rechargeId=Number(req.params.id);if(!Number.isSafeInteger(rechargeId)||rechargeId<1)return res.status(400).json({error:'Invalid recharge ID.'});
+  try{const [recharge]=await db.select({provider:schema.notificationWalletRechargeOrders.provider}).from(schema.notificationWalletRechargeOrders).where(eq(schema.notificationWalletRechargeOrders.id,rechargeId)).limit(1);if(!recharge)return res.status(404).json({error:'Notification wallet recharge not found.'});if(!['PAYTM','RAZORPAY','SANDBOX'].includes(recharge.provider))return res.status(409).json({error:'Recharge provider is not supported for reconciliation.'});const order=await reconcileNotificationWalletRechargeRefund({rechargeId,adapter:getSubscriptionPaymentAdapter(recharge.provider as 'PAYTM'|'RAZORPAY'|'SANDBOX')});return res.json({status:order?.status??'UNKNOWN',refundedAt:order?.refundedAt??null});}
+  catch(error){if(error instanceof NotificationWalletRechargeError)return res.status(error.statusCode).json({code:error.code,error:error.message});logServerError('platform.notification_wallet_refund_reconcile_failed',error,{req,res,actorId:req.user?.id,organizationId:req.user?.organizationId,context:{rechargeId}});return res.status(503).json({error:'Notification wallet refund remains unresolved.'});}
+});
+platformRouter.post('/subscription-refunds/:providerRefundId/reconcile', async (req: AuthRequest, res) => {
+  const providerRefundId = String(req.params.providerRefundId ?? '').trim();
+  if (!/^[A-Za-z0-9_-]{1,50}$/.test(providerRefundId)) return res.status(400).json({ error: 'Invalid refund reference.' });
+  try {
+    const [refund] = await db.select({ provider: schema.subscriptionRefunds.provider })
+      .from(schema.subscriptionRefunds)
+      .where(eq(schema.subscriptionRefunds.providerRefundId, providerRefundId)).limit(1);
+    if (!refund || !['SANDBOX', 'RAZORPAY', 'PAYTM'].includes(refund.provider)) return res.status(404).json({ error: 'Subscription refund not found.' });
+    const result = await reconcileSubscriptionRefundStatus({
+      provider: refund.provider as 'SANDBOX' | 'RAZORPAY' | 'PAYTM',
+      providerRefundId,
+      actor: { id: req.user!.id, name: req.user!.name, role: 'ADMIN' },
+      requestId: typeof res.locals?.requestId === 'string' ? res.locals.requestId : undefined,
+    });
+    return res.json({ status: result.refund.status, changed: result.changed, invoiceStatus: result.invoice.status, paidPaise: String(result.invoice.paidPaise) });
+  } catch (error) {
+    if (error instanceof Error && 'statusCode' in error && typeof error.statusCode === 'number') {
+      return res.status(error.statusCode).json({ error: error.message });
+    }
+    logServerError('platform.subscription_refund_reconcile_failed', error, {
+      req,
+      res,
+      actorId: req.user?.id,
+      organizationId: req.user?.organizationId,
+    });
+    return res.status(500).json({ error: 'Refund reconciliation is unavailable.' });
+  }
+});
+platformRouter.get('/organizations/:organizationId', createOrganizationDetailsHandler());
+platformRouter.patch('/organizations/:organizationId', createOrganizationEditHandler());
+platformRouter.post('/organizations/:organizationId/suspend', createOrganizationLifecycleHandler('suspend'));
+platformRouter.post('/organizations/:organizationId/reactivate', createOrganizationLifecycleHandler('reactivate'));
+platformRouter.post('/organizations/:organizationId/convert-pilot-to-customer', createPilotConversionHandler());
+platformRouter.patch('/organizations/:organizationId/owners/:ownerId', createOwnerStatusHandler());
+platformRouter.post('/pricing-versions/preview', createPricingPreviewHandler());
+platformRouter.get('/pricing-versions/:versionId', createPricingVersionDetailsHandler());
+platformRouter.post('/pricing-versions', createPricingVersionDraftHandler());
+platformRouter.patch('/pricing-versions/:versionId', updatePricingVersionDraftHandler());
+platformRouter.post(
+  '/pricing-versions/:versionId/publication-challenge',
+  createPricingPublicationChallengeHandler()
+);
+platformRouter.post('/pricing-versions/:versionId/publish', createPricingPublishHandler());
+platformRouter.post('/pricing-versions/:versionId/retire', createPricingRetireHandler());
+
+function createOrganizationSlug(name: string): string {
+  const base = name
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '') || 'organization';
+  return `${base}-${crypto.randomBytes(4).toString('hex')}`;
+}
+
+function normalizeOptionalPhone(phone?: string): string {
+  return phone?.replace(/\D/g, '').slice(-10) || '';
+}
+
+async function deliverOwnerInvitation(
+  invitation: Awaited<ReturnType<typeof createInvitation>>,
+  name: string,
+  email: string,
+  res: Response
+) {
+  try {
+    const delivery = await deliverInvitation({
+      name,
+      email,
+      role: 'OWNER',
+      token: invitation.token,
+    });
+    return delivery;
+  } catch (err) {
+    await revokeInvitation({
+      invitationId: invitation.invitation.id,
+      organizationId: invitation.organization.id,
+      actorUserId: invitation.invitation.createdByUserId!,
+      actorName: 'Platform Super Admin',
+      actorRole: 'ADMIN',
+    });
+    logServerError('platform.owner_invitation_delivery_failed', err, {
+      res,
+      organizationId: invitation.organization.id,
+      context: { invitationId: invitation.invitation.id },
+    });
+    res.status(503).json({ error: 'Invitation delivery is unavailable. Please try again later.' });
+    return null;
+  }
+}
+
+platformRouter.post('/organizations', async (req: AuthRequest, res: Response) => {
+  const actor = req.user!;
+  try {
+    if (!(await checkRateLimit(`platform-invites:${actor.id}`, 20, 15 * 60 * 1000))) {
+      return res.status(429).json({ error: 'Too many invitation requests. Please try again later.' });
+    }
+    const parsed = platformOrganizationInvitationSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid organization invitation.' });
+    }
+    const onboardingIdempotencyKey = req.header('idempotency-key')?.trim() || null;
+    if (onboardingIdempotencyKey && (onboardingIdempotencyKey.length < 8 || onboardingIdempotencyKey.length > 128)) {
+      return res.status(400).json({ error: 'Idempotency-Key must contain 8–128 characters.' });
+    }
+
+    const organizationName = parsed.data.organizationName.trim();
+    const subscriptionStartedAt = new Date();
+    const isPilot = parsed.data.pilotEntitlement;
+    const invitation = await createInvitation({
+      organization: {
+        name: organizationName,
+        slug: createOrganizationSlug(organizationName),
+        commercialClassification: isPilot ? 'PILOT' : 'CUSTOMER',
+        onboardingIdempotencyKey,
+        upiPayeeName: organizationName,
+        planTier: 'STARTER',
+        phone: normalizeOptionalPhone(parsed.data.ownerPhone),
+        email: parsed.data.ownerEmail.trim().toLowerCase(),
+        address: '',
+        lateFeePerDay: 0,
+        subscriptionStatus: 'PILOT',
+        trialStartedAt: null,
+        trialEndsAt: null,
+        pilotEntitlement: isPilot,
+        subscriptionUpdatedAt: subscriptionStartedAt,
+      },
+      createdByUserId: actor.id,
+      actorName: actor.name,
+      actorRole: 'ADMIN',
+      name: parsed.data.ownerName,
+      email: parsed.data.ownerEmail,
+      phone: parsed.data.ownerPhone,
+      role: 'OWNER',
+    });
+    const delivery = await deliverOwnerInvitation(
+      invitation,
+      parsed.data.ownerName,
+      parsed.data.ownerEmail,
+      res
+    );
+    if (!delivery) return;
+
+    return res.status(201).json({
+      organization: {
+        id: invitation.organization.id,
+        name: invitation.organization.name,
+        slug: invitation.organization.slug,
+        subscriptionStatus: invitation.organization.subscriptionStatus,
+        trialEndsAt: invitation.organization.trialEndsAt,
+        pilotEntitlement: invitation.organization.pilotEntitlement,
+      },
+      message: 'Organization created and its owner invitation issued.',
+      ...(delivery.invitationUrl ? { invitationUrl: delivery.invitationUrl } : {}),
+    });
+  } catch (err) {
+    logServerError('platform.organization_create_failed', err, {
+      req,
+      res,
+      actorId: actor.id,
+      organizationId: actor.organizationId,
+    });
+    return res.status(500).json({ error: 'Organization could not be created.' });
+  }
+});
+
+platformRouter.post('/organizations/:organizationId/owner-invitations', async (req: AuthRequest, res: Response) => {
+  const actor = req.user!;
+  try {
+    if (!(await checkRateLimit(`platform-invites:${actor.id}`, 20, 15 * 60 * 1000))) {
+      return res.status(429).json({ error: 'Too many invitation requests. Please try again later.' });
+    }
+    const parsed = platformOwnerInvitationSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid owner invitation.' });
+    }
+
+    const organizationId = Number(req.params.organizationId);
+    if (!Number.isSafeInteger(organizationId) || organizationId < 1) {
+      return res.status(404).json({ error: 'Organization not found.' });
+    }
+
+    const [organization] = await db
+      .select()
+      .from(schema.organizations)
+      .where(eq(schema.organizations.id, organizationId))
+      .limit(1);
+    if (!organization || organization.slug === PLATFORM_ORG_SLUG) {
+      return res.status(404).json({ error: 'Organization not found.' });
+    }
+
+    const invitation = await createInvitation({
+      organizationId: organization.id,
+      createdByUserId: actor.id,
+      actorName: actor.name,
+      actorRole: 'ADMIN',
+      name: parsed.data.name,
+      email: parsed.data.email,
+      phone: parsed.data.phone,
+      role: 'OWNER',
+    });
+    const delivery = await deliverOwnerInvitation(invitation, parsed.data.name, parsed.data.email, res);
+    if (!delivery) return;
+
+    return res.status(202).json({
+      message: 'If eligible, an owner invitation has been sent.',
+      ...(delivery.invitationUrl ? { invitationUrl: delivery.invitationUrl } : {}),
+    });
+  } catch (err) {
+    logServerError('platform.owner_invitation_issue_failed', err, {
+      req,
+      res,
+      actorId: actor.id,
+      organizationId: actor.organizationId,
+    });
+    if (err instanceof Error && err.message.includes('account already exists')) {
+      return res.status(409).json({ error: err.message });
+    }
+    return res.status(500).json({ error: 'Owner invitation could not be issued.' });
+  }
+});
+
+platformRouter.post('/invitations/:invitationId/revoke', async (req: AuthRequest, res: Response) => {
+  const actor = req.user!;
+  const parsedReason = z.object({ reason: z.string().trim().min(3).max(500) }).strict().safeParse(req.body);
+  if (!parsedReason.success) return res.status(400).json({ error: 'A revocation reason of at least 3 characters is required.' });
+  const invitationId = Number(req.params.invitationId);
+  if (!Number.isSafeInteger(invitationId) || invitationId < 1) {
+    return res.status(404).json({ error: 'Invitation not found.' });
+  }
+
+  try {
+    const [invitation] = await db
+      .select({ id: schema.invitations.id, organizationId: schema.invitations.organizationId })
+      .from(schema.invitations)
+      .where(eq(schema.invitations.id, invitationId))
+      .limit(1);
+    if (!invitation) return res.status(404).json({ error: 'Invitation not found.' });
+
+    const revoked = await revokeInvitation({
+      invitationId,
+      organizationId: invitation.organizationId,
+      actorUserId: actor.id,
+      actorName: actor.name,
+      actorRole: 'ADMIN',
+      reason: parsedReason.data.reason,
+    });
+    if (!revoked) return res.status(404).json({ error: 'Invitation not found.' });
+    return res.status(204).end();
+  } catch (err) {
+    logServerError('platform.invitation_revoke_failed', err, {
+      req,
+      res,
+      actorId: actor.id,
+      organizationId: actor.organizationId,
+      context: { invitationId },
+    });
+    return res.status(500).json({ error: 'Invitation could not be revoked.' });
+  }
+});

@@ -1,0 +1,4 @@
+ALTER TABLE "invitations" DROP CONSTRAINT "invitations_tenant_id_tenants_id_fk";--> statement-breakpoint
+CREATE UNIQUE INDEX "tenants_id_org_idx" ON "tenants" USING btree ("id","organization_id");--> statement-breakpoint
+ALTER TABLE "invitations" ADD CONSTRAINT "invitations_tenant_org_fk" FOREIGN KEY ("tenant_id","organization_id") REFERENCES "public"."tenants"("id","organization_id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "invitations" ADD CONSTRAINT "invitations_role_scope_check" CHECK ("invitations"."role" IN ('OWNER', 'MANAGER', 'TENANT') AND (("invitations"."role" = 'TENANT') = ("invitations"."tenant_id" IS NOT NULL)));

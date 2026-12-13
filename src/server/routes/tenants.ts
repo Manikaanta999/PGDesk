@@ -1,16 +1,20 @@
 import { Router } from 'express';
-import { and, desc, eq, inArray, isNull, or } from 'drizzle-orm';
+import { and, asc, count, desc, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import { db, schema } from '../../db/index.ts';
 import {
   calculateAdmissionInvoice,
   calculateDepositSettlement,
+  checkPlanFeatureAccess,
+  checkPlanTenantLimit,
   deriveInvoiceStatus,
   reconcileInvoiceWithPayments,
 } from '../../lib/billing.ts';
+import { isSubscriptionsEnabled } from '../../lib/entitlements.ts';
 import {
   createTenantSchema,
   moveOutTenantSchema,
   ownerMoveOutReviewSchema,
+  transferTenantSchema,
   updateTenantProfileSchema,
 } from '../../lib/validation.ts';
 import {
@@ -22,12 +26,15 @@ import {
 } from '../../middleware/auth.ts';
 import {
   canAssociateTenantDocument,
-  canLinkAdmissionUser,
+  canAttachUploadedFileReference,
+  isUploadedFileReference,
   parseUploadedFileId,
   resolvePropertyFilter,
 } from './authorization.ts';
-import { logAudit } from '../audit.ts';
+import { logAudit, recordAuditTx } from '../audit.ts';
 import { allocateNextFyInvoiceNumber } from '../billingEngine.ts';
+import { isLogbookAutomationActive } from '../logbookSetupPolicy.ts';
+import { logServerError } from '../safeLogger.ts';
 
 class AdmissionHttpError extends Error {
   status: number;
@@ -220,14 +227,22 @@ tenantsRouter.get('/', requireAuth, requireRole('OWNER', 'MANAGER'), async (req:
 
     return res.json({ tenants: items, total, page, pageSize });
   } catch (err) {
-    console.error('GET /api/tenants error:', err);
+    logServerError('tenants.list_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
     return res.status(500).json({ error: 'Failed to load tenants' });
   }
 });
 
-tenantsRouter.post('/', requireAuth, requireRole('OWNER', 'MANAGER'), async (req: AuthRequest, res) => {
+tenantsRouter.post('/', requireAuth, requireRole('OWNER', 'MANAGER'),  async (req: AuthRequest, res) => {
   try {
     const user = req.user!;
+    if (
+      req.body?.paymentOption === 'PAYMENT_RECEIVED' ||
+      (req.body?.initialPaymentAmount !== undefined && Number(req.body.initialPaymentAmount) > 0)
+    ) {
+      return res.status(400).json({
+        error: 'Admission cannot record rent payments. Submit and review rent from the billing workflow after admission.',
+      });
+    }
     const parsed = createTenantSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid tenant data' });
@@ -250,6 +265,117 @@ tenantsRouter.post('/', requireAuth, requireRole('OWNER', 'MANAGER'), async (req
     }
 
     const result = await db.transaction(async (tx) => {
+      // Serialize admission requests within an organization so the idempotency key,
+      // tenant, invoice, and audit record are committed as one logical operation.
+      const [lockedOrganization] = await tx
+        .select()
+        .from(schema.organizations)
+        .where(eq(schema.organizations.id, user.organizationId))
+        .for('update')
+        .limit(1);
+      if (!lockedOrganization) throw new AdmissionHttpError(404, 'Organization not found.');
+
+      const [priorAdmission] = await tx
+        .select({ entityId: schema.auditLogs.entityId, metadata: schema.auditLogs.metadata })
+        .from(schema.auditLogs)
+        .where(
+          and(
+            eq(schema.auditLogs.organizationId, user.organizationId),
+            eq(schema.auditLogs.action, 'TENANT_ONBOARDED'),
+            eq(schema.auditLogs.entityType, 'TENANT'),
+            sql`${schema.auditLogs.metadata}->>'idempotencyKey' = ${data.idempotencyKey}`
+          )
+        )
+        .limit(1);
+      if (priorAdmission) {
+        const tenantId = Number(priorAdmission.entityId);
+        const invoiceId = Number(priorAdmission.metadata.invoiceId);
+        const [existingTenant] = await tx
+          .select()
+          .from(schema.tenants)
+          .where(and(eq(schema.tenants.id, tenantId), eq(schema.tenants.organizationId, user.organizationId)))
+          .limit(1);
+        const [existingBed] = existingTenant?.bedId
+          ? await tx.select().from(schema.beds).where(
+              and(
+                eq(schema.beds.id, existingTenant.bedId),
+                eq(schema.beds.organizationId, user.organizationId),
+                eq(schema.beds.propertyId, existingTenant.propertyId)
+              )
+            ).limit(1)
+          : [];
+        const [existingInvoice] = Number.isSafeInteger(invoiceId) && invoiceId > 0
+          ? await tx.select().from(schema.invoices).where(
+              and(
+                eq(schema.invoices.id, invoiceId),
+                eq(schema.invoices.organizationId, user.organizationId),
+                eq(schema.invoices.tenantId, tenantId)
+              )
+            ).limit(1)
+          : [];
+        if (!existingTenant || !existingBed) {
+          throw new AdmissionHttpError(409, 'The original admission result could not be fully recovered. Contact support before retrying.');
+        }
+        return { tenant: existingTenant, bed: existingBed, invoice: existingInvoice ?? null, payment: null, idempotentReplay: true };
+      }
+
+      const [property] = await tx
+        .select({
+          automationEnabled: schema.properties.automationEnabled,
+          logbookActivatedAt: schema.properties.logbookActivatedAt,
+          logbookActivatedByUserId: schema.properties.logbookActivatedByUserId,
+        })
+        .from(schema.properties)
+        .where(
+          and(
+            eq(schema.properties.id, data.propertyId),
+            eq(schema.properties.organizationId, user.organizationId),
+            isNull(schema.properties.deletedAt)
+          )
+        )
+        .for('update')
+        .limit(1);
+      if (!property) throw new AdmissionHttpError(404, 'Property not found.');
+      if (!isLogbookAutomationActive(property)) {
+        throw new AdmissionHttpError(409, 'Complete and activate the property logbook before adding residents.');
+      }
+
+      if (isSubscriptionsEnabled()) {
+        const [tenantCountRow] = await tx
+          .select({ total: count() })
+          .from(schema.tenants)
+          .where(
+            and(
+              eq(schema.tenants.organizationId, user.organizationId),
+              inArray(schema.tenants.status, ['ACTIVE', 'NOTICE']),
+              isNull(schema.tenants.deletedAt)
+            )
+          );
+        const studentFeature = checkPlanFeatureAccess({
+          feature: 'students',
+          planTier: lockedOrganization.planTier,
+          subscription: lockedOrganization,
+        });
+        if (!studentFeature.allowed) {
+          throw new AdmissionHttpError(
+            studentFeature.subscriptionBlocked ? 402 : 403,
+            studentFeature.message || 'Student management is not included in your plan.'
+          );
+        }
+        const tenantLimit = checkPlanTenantLimit({
+          planTier: lockedOrganization.planTier,
+          currentTenants: tenantCountRow?.total ?? 0,
+          tenantsToAdd: 1,
+          subscription: lockedOrganization,
+        });
+        if (!tenantLimit.allowed) {
+          throw new AdmissionHttpError(
+            tenantLimit.subscriptionBlocked ? 402 : 403,
+            tenantLimit.message || 'Resident limit reached.'
+          );
+        }
+      }
+
       if (idDocumentFileId !== null) {
         const [file] = await tx
           .select()
@@ -262,9 +388,10 @@ tenantsRouter.post('/', requireAuth, requireRole('OWNER', 'MANAGER'), async (req
           file.organizationId !== user.organizationId ||
           file.ownerUserId !== user.id ||
           !file.isPrivate ||
+          file.status !== 'READY' ||
           file.tenantId !== null
         ) {
-          throw new AdmissionHttpError(403, 'Only your own unassigned ID document can be linked to a tenant.');
+          throw new AdmissionHttpError(403, 'Only your own ready unassigned ID document can be linked to a tenant.');
         }
       }
 
@@ -307,69 +434,13 @@ tenantsRouter.post('/', requireAuth, requireRole('OWNER', 'MANAGER'), async (req
         );
       }
 
-      // Link an existing portal user (matched by email or 10-digit phone) or create one if email is provided
-      let linkedUserId: number | null = null;
-      const matchedUsers = await tx
-        .select()
-        .from(schema.users)
-        .where(
-          and(
-            eq(schema.users.organizationId, user.organizationId),
-            emailLower
-              ? or(eq(schema.users.email, emailLower), eq(schema.users.phone, cleanPhone))
-              : eq(schema.users.phone, cleanPhone)
-          )
-        )
-        .limit(2)
-        .for('update');
-
-      if (matchedUsers[0]) {
-        if (matchedUsers.length > 1 || !canLinkAdmissionUser(matchedUsers[0], user.organizationId)) {
-          throw new AdmissionHttpError(409, 'A matching account cannot be linked to this tenant.');
-        }
-        const existingUser = matchedUsers[0];
-        linkedUserId = existingUser.id;
-        const nextPropIds = Array.from(new Set([...existingUser.assignedPropertyIds, data.propertyId]));
-        const [linkedUser] = await tx
-          .update(schema.users)
-          .set({ assignedPropertyIds: nextPropIds, updatedAt: new Date() })
-          .where(
-            and(
-              eq(schema.users.id, existingUser.id),
-              eq(schema.users.organizationId, user.organizationId),
-              eq(schema.users.role, 'TENANT')
-            )
-          )
-          .returning({ id: schema.users.id });
-        if (!linkedUser) {
-          throw new AdmissionHttpError(409, 'A matching account cannot be linked to this tenant.');
-        }
-      } else if (emailLower) {
-        const [portalUser] = await tx
-          .insert(schema.users)
-          .values({
-            organizationId: user.organizationId,
-            name: data.name,
-            email: emailLower,
-            phone: cleanPhone,
-            passwordHash: null,
-            role: 'TENANT',
-            assignedPropertyIds: [data.propertyId],
-            isActive: true,
-            emailVerified: true,
-          })
-          .onConflictDoNothing({ target: schema.users.email })
-          .returning();
-        linkedUserId = portalUser?.id ?? null;
-      }
-
       const [tenant] = await tx
         .insert(schema.tenants)
         .values({
           organizationId: user.organizationId,
           propertyId: data.propertyId,
           bedId: bed.id,
-          userId: linkedUserId,
+          userId: null,
           name: data.name,
           phone: cleanPhone,
           email: emailLower,
@@ -399,6 +470,7 @@ tenantsRouter.post('/', requireAuth, requireRole('OWNER', 'MANAGER'), async (req
               eq(schema.uploadedFiles.organizationId, tenant.organizationId),
               eq(schema.uploadedFiles.ownerUserId, user.id),
               eq(schema.uploadedFiles.isPrivate, true),
+              eq(schema.uploadedFiles.status, 'READY'),
               isNull(schema.uploadedFiles.tenantId)
             )
           )
@@ -413,7 +485,7 @@ tenantsRouter.post('/', requireAuth, requireRole('OWNER', 'MANAGER'), async (req
         .set({ status: 'OCCUPIED', updatedAt: new Date() })
         .where(eq(schema.beds.id, bed.id));
 
-      // Always create applicable admission rent invoice defaulting to UNPAID (paidAmount: 0)
+      // Generate admission invoice only when explicitly enabled (default true) and amount > 0
       const [org] = await tx
         .select()
         .from(schema.organizations)
@@ -429,9 +501,7 @@ tenantsRouter.post('/', requireAuth, requireRole('OWNER', 'MANAGER'), async (req
       });
 
       let createdInvoice: typeof schema.invoices.$inferSelect | null = null;
-      let createdPayment: typeof schema.payments.$inferSelect | null = null;
-
-      if (admissionInv.amount > 0) {
+      if (data.generateJoiningInvoice !== false && admissionInv.amount > 0) {
         const invNum = await allocateNextFyInvoiceNumber(
           user.organizationId,
           admissionInv.periodYear,
@@ -459,82 +529,47 @@ tenantsRouter.post('/', requireAuth, requireRole('OWNER', 'MANAGER'), async (req
           })
           .returning();
         createdInvoice = inv;
-
-        // Only record a payment transaction when the owner explicitly selects PAYMENT_RECEIVED
-        if (data.paymentOption === 'PAYMENT_RECEIVED') {
-          const receivedAmount = Math.round(data.initialPaymentAmount || 0);
-          if (receivedAmount <= 0) {
-            throw new AdmissionHttpError(400, 'Enter a valid amount received greater than ₹0.');
-          }
-          if (receivedAmount > inv.amount) {
-            throw new AdmissionHttpError(
-              400,
-              `Payment amount cannot exceed billed admission rent of ₹${inv.amount.toLocaleString('en-IN')}.`
-            );
-          }
-
-          const [payRow] = await tx
-            .insert(schema.payments)
-            .values({
-              organizationId: user.organizationId,
-              invoiceId: inv.id,
-              tenantId: tenant.id,
-              amount: receivedAmount,
-              method: data.initialPaymentMethod!,
-              reference: data.initialPaymentReference || '',
-              approvalStatus: 'APPROVED',
-              paidAt: data.initialPaymentDate || todayStr,
-              recordedByUserId: user.id,
-              idempotencyKey: data.idempotencyKey || null,
-              notes: 'Payment recorded during student admission',
-            })
-            .returning();
-          createdPayment = payRow;
-
-          const nextStatus = deriveInvoiceStatus({
-            amount: inv.amount,
-            paidAmount: receivedAmount,
-            dueDate: inv.dueDate,
-            asOfDate: todayStr,
-          });
-
-          const [updatedInv] = await tx
-            .update(schema.invoices)
-            .set({
-              paidAmount: receivedAmount,
-              status: nextStatus,
-              updatedAt: new Date(),
-            })
-            .where(eq(schema.invoices.id, inv.id))
-            .returning();
-          createdInvoice = updatedInv;
-        }
-      } else if (data.paymentOption === 'PAYMENT_RECEIVED') {
-        throw new AdmissionHttpError(400, 'No billed admission rent due for the selected join date.');
       }
 
-      return { tenant, bed, invoice: createdInvoice, payment: createdPayment };
+      if (data.enquiryId) {
+        await tx
+          .update(schema.enquiries)
+          .set({ status: 'CONVERTED_TO_STUDENT', updatedAt: new Date() })
+          .where(
+            and(
+              eq(schema.enquiries.id, data.enquiryId),
+              eq(schema.enquiries.organizationId, user.organizationId)
+            )
+          );
+      }
+
+      await recordAuditTx(tx, {
+        organizationId: user.organizationId,
+        actorUserId: user.id,
+        actorName: user.name,
+        actorRole: user.role,
+        action: 'TENANT_ONBOARDED',
+        entityType: 'TENANT',
+        entityId: tenant.id,
+        metadata: {
+          bedId: bed.id,
+          bedLabel: bed.bedLabel,
+          enquiryId: data.enquiryId ?? null,
+          invoiceId: createdInvoice?.id ?? null,
+          invoiceStatus: createdInvoice?.status ?? null,
+          initialPaidAmount: 0,
+          idempotencyKey: data.idempotencyKey,
+        },
+      });
+
+      return { tenant, bed, invoice: createdInvoice, payment: null, idempotentReplay: false };
     });
 
-    await logAudit({
-      user,
-      action: 'TENANT_ONBOARDED',
-      entityType: 'TENANT',
-      entityId: result.tenant.id,
-      metadata: {
-        name: result.tenant.name,
-        bedId: result.bed.id,
-        bedLabel: result.bed.bedLabel,
-        invoiceId: result.invoice?.id ?? null,
-        invoiceStatus: result.invoice?.status ?? null,
-        initialPaidAmount: result.payment?.amount ?? 0,
-      },
-    });
-
-    return res.status(201).json({
+    return res.status(result.idempotentReplay ? 200 : 201).json({
       tenant: result.tenant,
       invoice: result.invoice,
       payment: result.payment,
+      idempotentReplay: result.idempotentReplay,
     });
   } catch (err: any) {
     if (err instanceof AdmissionHttpError) {
@@ -543,7 +578,7 @@ tenantsRouter.post('/', requireAuth, requireRole('OWNER', 'MANAGER'), async (req
     if (err?.code === '23505' || err?.cause?.code === '23505') {
       return res.status(409).json({ error: 'Duplicate submission detected.' });
     }
-    console.error('POST /api/tenants error:', err);
+    logServerError('tenants.create_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
     return res.status(500).json({ error: 'Failed to onboard tenant' });
   }
 });
@@ -639,18 +674,21 @@ tenantsRouter.get('/:id', requireAuth, requireRole('OWNER', 'MANAGER'), async (r
       unpaidBalance,
     });
   } catch (err) {
-    console.error('GET /api/tenants/:id error:', err);
+    logServerError('tenants.get_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
     return res.status(500).json({ error: 'Failed to load tenant profile' });
   }
 });
 
-tenantsRouter.patch('/:id', requireAuth, requireRole('OWNER', 'MANAGER'), async (req: AuthRequest, res) => {
-  try {
-    const user = req.user!;
-    const tenantId = Number(req.params.id);
+tenantsRouter.post('/:id/unlink', requireAuth, requireRole('OWNER'),  async (req: AuthRequest, res) => {
+  const user = req.user!;
+  const tenantId = Number(req.params.id);
+  if (!Number.isSafeInteger(tenantId) || tenantId < 1) {
+    return res.status(404).json({ error: 'Tenant record not found.' });
+  }
 
-    const [tenant] = await db
-      .select()
+  try {
+    const [existingTenant] = await db
+      .select({ id: schema.tenants.id, propertyId: schema.tenants.propertyId })
       .from(schema.tenants)
       .where(
         and(
@@ -660,111 +698,353 @@ tenantsRouter.patch('/:id', requireAuth, requireRole('OWNER', 'MANAGER'), async 
         )
       )
       .limit(1);
-
-    if (!tenant) {
-      return res.status(404).json({ error: 'Tenant not found' });
-    }
-    if (!canAccessProperty(user, tenant.propertyId)) {
-      return res.status(403).json({ error: 'Access denied' });
+    if (!existingTenant) return res.status(404).json({ error: 'Tenant record not found.' });
+    if (!canAccessProperty(user, existingTenant.propertyId)) {
+      return res.status(403).json({ error: 'Access denied.' });
     }
 
-    const parsed = updateTenantProfileSchema.safeParse(req.body);
-    if (!parsed.success) {
-      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid tenant details' });
-    }
+    const [tenant] = await db
+      .update(schema.tenants)
+      .set({
+        userId: null,
+        accountLinkStatus: 'NO_ACCOUNT',
+        linkedAt: null,
+        linkCodeHash: null,
+        linkCodeExpiresAt: null,
+        linkRequestedByUserId: null,
+        linkRequestedAt: null,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(schema.tenants.id, tenantId),
+          eq(schema.tenants.organizationId, user.organizationId),
+          isNull(schema.tenants.deletedAt)
+        )
+      )
+      .returning({ id: schema.tenants.id });
+    if (!tenant) return res.status(404).json({ error: 'Tenant record not found.' });
 
-    const d = parsed.data;
-    const nextPhone = d.phone ? d.phone.replace(/\D/g, '').slice(-10) : tenant.phone;
-    const nextEmergencyPhone = d.emergencyContactPhone
-      ? d.emergencyContactPhone.replace(/\D/g, '').slice(-10)
-      : '';
-    const documentChanged = d.idDocumentUrl !== undefined && d.idDocumentUrl !== tenant.idDocumentUrl;
-    const nextDocumentUrl = d.idDocumentUrl || null;
-    let nextDocumentFileId: number | null = null;
-    if (documentChanged && nextDocumentUrl) {
-      nextDocumentFileId = parseUploadedFileId(nextDocumentUrl);
-      if (nextDocumentFileId === null) {
-        return res.status(400).json({ error: 'ID documents must be uploaded before they can be assigned' });
-      }
-
-      const [file] = await db
-        .select()
-        .from(schema.uploadedFiles)
-        .where(eq(schema.uploadedFiles.id, nextDocumentFileId))
-        .limit(1);
-      if (!file || !canAssociateTenantDocument(user, tenant, file)) {
-        return res.status(403).json({ error: 'Only your own uploaded ID documents can be assigned to a tenant' });
-      }
-    }
-
-    const [updated] = await db.transaction(async (tx) => {
-      if (documentChanged) {
-        const previousFileId = parseUploadedFileId(tenant.idDocumentUrl);
-        if (previousFileId !== null) {
-          await tx
-            .update(schema.uploadedFiles)
-            .set({ tenantId: null })
-            .where(
-              and(
-                eq(schema.uploadedFiles.id, previousFileId),
-                eq(schema.uploadedFiles.tenantId, tenant.id)
-              )
-            );
-        }
-
-        if (nextDocumentFileId !== null) {
-          const [associatedFile] = await tx
-            .update(schema.uploadedFiles)
-            .set({ tenantId: tenant.id })
-            .where(
-              and(
-                eq(schema.uploadedFiles.id, nextDocumentFileId),
-                eq(schema.uploadedFiles.organizationId, tenant.organizationId),
-                eq(schema.uploadedFiles.ownerUserId, user.id),
-                eq(schema.uploadedFiles.isPrivate, true),
-                or(isNull(schema.uploadedFiles.tenantId), eq(schema.uploadedFiles.tenantId, tenant.id))
-              )
-            )
-            .returning({ id: schema.uploadedFiles.id });
-          if (!associatedFile) {
-            throw new AdmissionHttpError(409, 'ID document association changed while updating the tenant.');
-          }
-        }
-      }
-
-      return tx
-        .update(schema.tenants)
-        .set({
-          name: d.name,
-          phone: nextPhone,
-          ...(d.photoUrl !== undefined ? { photoUrl: d.photoUrl || null } : {}),
-          ...(d.dateOfBirth !== undefined ? { dateOfBirth: d.dateOfBirth || null } : {}),
-          occupation: d.occupation || tenant.occupation,
-          companyOrCollege: d.companyOrCollege ?? '',
-          permanentAddress: d.permanentAddress ?? '',
-          emergencyContactName: d.emergencyContactName ?? '',
-          emergencyContactRelation: d.emergencyContactRelation ?? tenant.emergencyContactRelation ?? '',
-          emergencyContactPhone: nextEmergencyPhone,
-          idType: d.idType || tenant.idType,
-          idNumberMasked: d.idNumberMasked ?? '',
-          idDocumentUrl: d.idDocumentUrl !== undefined ? d.idDocumentUrl : tenant.idDocumentUrl,
-          updatedAt: new Date(),
-        })
-        .where(eq(schema.tenants.id, tenant.id))
-        .returning();
+    await logAudit({
+      user,
+      action: 'TENANT_ACCOUNT_UNLINKED',
+      entityType: 'TENANT',
+      entityId: tenant.id,
     });
-
-    return res.json({ tenant: updated });
+    return res.status(204).end();
   } catch (err) {
-    if (err instanceof AdmissionHttpError) {
-      return res.status(err.status).json({ error: err.message });
-    }
-    console.error('PATCH /api/tenants/:id error:', err);
-    return res.status(500).json({ error: 'Failed to update tenant profile' });
+    logServerError('tenants.unlink_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
+    return res.status(500).json({ error: 'Tenant account could not be unlinked.' });
   }
 });
 
-tenantsRouter.patch('/:id/kyc-status', requireAuth, requireRole('OWNER', 'MANAGER'), async (req: AuthRequest, res) => {
+export function createUpdateTenantHandler(deps: { database?: typeof db } = {}) {
+  const database = deps.database ?? db;
+  return async (req: AuthRequest, res: any) => {
+    try {
+      const user = req.user!;
+      const tenantId = Number(req.params.id);
+
+      const [tenant] = await database
+        .select()
+        .from(schema.tenants)
+        .where(
+          and(
+            eq(schema.tenants.id, tenantId),
+            eq(schema.tenants.organizationId, user.organizationId),
+            isNull(schema.tenants.deletedAt)
+          )
+        )
+        .limit(1);
+
+      if (!tenant) {
+        return res.status(404).json({ error: 'Tenant not found' });
+      }
+      if (!canAccessProperty(user, tenant.propertyId)) {
+        return res.status(403).json({ error: 'Access denied' });
+      }
+
+      const parsed = updateTenantProfileSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid tenant details' });
+      }
+
+      const d = parsed.data;
+      const documentChangedPre = d.idDocumentUrl !== undefined && d.idDocumentUrl !== tenant.idDocumentUrl;
+      if (documentChangedPre && (d.idDocumentUrl || null)) {
+        if (parseUploadedFileId(d.idDocumentUrl || null) === null) {
+          return res.status(400).json({ error: 'ID documents must be uploaded before they can be assigned' });
+        }
+      }
+
+      const photoChangedPre = d.photoUrl !== undefined && d.photoUrl !== tenant.photoUrl;
+      if (photoChangedPre && isUploadedFileReference(d.photoUrl || null)) {
+        if (parseUploadedFileId(d.photoUrl || null) === null) {
+          return res.status(400).json({ error: 'Invalid profile photo file URL' });
+        }
+      }
+
+      const [updated] = await database.transaction(async (tx) => {
+        const [lockedTenant] = await tx
+          .select()
+          .from(schema.tenants)
+          .where(
+            and(
+              eq(schema.tenants.id, tenantId),
+              eq(schema.tenants.organizationId, user.organizationId),
+              isNull(schema.tenants.deletedAt)
+            )
+          )
+          .for('update')
+          .limit(1);
+
+        if (!lockedTenant) {
+          throw new AdmissionHttpError(404, 'Tenant not found');
+        }
+        if (!canAccessProperty(user, lockedTenant.propertyId)) {
+          throw new AdmissionHttpError(403, 'Access denied');
+        }
+
+        const nextPhone = d.phone ? d.phone.replace(/\D/g, '').slice(-10) : lockedTenant.phone;
+        const nextEmergencyPhone = d.emergencyContactPhone
+          ? d.emergencyContactPhone.replace(/\D/g, '').slice(-10)
+          : '';
+        const documentChanged =
+          d.idDocumentUrl !== undefined && d.idDocumentUrl !== lockedTenant.idDocumentUrl;
+        const nextDocumentUrl = d.idDocumentUrl || null;
+        let nextDocumentFileId: number | null = null;
+        if (documentChanged && nextDocumentUrl) {
+          nextDocumentFileId = parseUploadedFileId(nextDocumentUrl);
+          if (nextDocumentFileId === null) {
+            throw new AdmissionHttpError(400, 'ID documents must be uploaded before they can be assigned');
+          }
+        }
+
+        const photoChanged = d.photoUrl !== undefined && d.photoUrl !== lockedTenant.photoUrl;
+        const nextPhotoUrl = d.photoUrl || null;
+        let nextPhotoFileId: number | null = null;
+        if (photoChanged && isUploadedFileReference(nextPhotoUrl)) {
+          nextPhotoFileId = parseUploadedFileId(nextPhotoUrl);
+          if (nextPhotoFileId === null) {
+            throw new AdmissionHttpError(400, 'Invalid profile photo file URL');
+          }
+        }
+
+        const previousFileId = documentChanged ? parseUploadedFileId(lockedTenant.idDocumentUrl) : null;
+        const previousPhotoFileId = photoChanged ? parseUploadedFileId(lockedTenant.photoUrl) : null;
+        const lockFileIds = Array.from(
+          new Set(
+            [nextDocumentFileId, nextPhotoFileId, previousFileId, previousPhotoFileId].filter(
+              (id): id is number => id !== null
+            )
+          )
+        ).sort((a, b) => a - b);
+
+        const lockedFileMap = new Map<
+          number,
+          {
+            organizationId: number;
+            ownerUserId: number | null;
+            isPrivate: boolean;
+            status: string;
+            tenantId: number | null;
+          }
+        >();
+
+        if (lockFileIds.length > 0) {
+          const lockedFiles = await tx
+            .select({
+              id: schema.uploadedFiles.id,
+              organizationId: schema.uploadedFiles.organizationId,
+              ownerUserId: schema.uploadedFiles.ownerUserId,
+              isPrivate: schema.uploadedFiles.isPrivate,
+              status: schema.uploadedFiles.status,
+              tenantId: schema.uploadedFiles.tenantId,
+            })
+            .from(schema.uploadedFiles)
+            .where(inArray(schema.uploadedFiles.id, lockFileIds))
+            .orderBy(asc(schema.uploadedFiles.id))
+            .for('update');
+          for (const f of lockedFiles) {
+            lockedFileMap.set(f.id, f);
+          }
+        }
+
+        if (nextDocumentFileId !== null) {
+          const docFile = lockedFileMap.get(nextDocumentFileId);
+          if (!docFile || !canAssociateTenantDocument(user, lockedTenant, docFile)) {
+            throw new AdmissionHttpError(
+              403,
+              'Only your own ready uploaded ID documents can be assigned to a tenant'
+            );
+          }
+        }
+
+        if (nextPhotoFileId !== null) {
+          const photoFile = lockedFileMap.get(nextPhotoFileId);
+          if (
+            !photoFile ||
+            !canAttachUploadedFileReference(user, photoFile, { allowedTenantId: lockedTenant.id })
+          ) {
+            throw new AdmissionHttpError(
+              403,
+              'Only your own ready uploaded photos can be assigned to a tenant'
+            );
+          }
+        }
+
+        if (documentChanged) {
+          const activePhotoFileId = photoChanged
+            ? nextPhotoFileId
+            : parseUploadedFileId(lockedTenant.photoUrl);
+          if (
+            previousFileId !== null &&
+            previousFileId !== nextDocumentFileId &&
+            previousFileId !== activePhotoFileId
+          ) {
+            await tx
+              .update(schema.uploadedFiles)
+              .set({ tenantId: null })
+              .where(
+                and(
+                  eq(schema.uploadedFiles.id, previousFileId),
+                  eq(schema.uploadedFiles.tenantId, lockedTenant.id)
+                )
+              );
+          }
+
+          if (nextDocumentFileId !== null) {
+            const [associatedFile] = await tx
+              .update(schema.uploadedFiles)
+              .set({ tenantId: lockedTenant.id })
+              .where(
+                and(
+                  eq(schema.uploadedFiles.id, nextDocumentFileId),
+                  eq(schema.uploadedFiles.organizationId, lockedTenant.organizationId),
+                  eq(schema.uploadedFiles.ownerUserId, user.id),
+                  eq(schema.uploadedFiles.isPrivate, true),
+                  eq(schema.uploadedFiles.status, 'READY'),
+                  or(
+                    isNull(schema.uploadedFiles.tenantId),
+                    eq(schema.uploadedFiles.tenantId, lockedTenant.id)
+                  )
+                )
+              )
+              .returning({ id: schema.uploadedFiles.id });
+            if (!associatedFile) {
+              throw new AdmissionHttpError(
+                409,
+                'ID document association changed while updating the tenant.'
+              );
+            }
+          }
+        }
+
+        if (photoChanged) {
+          const activeDocumentFileId = documentChanged
+            ? nextDocumentFileId
+            : parseUploadedFileId(lockedTenant.idDocumentUrl);
+          if (
+            previousPhotoFileId !== null &&
+            previousPhotoFileId !== nextPhotoFileId &&
+            previousPhotoFileId !== activeDocumentFileId
+          ) {
+            await tx
+              .update(schema.uploadedFiles)
+              .set({ tenantId: null })
+              .where(
+                and(
+                  eq(schema.uploadedFiles.id, previousPhotoFileId),
+                  eq(schema.uploadedFiles.tenantId, lockedTenant.id)
+                )
+              );
+          }
+
+          if (nextPhotoFileId !== null) {
+            const [associatedPhoto] = await tx
+              .update(schema.uploadedFiles)
+              .set({ tenantId: lockedTenant.id })
+              .where(
+                and(
+                  eq(schema.uploadedFiles.id, nextPhotoFileId),
+                  eq(schema.uploadedFiles.organizationId, lockedTenant.organizationId),
+                  eq(schema.uploadedFiles.ownerUserId, user.id),
+                  eq(schema.uploadedFiles.status, 'READY'),
+                  or(
+                    isNull(schema.uploadedFiles.tenantId),
+                    eq(schema.uploadedFiles.tenantId, lockedTenant.id)
+                  )
+                )
+              )
+              .returning({ id: schema.uploadedFiles.id });
+            if (!associatedPhoto) {
+              throw new AdmissionHttpError(
+                409,
+                'Profile photo association changed while updating the tenant.'
+              );
+            }
+          }
+        }
+
+        const normalizedNextEmail =
+          d.email !== undefined ? (d.email.trim().toLowerCase() || null) : undefined;
+        if (
+          normalizedNextEmail !== undefined &&
+          lockedTenant.userId !== null &&
+          normalizedNextEmail !== (lockedTenant.email ?? null)?.toLowerCase()
+        ) {
+          throw new AdmissionHttpError(
+            409,
+            'Unlink the student portal account before changing their email address.'
+          );
+        }
+
+        return tx
+          .update(schema.tenants)
+          .set({
+            name: d.name,
+            phone: nextPhone,
+            ...(normalizedNextEmail !== undefined ? { email: normalizedNextEmail } : {}),
+            ...(d.monthlyRent !== undefined ? { monthlyRent: d.monthlyRent } : {}),
+            ...(d.securityDeposit !== undefined ? { securityDeposit: d.securityDeposit } : {}),
+            ...(d.photoUrl !== undefined ? { photoUrl: d.photoUrl || null } : {}),
+            ...(d.dateOfBirth !== undefined ? { dateOfBirth: d.dateOfBirth || null } : {}),
+            occupation: d.occupation || lockedTenant.occupation,
+            companyOrCollege: d.companyOrCollege ?? '',
+            permanentAddress: d.permanentAddress ?? '',
+            emergencyContactName: d.emergencyContactName ?? '',
+            emergencyContactRelation:
+              d.emergencyContactRelation ?? lockedTenant.emergencyContactRelation ?? '',
+            emergencyContactPhone: nextEmergencyPhone,
+            idType: d.idType || lockedTenant.idType,
+            idNumberMasked: d.idNumberMasked ?? '',
+            idDocumentUrl:
+              d.idDocumentUrl !== undefined ? d.idDocumentUrl : lockedTenant.idDocumentUrl,
+            updatedAt: new Date(),
+          })
+          .where(eq(schema.tenants.id, lockedTenant.id))
+          .returning();
+      });
+
+      return res.json({ tenant: updated });
+    } catch (err) {
+      if (err instanceof AdmissionHttpError) {
+        return res.status(err.status).json({ error: err.message });
+      }
+      logServerError('tenants.update_failed', err, {
+        req,
+        res,
+        actorId: req.user?.id,
+        organizationId: req.user?.organizationId,
+      });
+      return res.status(500).json({ error: 'Failed to update tenant profile' });
+    }
+  };
+}
+
+tenantsRouter.patch('/:id', requireAuth, requireRole('OWNER', 'MANAGER'), createUpdateTenantHandler());
+
+tenantsRouter.patch('/:id/kyc-status', requireAuth, requireRole('OWNER', 'MANAGER'),  async (req: AuthRequest, res) => {
   try {
     const user = req.user!;
     const tenantId = Number(req.params.id);
@@ -798,7 +1078,7 @@ tenantsRouter.patch('/:id/kyc-status', requireAuth, requireRole('OWNER', 'MANAGE
 
     return res.json({ tenant: updated });
   } catch (err) {
-    console.error('PATCH /api/tenants/:id/kyc-status error:', err);
+    logServerError('tenants.kyc_status_update_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
     return res.status(500).json({ error: 'Failed to update KYC verification status' });
   }
 });
@@ -854,13 +1134,195 @@ tenantsRouter.patch(
 
       return res.json({ moveOutRequest: updatedReq });
     } catch (err) {
-      console.error('PATCH /api/tenants/:id/move-out-requests/:requestId error:', err);
+      logServerError('tenants.move_out_request_update_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
       return res.status(500).json({ error: 'Failed to update move-out request' });
     }
   }
 );
 
-tenantsRouter.post('/:id/move-out', requireAuth, requireRole('OWNER', 'MANAGER'), async (req: AuthRequest, res) => {
+tenantsRouter.post('/:id/transfer', requireAuth, requireRole('OWNER', 'MANAGER'),  async (req: AuthRequest, res) => {
+  try {
+    const user = req.user!;
+    const tenantId = Number(req.params.id);
+    const parsed = transferTenantSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid transfer details' });
+    }
+
+    const result = await db.transaction(async (tx) => {
+      const [lockedOrganization] = await tx
+        .select()
+        .from(schema.organizations)
+        .where(eq(schema.organizations.id, user.organizationId))
+        .for('update')
+        .limit(1);
+      if (!lockedOrganization) throw new AdmissionHttpError(404, 'Organization not found.');
+
+      const [tenant] = await tx
+        .select()
+        .from(schema.tenants)
+        .where(
+          and(
+            eq(schema.tenants.id, tenantId),
+            eq(schema.tenants.organizationId, user.organizationId),
+            isNull(schema.tenants.deletedAt)
+          )
+        )
+        .for('update')
+        .limit(1);
+      if (!tenant) throw new AdmissionHttpError(404, 'Tenant not found.');
+      if (!canAccessProperty(user, tenant.propertyId)) throw new AdmissionHttpError(403, 'Access denied.');
+      if (tenant.status === 'LEFT') throw new AdmissionHttpError(409, 'A checked-out tenant cannot be transferred.');
+
+      const [targetBed] = await tx
+        .select({ id: schema.beds.id, propertyId: schema.beds.propertyId })
+        .from(schema.beds)
+        .where(
+          and(
+            eq(schema.beds.id, parsed.data.targetBedId),
+            eq(schema.beds.organizationId, user.organizationId)
+          )
+        )
+        .limit(1);
+      if (!targetBed) throw new AdmissionHttpError(404, 'The target bed was not found.');
+      if (!canAccessProperty(user, targetBed.propertyId)) throw new AdmissionHttpError(403, 'Access denied.');
+      if (tenant.bedId === targetBed.id) throw new AdmissionHttpError(409, 'Tenant is already assigned to this bed.');
+
+      const propertyIds = [...new Set([tenant.propertyId, targetBed.propertyId])].sort((a, b) => a - b);
+      const properties = await tx
+        .select()
+        .from(schema.properties)
+        .where(
+          and(
+            inArray(schema.properties.id, propertyIds),
+            eq(schema.properties.organizationId, user.organizationId),
+            isNull(schema.properties.deletedAt)
+          )
+        )
+        .orderBy(asc(schema.properties.id))
+        .for('update');
+      if (properties.length !== propertyIds.length) throw new AdmissionHttpError(404, 'Property not found.');
+      if (properties.some((property) => !isLogbookAutomationActive(property))) {
+        throw new AdmissionHttpError(409, 'Activate both property logbooks before transferring a tenant.');
+      }
+
+      const bedIds = [...new Set([tenant.bedId, targetBed.id].filter((id): id is number => id !== null))].sort(
+        (a, b) => a - b
+      );
+      const lockedBeds = await tx
+        .select()
+        .from(schema.beds)
+        .where(
+          and(
+            inArray(schema.beds.id, bedIds),
+            eq(schema.beds.organizationId, user.organizationId)
+          )
+        )
+        .orderBy(asc(schema.beds.id))
+        .for('update');
+      const target = lockedBeds.find((bed) => bed.id === targetBed.id);
+      const source = tenant.bedId ? lockedBeds.find((bed) => bed.id === tenant.bedId) : undefined;
+      if (
+        !target ||
+        (tenant.bedId && (!source || source.propertyId !== tenant.propertyId))
+      ) {
+        throw new AdmissionHttpError(409, 'A bed assignment changed during transfer.');
+      }
+      if (target.propertyId !== targetBed.propertyId || target.status !== 'VACANT') {
+        throw new AdmissionHttpError(409, 'The target bed is no longer available.');
+      }
+
+      const [existingOccupant] = await tx
+        .select({ id: schema.tenants.id })
+        .from(schema.tenants)
+        .where(
+          and(
+            eq(schema.tenants.bedId, target.id),
+            ne(schema.tenants.id, tenant.id),
+            inArray(schema.tenants.status, ['ACTIVE', 'NOTICE']),
+            isNull(schema.tenants.deletedAt)
+          )
+        )
+        .limit(1);
+      if (existingOccupant) throw new AdmissionHttpError(409, 'The target bed already has an active resident.');
+
+      const [updatedTenant] = await tx
+        .update(schema.tenants)
+        .set({
+          propertyId: target.propertyId,
+          bedId: target.id,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(schema.tenants.id, tenant.id),
+            eq(schema.tenants.organizationId, user.organizationId),
+            inArray(schema.tenants.status, ['ACTIVE', 'NOTICE']),
+            isNull(schema.tenants.deletedAt)
+          )
+        )
+        .returning();
+      if (!updatedTenant) throw new AdmissionHttpError(409, 'Tenant transfer could not be completed.');
+
+      if (source?.status === 'OCCUPIED') {
+        await tx
+          .update(schema.beds)
+          .set({ status: 'VACANT', updatedAt: new Date() })
+          .where(eq(schema.beds.id, source.id));
+      }
+      await tx
+        .update(schema.beds)
+        .set({ status: 'OCCUPIED', updatedAt: new Date() })
+        .where(eq(schema.beds.id, target.id));
+
+      await recordAuditTx(tx, {
+        organizationId: user.organizationId,
+        actorUserId: user.id,
+        actorName: user.name,
+        actorRole: user.role,
+        action: 'TENANT_TRANSFERRED',
+        entityType: 'TENANT',
+        entityId: updatedTenant.id,
+        metadata: {
+          fromPropertyId: tenant.propertyId,
+          fromBedId: tenant.bedId,
+          toPropertyId: target.propertyId,
+          toBedId: target.id,
+          invoiceAndPaymentRecordsReassigned: false,
+        },
+      });
+
+      return {
+        tenant: updatedTenant,
+        fromPropertyId: tenant.propertyId,
+        fromBedId: tenant.bedId,
+        toPropertyId: target.propertyId,
+        toBedId: target.id,
+      };
+    });
+
+    return res.json({
+      tenant: result.tenant,
+      transfer: {
+        fromPropertyId: result.fromPropertyId,
+        fromBedId: result.fromBedId,
+        toPropertyId: result.toPropertyId,
+        toBedId: result.toBedId,
+      },
+    });
+  } catch (err) {
+    if (err instanceof AdmissionHttpError) {
+      return res.status(err.status).json({ error: err.message });
+    }
+    if (err && typeof err === 'object' && 'code' in err && err.code === '23505') {
+      return res.status(409).json({ error: 'The target bed was assigned by another request.' });
+    }
+    logServerError('tenants.transfer_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
+    return res.status(500).json({ error: 'Tenant transfer could not be completed.' });
+  }
+});
+
+tenantsRouter.post('/:id/move-out', requireAuth, requireRole('OWNER', 'MANAGER'),  async (req: AuthRequest, res) => {
   try {
     const user = req.user!;
     const tenantId = Number(req.params.id);
@@ -882,82 +1344,165 @@ tenantsRouter.post('/:id/move-out', requireAuth, requireRole('OWNER', 'MANAGER')
       return res.status(403).json({ error: 'Access denied' });
     }
 
-    const [tenantInvoices, tenantPayments] = await Promise.all([
-      db.select().from(schema.invoices).where(eq(schema.invoices.tenantId, tenant.id)),
-      db
+    const result = await db.transaction(async (tx) => {
+      const [lockedOrganization] = await tx
         .select()
-        .from(schema.payments)
-        .where(and(eq(schema.payments.tenantId, tenant.id), eq(schema.payments.approvalStatus, 'APPROVED'))),
-    ]);
-    const todayStr = new Date().toISOString().slice(0, 10);
-    const paymentsByInvoice = new Map<number, typeof tenantPayments>();
-    for (const p of tenantPayments) {
-      const arr = paymentsByInvoice.get(p.invoiceId) ?? [];
-      arr.push(p);
-      paymentsByInvoice.set(p.invoiceId, arr);
-    }
-    const unpaidBalance = tenantInvoices.reduce((s, inv) => {
-      const reconciled = reconcileInvoiceWithPayments(inv, paymentsByInvoice.get(inv.id) ?? [], todayStr);
-      return s + reconciled.balanceDue;
-    }, 0);
+        .from(schema.organizations)
+        .where(eq(schema.organizations.id, user.organizationId))
+        .for('update')
+        .limit(1);
+      if (!lockedOrganization) throw new AdmissionHttpError(404, 'Organization not found.');
 
-    const settlement = calculateDepositSettlement({
-      securityDeposit: tenant.securityDeposit,
-      unpaidInvoicesBalance: unpaidBalance,
-      damageOrNoticeDeductions: parsed.data.depositDeductions,
-    });
-
-    const [updated] = await db
-      .update(schema.tenants)
-      .set({
-        status: 'LEFT',
-        leaveDate: parsed.data.leaveDate,
-        depositStatus: parsed.data.depositStatus,
-        depositDeductions: parsed.data.depositDeductions,
-        depositSettlementNote: parsed.data.depositSettlementNote,
-        updatedAt: new Date(),
-      })
-      .where(eq(schema.tenants.id, tenant.id))
-      .returning();
-
-    if (tenant.bedId) {
-      await db
-        .update(schema.beds)
-        .set({ status: 'VACANT', updatedAt: new Date() })
-        .where(eq(schema.beds.id, tenant.bedId));
-    }
-
-    await db
-      .update(schema.moveOutRequests)
-      .set({
-        status: 'APPROVED',
-        reviewedByUserId: user.id,
-        reviewedAt: new Date(),
-        updatedAt: new Date(),
-      })
-      .where(
-        and(
-          eq(schema.moveOutRequests.tenantId, tenant.id),
-          eq(schema.moveOutRequests.organizationId, user.organizationId),
-          inArray(schema.moveOutRequests.status, ['SUBMITTED', 'UNDER_REVIEW'])
+      const [lockedTenant] = await tx
+        .select()
+        .from(schema.tenants)
+        .where(
+          and(
+            eq(schema.tenants.id, tenant.id),
+            eq(schema.tenants.organizationId, user.organizationId),
+            isNull(schema.tenants.deletedAt)
+          )
         )
-      );
+        .for('update')
+        .limit(1);
+      if (!lockedTenant) throw new AdmissionHttpError(404, 'Tenant not found');
+      if (!canAccessProperty(user, lockedTenant.propertyId)) {
+        throw new AdmissionHttpError(403, 'Access denied');
+      }
+      if (lockedTenant.status === 'LEFT') {
+        throw new AdmissionHttpError(409, 'This tenant has already been checked out.');
+      }
 
-    await logAudit({
-      user,
-      action: 'TENANT_MOVED_OUT',
-      entityType: 'TENANT',
-      entityId: tenant.id,
-      metadata: {
-        leaveDate: parsed.data.leaveDate,
-        netRefundable: settlement.netRefundable,
-        depositStatus: parsed.data.depositStatus,
-      },
+      const tenantInvoices = await tx
+        .select()
+        .from(schema.invoices)
+        .where(
+          and(
+            eq(schema.invoices.tenantId, lockedTenant.id),
+            eq(schema.invoices.organizationId, user.organizationId)
+          )
+        )
+        .for('update');
+      const tenantPayments = tenantInvoices.length
+        ? await tx
+            .select()
+            .from(schema.payments)
+            .where(
+              and(
+                eq(schema.payments.tenantId, lockedTenant.id),
+                eq(schema.payments.organizationId, user.organizationId),
+                eq(schema.payments.approvalStatus, 'APPROVED')
+              )
+            )
+        : [];
+      const todayStr = new Date().toISOString().slice(0, 10);
+      const paymentsByInvoice = new Map<number, typeof tenantPayments>();
+      for (const payment of tenantPayments) {
+        const payments = paymentsByInvoice.get(payment.invoiceId) ?? [];
+        payments.push(payment);
+        paymentsByInvoice.set(payment.invoiceId, payments);
+      }
+      const unpaidBalance = tenantInvoices.reduce((sum, invoice) => {
+        const reconciled = reconcileInvoiceWithPayments(
+          invoice,
+          paymentsByInvoice.get(invoice.id) ?? [],
+          todayStr
+        );
+        return sum + reconciled.balanceDue;
+      }, 0);
+      const settlement = calculateDepositSettlement({
+        securityDeposit: lockedTenant.securityDeposit,
+        unpaidInvoicesBalance: unpaidBalance,
+        damageOrNoticeDeductions: parsed.data.depositDeductions,
+      });
+
+      const [updated] = await tx
+        .update(schema.tenants)
+        .set({
+          status: 'LEFT',
+          leaveDate: parsed.data.leaveDate,
+          depositStatus: parsed.data.depositStatus,
+          depositDeductions: parsed.data.depositDeductions,
+          depositSettlementNote: parsed.data.depositSettlementNote,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(schema.tenants.id, lockedTenant.id),
+            inArray(schema.tenants.status, ['ACTIVE', 'NOTICE']),
+            isNull(schema.tenants.deletedAt)
+          )
+        )
+        .returning();
+      if (!updated) throw new AdmissionHttpError(409, 'Tenant checkout could not be completed.');
+
+      if (lockedTenant.bedId) {
+        const [lockedBed] = await tx
+          .select({ id: schema.beds.id })
+          .from(schema.beds)
+          .where(
+            and(
+              eq(schema.beds.id, lockedTenant.bedId),
+              eq(schema.beds.organizationId, user.organizationId),
+              eq(schema.beds.propertyId, lockedTenant.propertyId)
+            )
+          )
+          .for('update')
+          .limit(1);
+        if (!lockedBed) throw new AdmissionHttpError(409, 'The assigned bed is no longer available.');
+        await tx
+          .update(schema.beds)
+          .set({ status: 'VACANT', updatedAt: new Date() })
+          .where(
+            and(
+              eq(schema.beds.id, lockedTenant.bedId),
+              eq(schema.beds.organizationId, user.organizationId),
+              eq(schema.beds.propertyId, lockedTenant.propertyId),
+              eq(schema.beds.status, 'OCCUPIED')
+            )
+          );
+      }
+
+      await tx
+        .update(schema.moveOutRequests)
+        .set({
+          status: 'APPROVED',
+          reviewedByUserId: user.id,
+          reviewedAt: new Date(),
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(schema.moveOutRequests.tenantId, lockedTenant.id),
+            eq(schema.moveOutRequests.organizationId, user.organizationId),
+            inArray(schema.moveOutRequests.status, ['SUBMITTED', 'UNDER_REVIEW'])
+          )
+        );
+
+      await recordAuditTx(tx, {
+        organizationId: user.organizationId,
+        actorUserId: user.id,
+        actorName: user.name,
+        actorRole: user.role,
+        action: 'TENANT_MOVED_OUT',
+        entityType: 'TENANT',
+        entityId: updated.id,
+        metadata: {
+          leaveDate: parsed.data.leaveDate,
+          netRefundable: settlement.netRefundable,
+          depositStatus: parsed.data.depositStatus,
+        },
+      });
+
+      return { tenant: updated, settlement };
     });
 
-    return res.json({ tenant: updated, settlement });
+    return res.json({ tenant: result.tenant, settlement: result.settlement });
   } catch (err) {
-    console.error('POST /api/tenants/:id/move-out error:', err);
+    if (err instanceof AdmissionHttpError) {
+      return res.status(err.status).json({ error: err.message });
+    }
+    logServerError('tenants.move_out_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
     return res.status(500).json({ error: 'Failed to complete move-out settlement' });
   }
 });

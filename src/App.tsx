@@ -1,47 +1,106 @@
-import React from 'react';
+import React, { lazy, Suspense } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { LanguageProvider } from './context/LanguageContext';
 import { ToastProvider } from './context/ToastContext';
 import { getDashboardRouteForRole } from './lib/authRoles';
-import { AboutPage, ContactPage, PrivacyPolicyPage, TermsPage } from './pages/InfoPages';
 import { LandingPage } from './pages/LandingPage';
-import { LoginPage } from './pages/LoginPage';
-import { PublicListingPage } from './pages/PublicListingPage';
-import { BillingPage } from './pages/dashboard/BillingPage';
-import { ComplaintsPage } from './pages/dashboard/ComplaintsPage';
-import { ExpensesPage } from './pages/dashboard/ExpensesPage';
-import { LeadsPage } from './pages/dashboard/LeadsPage';
-import { NoticesPage } from './pages/dashboard/NoticesPage';
-import { OverviewPage } from './pages/dashboard/OverviewPage';
-import { PropertiesPage } from './pages/dashboard/PropertiesPage';
-import { SettingsPage } from './pages/dashboard/SettingsPage';
-import { TenantDetailPage } from './pages/dashboard/TenantDetailPage';
-import { TenantsPage } from './pages/dashboard/TenantsPage';
-import { TenantPortalPage } from './pages/tenant/TenantPortalPage';
+
+const AboutPage = lazy(() => import('./pages/InfoPages').then((m) => ({ default: m.AboutPage })));
+const ContactPage = lazy(() => import('./pages/InfoPages').then((m) => ({ default: m.ContactPage })));
+const PrivacyPolicyPage = lazy(() => import('./pages/InfoPages').then((m) => ({ default: m.PrivacyPolicyPage })));
+const TermsPage = lazy(() => import('./pages/InfoPages').then((m) => ({ default: m.TermsPage })));
+const HostelDirectoryPage = lazy(() =>
+  import('./pages/HostelDirectoryPage').then((m) => ({ default: m.HostelDirectoryPage }))
+);
+const PublicListingPage = lazy(() =>
+  import('./pages/PublicListingPage').then((m) => ({ default: m.PublicListingPage }))
+);
+const LoginPage = lazy(() => import('./pages/LoginPage').then((m) => ({ default: m.LoginPage })));
+const AcceptInvitationPage = lazy(() =>
+  import('./pages/AcceptInvitationPage').then((m) => ({ default: m.AcceptInvitationPage }))
+);
+const PlatformAdminPage = lazy(() =>
+  import('./pages/PlatformAdminPage').then((m) => ({ default: m.PlatformAdminPage }))
+);
+const NotificationBillingPage = lazy(() =>
+  import('./pages/dashboard/NotificationBillingPage').then((m) => ({
+    default: m.NotificationBillingPage,
+  }))
+);
+const NotificationInboxPage = lazy(() =>
+  import('./pages/dashboard/NotificationInboxPage').then((m) => ({
+    default: m.NotificationInboxPage,
+  }))
+);
+const BillingPage = lazy(() =>
+  import('./pages/dashboard/BillingPage').then((m) => ({ default: m.BillingPage }))
+);
+const SubscriptionBillingPage = lazy(() =>
+  import('./pages/dashboard/SubscriptionBillingPage').then((m) => ({
+    default: m.SubscriptionBillingPage,
+  }))
+);
+const ComplaintsPage = lazy(() =>
+  import('./pages/dashboard/ComplaintsPage').then((m) => ({ default: m.ComplaintsPage }))
+);
+const ExpensesPage = lazy(() =>
+  import('./pages/dashboard/ExpensesPage').then((m) => ({ default: m.ExpensesPage }))
+);
+const LeadsPage = lazy(() =>
+  import('./pages/dashboard/LeadsPage').then((m) => ({ default: m.LeadsPage }))
+);
+const LogbookSetupPage = lazy(() =>
+  import('./pages/dashboard/LogbookSetupPage').then((m) => ({ default: m.LogbookSetupPage }))
+);
+const NoticesPage = lazy(() =>
+  import('./pages/dashboard/NoticesPage').then((m) => ({ default: m.NoticesPage }))
+);
+const OverviewPage = lazy(() =>
+  import('./pages/dashboard/OverviewPage').then((m) => ({ default: m.OverviewPage }))
+);
+const PropertiesPage = lazy(() =>
+  import('./pages/dashboard/PropertiesPage').then((m) => ({ default: m.PropertiesPage }))
+);
+const SettingsPage = lazy(() =>
+  import('./pages/dashboard/SettingsPage').then((m) => ({ default: m.SettingsPage }))
+);
+const TenantDetailPage = lazy(() =>
+  import('./pages/dashboard/TenantDetailPage').then((m) => ({ default: m.TenantDetailPage }))
+);
+const TenantsPage = lazy(() =>
+  import('./pages/dashboard/TenantsPage').then((m) => ({ default: m.TenantsPage }))
+);
+const TenantPortalPage = lazy(() =>
+  import('./pages/tenant/TenantPortalPage').then((m) => ({ default: m.TenantPortalPage }))
+);
+
+function RouteLoadingFallback() {
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-[#FAFCFB] dark:bg-slate-950">
+      <div className="h-8 w-8 animate-spin rounded-full border-2 border-[#065F46] border-t-transparent dark:border-emerald-400" />
+    </div>
+  );
+}
 
 function RequireRoleRoute({
   allowed,
   children,
 }: {
-  allowed: Array<'OWNER' | 'MANAGER' | 'TENANT'>;
+  allowed: Array<'OWNER' | 'MANAGER' | 'TENANT' | 'ADMIN'>;
   children: React.ReactNode;
 }) {
   const { user, loading } = useAuth();
 
   if (loading) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-50 dark:bg-slate-950">
-        <div className="h-8 w-8 animate-spin rounded-full border-2 border-teal-700 border-t-transparent" />
-      </div>
-    );
+    return <RouteLoadingFallback />;
   }
 
   if (!user) {
     return <Navigate to="/login" replace />;
   }
 
-  if (!allowed.includes(user.role)) {
+  if (!allowed.some((role) => role === user.role)) {
     return <Navigate to={getDashboardRouteForRole(user.role)} replace />;
   }
 
@@ -54,107 +113,175 @@ export default function App() {
       <ToastProvider>
         <LanguageProvider>
           <AuthProvider>
-            <Routes>
-            <Route path="/" element={<LandingPage />} />
-            <Route path="/about" element={<AboutPage />} />
-            <Route path="/contact" element={<ContactPage />} />
-            <Route path="/privacy" element={<PrivacyPolicyPage />} />
-            <Route path="/terms" element={<TermsPage />} />
-            <Route path="/login" element={<LoginPage />} />
-            <Route path="/pg/:slug" element={<PublicListingPage />} />
+            <Suspense fallback={<RouteLoadingFallback />}>
+              <Routes>
+                <Route path="/" element={<LandingPage />} />
+                <Route path="/hostels" element={<HostelDirectoryPage />} />
+                <Route path="/hostels/:locationSlug" element={<HostelDirectoryPage />} />
+                <Route path="/pg" element={<HostelDirectoryPage />} />
+                <Route path="/about" element={<AboutPage />} />
+                <Route path="/contact" element={<ContactPage />} />
+                <Route path="/privacy" element={<PrivacyPolicyPage />} />
+                <Route path="/terms" element={<TermsPage />} />
+                <Route path="/login" element={<LoginPage />} />
+                <Route path="/accept-invitation" element={<AcceptInvitationPage />} />
+                <Route
+                  path="/platform-admin"
+                  element={
+                    <RequireRoleRoute allowed={['ADMIN']}>
+                      <PlatformAdminPage />
+                    </RequireRoleRoute>
+                  }
+                />
+                <Route
+                  path="/platform-admin/business"
+                  element={
+                    <RequireRoleRoute allowed={['ADMIN']}>
+                      <PlatformAdminPage initialSection="overview" />
+                    </RequireRoleRoute>
+                  }
+                />
+                <Route
+                  path="/platform-admin/audit"
+                  element={
+                    <RequireRoleRoute allowed={['ADMIN']}>
+                      <PlatformAdminPage initialSection="audit" />
+                    </RequireRoleRoute>
+                  }
+                />
+                <Route
+                  path="/platform-admin/leads"
+                  element={
+                    <RequireRoleRoute allowed={['ADMIN']}>
+                      <PlatformAdminPage initialSection="leads" />
+                    </RequireRoleRoute>
+                  }
+                />
+                <Route path="/platform-admin/invitations" element={<RequireRoleRoute allowed={['ADMIN']}><PlatformAdminPage initialSection="invitations" /></RequireRoleRoute>} />
+                <Route path="/platform-admin/coupons" element={<RequireRoleRoute allowed={['ADMIN']}><PlatformAdminPage initialSection="coupons" /></RequireRoleRoute>} />
+                <Route path="/platform-admin/notification-pricing" element={<RequireRoleRoute allowed={['ADMIN']}><PlatformAdminPage initialSection="notificationPricing" /></RequireRoleRoute>} />
+                <Route
+                  path="/platform-admin/pricing"
+                  element={
+                    <RequireRoleRoute allowed={['ADMIN']}>
+                      <PlatformAdminPage initialSection="pricing" />
+                    </RequireRoleRoute>
+                  }
+                />
+                <Route
+                  path="/platform-admin/pricing/:versionId"
+                  element={
+                    <RequireRoleRoute allowed={['ADMIN']}>
+                      <PlatformAdminPage initialSection="pricing" />
+                    </RequireRoleRoute>
+                  }
+                />
+                <Route path="/pg/:slug" element={<PublicListingPage />} />
 
-            <Route
-              path="/dashboard"
-              element={
-                <RequireRoleRoute allowed={['OWNER', 'MANAGER']}>
-                  <OverviewPage />
-                </RequireRoleRoute>
-              }
-            />
-            <Route
-              path="/dashboard/properties"
-              element={
-                <RequireRoleRoute allowed={['OWNER', 'MANAGER']}>
-                  <PropertiesPage />
-                </RequireRoleRoute>
-              }
-            />
-            <Route
-              path="/dashboard/tenants"
-              element={
-                <RequireRoleRoute allowed={['OWNER', 'MANAGER']}>
-                  <TenantsPage />
-                </RequireRoleRoute>
-              }
-            />
-            <Route
-              path="/dashboard/tenants/:id"
-              element={
-                <RequireRoleRoute allowed={['OWNER', 'MANAGER']}>
-                  <TenantDetailPage />
-                </RequireRoleRoute>
-              }
-            />
-            <Route
-              path="/dashboard/billing"
-              element={
-                <RequireRoleRoute allowed={['OWNER', 'MANAGER']}>
-                  <BillingPage />
-                </RequireRoleRoute>
-              }
-            />
-            <Route
-              path="/dashboard/complaints"
-              element={
-                <RequireRoleRoute allowed={['OWNER', 'MANAGER']}>
-                  <ComplaintsPage />
-                </RequireRoleRoute>
-              }
-            />
-            <Route
-              path="/dashboard/notices"
-              element={
-                <RequireRoleRoute allowed={['OWNER', 'MANAGER']}>
-                  <NoticesPage />
-                </RequireRoleRoute>
-              }
-            />
-            <Route
-              path="/dashboard/leads"
-              element={
-                <RequireRoleRoute allowed={['OWNER', 'MANAGER']}>
-                  <LeadsPage />
-                </RequireRoleRoute>
-              }
-            />
-            <Route
-              path="/dashboard/expenses"
-              element={
-                <RequireRoleRoute allowed={['OWNER', 'MANAGER']}>
-                  <ExpensesPage />
-                </RequireRoleRoute>
-              }
-            />
-            <Route
-              path="/dashboard/settings"
-              element={
-                <RequireRoleRoute allowed={['OWNER', 'MANAGER']}>
-                  <SettingsPage />
-                </RequireRoleRoute>
-              }
-            />
+                <Route
+                  path="/dashboard"
+                  element={
+                    <RequireRoleRoute allowed={['OWNER', 'MANAGER']}>
+                      <OverviewPage />
+                    </RequireRoleRoute>
+                  }
+                />
+                <Route
+                  path="/dashboard/properties"
+                  element={
+                    <RequireRoleRoute allowed={['OWNER', 'MANAGER']}>
+                      <PropertiesPage />
+                    </RequireRoleRoute>
+                  }
+                />
+                <Route
+                  path="/dashboard/properties/:id/logbook"
+                  element={
+                    <RequireRoleRoute allowed={['OWNER']}>
+                      <LogbookSetupPage />
+                    </RequireRoleRoute>
+                  }
+                />
+                <Route
+                  path="/dashboard/tenants"
+                  element={
+                    <RequireRoleRoute allowed={['OWNER', 'MANAGER']}>
+                      <TenantsPage />
+                    </RequireRoleRoute>
+                  }
+                />
+                <Route
+                  path="/dashboard/tenants/:id"
+                  element={
+                    <RequireRoleRoute allowed={['OWNER', 'MANAGER']}>
+                      <TenantDetailPage />
+                    </RequireRoleRoute>
+                  }
+                />
+                <Route
+                  path="/dashboard/billing"
+                  element={
+                    <RequireRoleRoute allowed={['OWNER', 'MANAGER']}>
+                      <BillingPage />
+                    </RequireRoleRoute>
+                  }
+                />
+                <Route path="/dashboard/subscription-billing" element={<RequireRoleRoute allowed={['OWNER']}><SubscriptionBillingPage /></RequireRoleRoute>} />
+                <Route path="/dashboard/notification-billing" element={<RequireRoleRoute allowed={['OWNER']}><NotificationBillingPage /></RequireRoleRoute>} />
+                <Route path="/dashboard/inbox" element={<RequireRoleRoute allowed={['OWNER','MANAGER']}><NotificationInboxPage /></RequireRoleRoute>} />
+                <Route
+                  path="/dashboard/complaints"
+                  element={
+                    <RequireRoleRoute allowed={['OWNER', 'MANAGER']}>
+                      <ComplaintsPage />
+                    </RequireRoleRoute>
+                  }
+                />
+                <Route
+                  path="/dashboard/notices"
+                  element={
+                    <RequireRoleRoute allowed={['OWNER', 'MANAGER']}>
+                      <NoticesPage />
+                    </RequireRoleRoute>
+                  }
+                />
+                <Route
+                  path="/dashboard/leads"
+                  element={
+                    <RequireRoleRoute allowed={['OWNER', 'MANAGER']}>
+                      <LeadsPage />
+                    </RequireRoleRoute>
+                  }
+                />
+                <Route
+                  path="/dashboard/expenses"
+                  element={
+                    <RequireRoleRoute allowed={['OWNER', 'MANAGER']}>
+                      <ExpensesPage />
+                    </RequireRoleRoute>
+                  }
+                />
+                <Route
+                  path="/dashboard/settings"
+                  element={
+                    <RequireRoleRoute allowed={['OWNER', 'MANAGER']}>
+                      <SettingsPage />
+                    </RequireRoleRoute>
+                  }
+                />
 
-            <Route
-              path="/tenant"
-              element={
-                <RequireRoleRoute allowed={['TENANT']}>
-                  <TenantPortalPage />
-                </RequireRoleRoute>
-              }
-            />
+                <Route
+                  path="/tenant"
+                  element={
+                    <RequireRoleRoute allowed={['TENANT']}>
+                      <TenantPortalPage />
+                    </RequireRoleRoute>
+                  }
+                />
 
-            <Route path="*" element={<Navigate to="/" replace />} />
-            </Routes>
+                <Route path="*" element={<Navigate to="/" replace />} />
+              </Routes>
+            </Suspense>
           </AuthProvider>
         </LanguageProvider>
       </ToastProvider>

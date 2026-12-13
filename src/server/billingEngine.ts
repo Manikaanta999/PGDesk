@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, eq, gte, gt, inArray, isNull, or, sql } from 'drizzle-orm';
 import { db, schema } from '../db/index.ts';
 import {
   addDaysYmd,
@@ -8,6 +8,8 @@ import {
   formatFyInvoiceNumber,
   reconcileInvoiceWithPayments,
 } from '../lib/billing.ts';
+import { isLogbookAutomationActive } from './logbookSetupPolicy.ts';
+import { getTenantsWithExistingBillingCoverage } from './billingEnginePolicy.ts';
 
 type DbExecutor = Pick<typeof db, 'select' | 'insert' | 'update'>;
 
@@ -56,8 +58,10 @@ export async function runBillingCycleForOrg(
     .where(and(eq(schema.properties.organizationId, org.id), isNull(schema.properties.deletedAt)));
 
   const allowedIds = params.targetPropertyIds
-    ? orgProps.filter((p) => params.targetPropertyIds!.includes(p.id)).map((p) => p.id)
-    : orgProps.map((p) => p.id);
+    ? orgProps
+        .filter((p) => isLogbookAutomationActive(p) && params.targetPropertyIds!.includes(p.id))
+        .map((p) => p.id)
+    : orgProps.filter(isLogbookAutomationActive).map((p) => p.id);
 
   if (allowedIds.length === 0) {
     return { createdCount: 0, updatedOverdueCount: 0 };
@@ -81,8 +85,23 @@ export async function runBillingCycleForOrg(
       .where(
         and(
           eq(schema.invoices.organizationId, org.id),
-          eq(schema.invoices.periodMonth, month),
-          eq(schema.invoices.periodYear, year)
+          inArray(schema.invoices.propertyId, allowedIds),
+          or(
+            and(
+              eq(schema.invoices.periodMonth, month),
+              eq(schema.invoices.periodYear, year)
+            ),
+            and(
+              eq(schema.invoices.source, 'OPENING_BALANCE'),
+              or(
+                gt(schema.invoices.periodYear, year),
+                and(
+                  eq(schema.invoices.periodYear, year),
+                  gte(schema.invoices.periodMonth, month)
+                )
+              )
+            )
+          )
         )
       ),
     db
@@ -91,7 +110,8 @@ export async function runBillingCycleForOrg(
       .where(
         and(
           eq(schema.invoices.organizationId, org.id),
-          inArray(schema.invoices.propertyId, allowedIds)
+          inArray(schema.invoices.propertyId, allowedIds),
+          eq(schema.invoices.source, 'NORMAL')
         )
       ),
     db
@@ -113,7 +133,17 @@ export async function runBillingCycleForOrg(
   }
 
   let updatedOverdueCount = 0;
+  const overdueUpdates: Array<{
+    id: number;
+    status: 'PAID' | 'PENDING' | 'UNPAID' | 'OVERDUE' | 'PARTIAL';
+    paidAmount: number;
+    items: schema.InvoiceLineItem[];
+    amount: number;
+  }> = [];
   for (const inv of openInvoices) {
+    const property = propMap.get(inv.propertyId);
+    if (!property?.logbookActivatedAt || inv.createdAt < property.logbookActivatedAt) continue;
+
     const invPayments = approvedByInvoice.get(inv.id) ?? [];
     const reconciled = reconcileInvoiceWithPayments(inv, invPayments, asOfDate);
 
@@ -143,21 +173,35 @@ export async function runBillingCycleForOrg(
       finalReconciled.paidAmount !== inv.paidAmount ||
       nextAmount !== inv.amount
     ) {
-      await db
-        .update(schema.invoices)
-        .set({
-          status: finalReconciled.status,
-          paidAmount: finalReconciled.paidAmount,
-          items,
-          amount: nextAmount,
-          updatedAt: new Date(),
-        })
-        .where(eq(schema.invoices.id, inv.id));
-      updatedOverdueCount += 1;
+      overdueUpdates.push({
+        id: inv.id,
+        status: finalReconciled.status,
+        paidAmount: finalReconciled.paidAmount,
+        items,
+        amount: nextAmount,
+      });
     }
   }
+  if (overdueUpdates.length > 0) {
+    await db.transaction(async (tx) => {
+      const now = new Date();
+      for (const patch of overdueUpdates) {
+        await tx
+          .update(schema.invoices)
+          .set({
+            status: patch.status,
+            paidAmount: patch.paidAmount,
+            items: patch.items,
+            amount: patch.amount,
+            updatedAt: now,
+          })
+          .where(eq(schema.invoices.id, patch.id));
+        updatedOverdueCount += 1;
+      }
+    });
+  }
 
-  const existingTenantIds = new Set(existingPeriodInvoices.map((i) => i.tenantId));
+  const existingTenantIds = getTenantsWithExistingBillingCoverage(existingPeriodInvoices, year, month);
   const mStr = String(month).padStart(2, '0');
   const dayOfMonth = Number(asOfDate.split('-')[2] || 1);
   const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
@@ -191,8 +235,6 @@ export async function runBillingCycleForOrg(
 
     const billingDate = `${year}-${mStr}-${String(billingTriggerDay).padStart(2, '0')}`;
     const dueDate = addDaysYmd(billingDate, org.dueDaysAfterInvoice ?? 5);
-    const invNum = await allocateNextFyInvoiceNumber(org.id, year, month);
-
     const gst = calculateGstBreakdown(calc.amount, org.gstRatePct ?? 0);
     const items: schema.InvoiceLineItem[] = [
       {
@@ -210,23 +252,59 @@ export async function runBillingCycleForOrg(
       );
     }
 
-    await db.insert(schema.invoices).values({
-      organizationId: org.id,
-      propertyId: tenant.propertyId,
-      tenantId: tenant.id,
-      invoiceNumber: invNum,
-      periodMonth: month,
-      periodYear: year,
-      periodStart: calc.periodStart,
-      periodEnd: calc.periodEnd,
-      items,
-      amount: gst.totalWithGst,
-      paidAmount: 0,
-      dueDate,
-      status: asOfDate > dueDate ? 'OVERDUE' : 'UNPAID',
-      isProRata: calc.isProRata,
-    });
-    createdCount += 1;
+    // Allocate invoiceSeq inside the same transaction as insert so conflicts never leak sequence numbers
+    class InvoiceConflictRollback extends Error {}
+    try {
+      const created = await db.transaction(async (tx) => {
+        const [existingNormal] = await tx
+          .select({ id: schema.invoices.id })
+          .from(schema.invoices)
+          .where(
+            and(
+              eq(schema.invoices.tenantId, tenant.id),
+              eq(schema.invoices.periodYear, year),
+              eq(schema.invoices.periodMonth, month),
+              eq(schema.invoices.source, 'NORMAL')
+            )
+          )
+          .limit(1);
+        if (existingNormal) return false;
+
+        const invNum = await allocateNextFyInvoiceNumber(org.id, year, month, tx);
+        const inserted = await tx
+          .insert(schema.invoices)
+          .values({
+            organizationId: org.id,
+            propertyId: tenant.propertyId,
+            tenantId: tenant.id,
+            invoiceNumber: invNum,
+            periodMonth: month,
+            periodYear: year,
+            periodStart: calc.periodStart,
+            periodEnd: calc.periodEnd,
+            items,
+            amount: gst.totalWithGst,
+            paidAmount: 0,
+            dueDate,
+            status: asOfDate > dueDate ? 'OVERDUE' : 'UNPAID',
+            isProRata: calc.isProRata,
+          })
+          .onConflictDoNothing({
+            target: [schema.invoices.tenantId, schema.invoices.periodYear, schema.invoices.periodMonth],
+            where: sql`${schema.invoices.source} = 'NORMAL'`,
+          })
+          .returning({ id: schema.invoices.id });
+        if (inserted.length === 0) {
+          throw new InvoiceConflictRollback();
+        }
+        return true;
+      });
+      if (created) createdCount += 1;
+    } catch (err) {
+      if (!(err instanceof InvoiceConflictRollback)) {
+        throw err;
+      }
+    }
   }
 
   return { createdCount, updatedOverdueCount };

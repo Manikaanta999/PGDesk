@@ -7,7 +7,7 @@ export const LANGUAGE_STORAGE_KEY = 'pgdesk_language';
  * clear, standard English (with the native script label "తెలుగు" for the selector).
  */
 export const LANGUAGE_PROMPT_COPY = {
-  line1: 'Are you comfortable using PGDesk in English?',
+  line1: 'Are you comfortable using PGMantra in English?',
   line2: 'Would you prefer Telugu?',
   keepEnglish: 'English is fine',
   useTelugu: 'Use Telugu',
@@ -16,28 +16,35 @@ export const LANGUAGE_PROMPT_COPY = {
 
 /**
  * LIMITED TELUGU SCOPE:
- * Only approved main page headings and main section headings are translated when
- * Telugu is selected. All navigation items, buttons, forms, descriptions, tables,
- * FAQs, notifications, and user-entered/database data stay in simple English.
+ * Approved public/dashboard headings and selected high-impact dashboard labels
+ * are translated when Telugu is selected. Navigation, forms, tables, FAQs,
+ * notifications, and user-entered/database data remain in simple English.
  */
 export const HEADING_TRANSLATIONS = {
   en: {
     // Homepage main headings
-    'heading.hero': 'Manage Your Hostel Easily with PGDesk',
-    'heading.featuresSection': 'Everything You Need to Run Your Hostel',
-    'heading.featureStudents': 'Manage Students',
-    'heading.featureRooms': 'Manage Rooms',
-    'heading.featureRent': 'Track Rent',
-    'heading.featureComplaints': 'Manage Complaints',
-    'heading.demoSection': 'See How PGDesk Works',
-    'heading.howItWorksSection': 'How to Start Using PGDesk',
-    'heading.freeToUseSection': 'Start Managing Your Hostel for Free',
-    'heading.listingsSection': 'Hostels Listed on PGDesk',
+    'heading.hero': 'Run Every Hostel Bed, Rent Payment & Complaint Without Paper Registers.',
+    'heading.featuresSection': 'Everything You Need to Run Your Hostel Daily',
+    'heading.featureStudents': 'Student Onboarding & Encrypted KYC',
+    'heading.featureRooms': 'Live Bed Map & Vacancy Control',
+    'heading.featureRent': 'Monthly Rent, UPI Proofs & GST Receipts',
+    'heading.featureComplaints': 'Complaints, Repairs & Notice Board',
+    'heading.demoSection': 'See How PGMantra Works',
+    'heading.howItWorksSection': 'Start Managing Your Hostel in 3 Simple Steps',
+    'heading.freeToUseSection': 'Simple Startup Plans Built for Real Indian Hostel Owners',
+    'heading.listingsSection': 'Hostels Listed on PGMantra',
     'heading.faqSection': 'Common Questions',
     'heading.finalCtaSection': 'Make Your Hostel Management Easy Today',
 
     // Main dashboard & portal page headings
-    'heading.pageOverview': 'Your Hostel Overview',
+    'heading.pageOverview': 'Hostel Overview',
+    'heading.dashboardOverview': 'Overview',
+    'heading.dashboardActive': 'Active',
+    'heading.dashboardRentCollected': 'Rent Collected',
+    'heading.dashboardHostelExpenses': 'Hostel Expenses',
+    'heading.dashboardNetProfit': 'Net Profit (In Hand)',
+    'heading.dashboardManageRoomsHint': 'See empty & filled beds',
+    'heading.dashboardComplaintsHint': 'Water, Wi-Fi & room issues',
     'heading.pageRooms': 'Room Management',
     'heading.pageStudents': 'Student Management',
     'heading.pageRent': 'Rent Overview',
@@ -71,21 +78,28 @@ export const HEADING_TRANSLATIONS = {
   },
   te: {
     // Homepage main headings
-    'heading.hero': 'PGDesk తో మీ హాస్టల్‌ను సులభంగా నిర్వహించండి',
+    'heading.hero': 'PGMantra తో మీ హాస్టల్‌ను సులభంగా నిర్వహించండి',
     'heading.featuresSection': 'మీ హాస్టల్ నడపడానికి కావలసినవన్నీ',
     'heading.featureStudents': 'విద్యార్థుల నిర్వహణ',
     'heading.featureRooms': 'గదుల నిర్వహణ',
     'heading.featureRent': 'అద్దె లెక్కలు',
     'heading.featureComplaints': 'ఫిర్యాదుల నిర్వహణ',
-    'heading.demoSection': 'PGDesk ఎలా పనిచేస్తుందో చూడండి',
-    'heading.howItWorksSection': 'PGDesk ను ఎలా ప్రారంభించాలి',
-    'heading.freeToUseSection': 'మీ హాస్టల్‌ను ఉచితంగా నిర్వహించడం ప్రారంభించండి',
-    'heading.listingsSection': 'PGDesk లో ఉన్న హాస్టళ్లు',
+    'heading.demoSection': 'PGMantra ఎలా పనిచేస్తుందో చూడండి',
+    'heading.howItWorksSection': 'PGMantra ను ఎలా ప్రారంభించాలి',
+    'heading.freeToUseSection': 'మీ హాస్టల్‌ను సులభంగా నిర్వహించడం ప్రారంభించండి',
+    'heading.listingsSection': 'PGMantra లో ఉన్న హాస్టళ్లు',
     'heading.faqSection': 'సాధారణ ప్రశ్నలు',
     'heading.finalCtaSection': 'ఈరోజే మీ హాస్టల్ నిర్వహణను సులభం చేసుకోండి',
 
     // Main dashboard & portal page headings
     'heading.pageOverview': 'మీ హాస్టల్ వివరాలు',
+    'heading.dashboardOverview': 'సారాంశం',
+    'heading.dashboardActive': 'సక్రియం',
+    'heading.dashboardRentCollected': 'వసూలైన అద్దె',
+    'heading.dashboardHostelExpenses': 'హాస్టల్ ఖర్చులు',
+    'heading.dashboardNetProfit': 'చేతిలో మిగిలిన నికర లాభం',
+    'heading.dashboardManageRoomsHint': 'ఖాళీ & నిండిన బెడ్లను చూడండి',
+    'heading.dashboardComplaintsHint': 'నీరు, Wi-Fi & గది సమస్యలు',
     'heading.pageRooms': 'గదుల నిర్వహణ',
     'heading.pageStudents': 'విద్యార్థుల నిర్వహణ',
     'heading.pageRent': 'అద్దె వివరాలు',

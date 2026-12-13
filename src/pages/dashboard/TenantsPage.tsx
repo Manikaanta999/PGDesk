@@ -1,16 +1,25 @@
+import { Select } from '../../components/ui/Select';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { ColumnDef } from '@tanstack/react-table';
-import { Check, Download, Plus, Upload, X } from 'lucide-react';
+import { Check, Copy, Download, Link2, Pencil, Plus, Search, Upload, X } from 'lucide-react';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
+import { AccessibleModal } from '../../components/ui/AccessibleModal';
 import { DataTable } from '../../components/ui/DataTable';
+import { ErrorRetryCard } from '../../components/ui/ErrorRetryCard';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { useToast } from '../../context/ToastContext';
 import { apiFetch } from '../../lib/api';
 import { calculateAdmissionInvoice, deriveInvoiceStatus, validateMaskedIdNumber } from '../../lib/billing';
 import { formatAccountLinkStatus, formatInvoiceStatus, formatTenantStatus } from '../../lib/dashboardHelpers';
-import { formatDateIN, formatIndianPhone, formatINR } from '../../lib/format';
+import {
+  formatBedLabel,
+  formatDateIN,
+  formatIndianPhone,
+  formatINR,
+  formatTitleCase,
+} from '../../lib/format';
 import { buildTenantsCsv, getTenantsCsvFilename } from '../../lib/tenantCsv';
 
 interface TenantRow {
@@ -40,6 +49,7 @@ interface TenantRow {
 interface PropertyBrief {
   id: number;
   name: string;
+  automationEnabled?: boolean;
 }
 
 interface BedOption {
@@ -48,12 +58,38 @@ interface BedOption {
   roomNumber: string;
   roomType: string;
   effectiveRent: number;
+  roomRent: number;
+  floorId: number;
+  floorNumber: number;
+  floorName: string;
   status: string;
+  tenantName: string | null;
+}
+
+interface BedRoomGroup {
+  key: string;
+  floorId: number;
+  floorName: string;
+  roomNumber: string;
+  roomType: string;
+  roomRent: number;
+  beds: BedOption[];
+}
+
+interface BedFloorOption {
+  id: number;
+  name: string;
+  availableCount: number;
+}
+
+function isAssignableBed(bed: Pick<BedOption, 'status' | 'tenantName'>): boolean {
+  return (bed.status === 'VACANT' || bed.status === 'RESERVED') && !bed.tenantName;
 }
 
 export function TenantsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const { organization } = useAuth();
+  const { user, organization } = useAuth();
+  const isOwner = user?.role === 'OWNER';
   const { tHeading } = useLanguage();
   const { showToast } = useToast();
 
@@ -63,13 +99,23 @@ export function TenantsPage() {
   const [statusFilter, setStatusFilter] = useState(searchParams.get('status') || 'ALL');
   const [propertyFilter, setPropertyFilter] = useState('');
   const [dueOnly, setDueOnly] = useState(false);
+  const [exportingCsv, setExportingCsv] = useState(false);
 
   // Onboarding Wizard Modal
   const [wizardOpen, setWizardOpen] = useState(searchParams.get('new') === '1');
   const [step, setStep] = useState(1);
-  const [vacantBeds, setVacantBeds] = useState<BedOption[]>([]);
+  const [bedOptions, setBedOptions] = useState<BedOption[]>([]);
+  const [floorOptions, setFloorOptions] = useState<BedFloorOption[]>([]);
+  const [bedMapLoading, setBedMapLoading] = useState(false);
+  const [bedMapError, setBedMapError] = useState<string | null>(null);
+  const [bedMapRetryCount, setBedMapRetryCount] = useState(0);
+  const [selectedFloorId, setSelectedFloorId] = useState('ALL');
+  const [roomSearch, setRoomSearch] = useState('');
+  const [vacantRoomsOnly, setVacantRoomsOnly] = useState(true);
   const [uploadingId, setUploadingId] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [inviteBusyId, setInviteBusyId] = useState<number | null>(null);
+  const [inviteModalData, setInviteModalData] = useState<{ tenantName: string; email: string; url?: string; message: string } | null>(null);
   const [admissionIdempotencyKey, setAdmissionIdempotencyKey] = useState(() =>
     typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `adm-${Date.now()}`
   );
@@ -92,14 +138,9 @@ export function TenantsPage() {
     propertyId: Number(searchParams.get('propertyId') || 0),
     bedId: Number(searchParams.get('bedId') || 0),
     joinDate: todayStr,
-    monthlyRent: Number(searchParams.get('rent') || 12000),
-    securityDeposit: Number(searchParams.get('rent') || 12000) * 2,
+    monthlyRent: Number(searchParams.get('rent') || 6000),
+    securityDeposit: 0,
     generateJoiningInvoice: true,
-    paymentOption: 'NO_PAYMENT' as 'NO_PAYMENT' | 'PAYMENT_RECEIVED',
-    initialPaymentAmount: '',
-    initialPaymentMethod: 'UPI' as 'UPI' | 'CASH' | 'BANK' | 'ONLINE',
-    initialPaymentDate: todayStr,
-    initialPaymentReference: '',
   });
 
   useEffect(() => {
@@ -125,10 +166,12 @@ export function TenantsPage() {
         propertyId: propParam || prev.propertyId,
         bedId: bedParam || prev.bedId,
         monthlyRent: rentParam || prev.monthlyRent,
-        securityDeposit: rentParam ? rentParam * 2 : prev.securityDeposit,
+        securityDeposit: prev.securityDeposit,
       }));
     }
   }, [searchParams]);
+
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const loadTenants = useCallback(async () => {
     const params = new URLSearchParams({ pageSize: '100' });
@@ -137,6 +180,7 @@ export function TenantsPage() {
     if (dueOnly) params.set('dueOnly', 'true');
     if (search.trim()) params.set('search', search.trim());
 
+    setLoadError(null);
     try {
       const [tRes, pRes] = await Promise.all([
         apiFetch<{ tenants: TenantRow[] }>(`/api/tenants?${params.toString()}`),
@@ -148,7 +192,9 @@ export function TenantsPage() {
         setForm((prev) => ({ ...prev, propertyId: prev.propertyId || pRes.properties[0].id }));
       }
     } catch (err: any) {
-      showToast(err.message || 'Failed to load tenants', 'error');
+      const msg = err.message || 'Failed to load tenants';
+      setLoadError(msg);
+      showToast(msg, 'error');
     }
   }, [statusFilter, propertyFilter, dueOnly, search, showToast]);
 
@@ -158,39 +204,117 @@ export function TenantsPage() {
 
   useEffect(() => {
     if (!wizardOpen || !form.propertyId) return;
-    apiFetch<{ floors: Array<{ rooms: Array<{ roomNumber: string; roomType: string; beds: any[] }> }> }>(
+    setBedOptions([]);
+    setFloorOptions([]);
+    setBedMapLoading(true);
+    setBedMapError(null);
+    apiFetch<{
+      floors: Array<{
+        id: number;
+        floorNumber: number;
+        name: string;
+        rooms: Array<{
+          roomNumber: string;
+          roomType: string;
+          rentPerBed: number;
+          beds: Array<{
+            id: number;
+            bedLabel: string;
+            status: string;
+            effectiveRent: number;
+            tenant?: { name: string } | null;
+          }>;
+        }>;
+      }>;
+    }>(
       `/api/properties/${form.propertyId}/bed-map`
     )
       .then((res) => {
+        setBedMapLoading(false);
         const opts: BedOption[] = [];
         for (const f of res.floors) {
           for (const r of f.rooms) {
             for (const b of r.beds) {
-              if (b.status === 'VACANT' || b.status === 'RESERVED') {
-                opts.push({
-                  id: b.id,
-                  bedLabel: b.bedLabel,
-                  roomNumber: r.roomNumber,
-                  roomType: r.roomType,
-                  effectiveRent: b.effectiveRent,
-                  status: b.status,
-                });
-              }
+              opts.push({
+                id: b.id,
+                bedLabel: b.bedLabel,
+                roomNumber: r.roomNumber,
+                roomType: r.roomType,
+                effectiveRent: Number(b.effectiveRent ?? r.rentPerBed),
+                roomRent: Number(r.rentPerBed),
+                floorId: f.id,
+                floorNumber: f.floorNumber,
+                floorName: f.name || `Floor ${f.floorNumber}`,
+                status: b.status,
+                tenantName: b.tenant?.name ?? null,
+              });
             }
           }
         }
-        setVacantBeds(opts);
-        if (opts.length > 0 && !opts.some((o) => o.id === form.bedId)) {
-          setForm((prev) => ({
-            ...prev,
-            bedId: opts[0].id,
-            monthlyRent: opts[0].effectiveRent,
-            securityDeposit: opts[0].effectiveRent * 2,
-          }));
+        setBedOptions(opts);
+        const availableBeds = opts.filter(isAssignableBed);
+        const vacancyCounts = new Map<number, number>();
+        for (const bed of availableBeds) {
+          vacancyCounts.set(bed.floorId, (vacancyCounts.get(bed.floorId) ?? 0) + 1);
         }
+        setFloorOptions(
+          res.floors.map((floor) => ({
+            id: floor.id,
+            name: floor.name || `Floor ${floor.floorNumber}`,
+            availableCount: vacancyCounts.get(floor.id) ?? 0,
+          }))
+        );
+        setForm((prev) => {
+          const selectedBed = availableBeds.find((bed) => bed.id === prev.bedId);
+          if (selectedBed) return { ...prev, monthlyRent: selectedBed.effectiveRent };
+          return prev.bedId ? { ...prev, bedId: 0 } : prev;
+        });
       })
-      .catch(() => {});
-  }, [wizardOpen, form.propertyId]);
+      .catch(() => {
+        setBedOptions([]);
+        setFloorOptions([]);
+        setBedMapLoading(false);
+        setBedMapError('Could not load bed availability. Please try again or choose another hostel.');
+      });
+  }, [wizardOpen, form.propertyId, bedMapRetryCount]);
+
+  const bedRooms = useMemo<BedRoomGroup[]>(() => {
+    const rooms = new Map<string, BedRoomGroup>();
+    for (const bed of bedOptions) {
+      const key = `${bed.floorId}:${bed.roomNumber}`;
+      const room = rooms.get(key);
+      if (room) {
+        room.beds.push(bed);
+      } else {
+        rooms.set(key, {
+          key,
+          floorId: bed.floorId,
+          floorName: bed.floorName,
+          roomNumber: bed.roomNumber,
+          roomType: bed.roomType,
+          roomRent: bed.roomRent,
+          beds: [bed],
+        });
+      }
+    }
+    return [...rooms.values()];
+  }, [bedOptions]);
+
+  const availableBedCount = useMemo(
+    () => bedOptions.filter(isAssignableBed).length,
+    [bedOptions]
+  );
+  const visibleBedRooms = useMemo(() => {
+    const query = roomSearch.trim().toLowerCase();
+    return bedRooms.filter((room) => {
+      const availableCount = room.beds.filter(isAssignableBed).length;
+      return (
+        (selectedFloorId === 'ALL' || String(room.floorId) === selectedFloorId) &&
+        (!vacantRoomsOnly || availableCount > 0) &&
+        (!query || room.roomNumber.toLowerCase().includes(query))
+      );
+    });
+  }, [bedRooms, roomSearch, selectedFloorId, vacantRoomsOnly]);
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -239,60 +363,20 @@ export function TenantsPage() {
       showToast('Monthly rent must be at least ₹1,000', 'error');
       return;
     }
-    const isPaymentReceived = form.paymentOption === 'PAYMENT_RECEIVED';
-    const parsedInitialAmount = Number(form.initialPaymentAmount);
-
-    if (isPaymentReceived) {
-      if (!Number.isFinite(parsedInitialAmount) || parsedInitialAmount <= 0) {
-        showToast('Enter an amount received greater than ₹0.', 'error');
-        return;
-      }
-      if (!Number.isInteger(parsedInitialAmount)) {
-        showToast('Enter a whole rupee amount.', 'error');
-        return;
-      }
-      if (parsedInitialAmount > admissionPreview.amount) {
-        showToast(
-          `Amount received (${formatINR(parsedInitialAmount)}) cannot exceed the billed rent (${formatINR(admissionPreview.amount)}).`,
-          'error'
-        );
-        return;
-      }
-      if (!form.initialPaymentDate) {
-        showToast('Select the date the payment was received.', 'error');
-        return;
-      }
-    }
-
     setSubmitting(true);
     try {
       const onboardedName = form.name;
-      const { enquiryId, initialPaymentAmount: _rawAmt, ...rest } = form;
+      const { enquiryId, ...rest } = form;
       await apiFetch('/api/tenants', {
         method: 'POST',
         body: JSON.stringify({
           ...rest,
           generateJoiningInvoice: true,
-          paymentOption: form.paymentOption,
-          ...(isPaymentReceived
-            ? {
-                initialPaymentAmount: parsedInitialAmount,
-                initialPaymentMethod: form.initialPaymentMethod,
-                initialPaymentDate: form.initialPaymentDate,
-                initialPaymentReference: form.initialPaymentReference.trim(),
-              }
-            : {
-                initialPaymentAmount: 0,
-              }),
           idempotencyKey: admissionIdempotencyKey,
           ...(enquiryId ? { enquiryId } : {}),
         }),
       });
-      showToast(
-        isPaymentReceived
-          ? `${onboardedName} admitted and ₹${parsedInitialAmount.toLocaleString('en-IN')} payment recorded!`
-          : `${onboardedName} admitted! Rent invoice created as Unpaid.`
-      );
+      showToast(`${onboardedName} admitted! Rent invoice created as Unpaid.`);
       setWizardOpen(false);
       setStep(1);
       setSearch('');
@@ -320,14 +404,9 @@ export function TenantsPage() {
         propertyId: properties[0]?.id || 0,
         bedId: 0,
         joinDate: resetToday,
-        monthlyRent: 12000,
-        securityDeposit: 24000,
+        monthlyRent: 6000,
+        securityDeposit: 0,
         generateJoiningInvoice: true,
-        paymentOption: 'NO_PAYMENT',
-        initialPaymentAmount: '',
-        initialPaymentMethod: 'UPI',
-        initialPaymentDate: resetToday,
-        initialPaymentReference: '',
       });
       const fresh = await apiFetch<{ tenants: TenantRow[] }>('/api/tenants?pageSize=100');
       setTenants(fresh.tenants);
@@ -338,23 +417,73 @@ export function TenantsPage() {
     }
   };
 
-  const handleDownloadCsv = () => {
-    if (tenants.length === 0) {
-      showToast('No matching tenants to export', 'info');
-      return;
+  const handleDownloadCsv = async () => {
+    setExportingCsv(true);
+    try {
+      const params = new URLSearchParams({ pageSize: '100' });
+      if (statusFilter !== 'ALL') params.set('status', statusFilter);
+      if (propertyFilter) params.set('propertyId', propertyFilter);
+      if (dueOnly) params.set('dueOnly', 'true');
+      if (search.trim()) params.set('search', search.trim());
+
+      const exported: TenantRow[] = [];
+      let total = 0;
+      let page = 1;
+      do {
+        params.set('page', String(page));
+        const result = await apiFetch<{
+          tenants: TenantRow[];
+          total: number;
+          pageSize: number;
+        }>(`/api/tenants?${params.toString()}`);
+        exported.push(...result.tenants);
+        total = result.total;
+        page += 1;
+      } while (exported.length < total);
+
+      if (exported.length === 0) {
+        showToast('No matching tenants to export', 'info');
+        return;
+      }
+
+      const csv = buildTenantsCsv(exported);
+      const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = getTenantsCsvFilename();
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+      showToast(`Exported ${exported.length} tenant${exported.length === 1 ? '' : 's'} to CSV`);
+    } catch (error: any) {
+      showToast(error.message || 'Could not export tenant records.', 'error');
+    } finally {
+      setExportingCsv(false);
     }
-    const csv = buildTenantsCsv(tenants);
-    const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = getTenantsCsvFilename();
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-    showToast(`Exported ${tenants.length} tenant${tenants.length === 1 ? '' : 's'} to CSV`);
   };
+
+  const handleIssueStudentInvite = useCallback(async (tenant: TenantRow) => {
+    setInviteBusyId(tenant.id);
+    try {
+      const res = await apiFetch<{ message?: string; invitationUrl?: string }>(
+        `/api/invitations/tenants/${tenant.id}`,
+        { method: 'POST' }
+      );
+      setInviteModalData({
+        tenantName: tenant.name,
+        email: tenant.email || '',
+        url: res.invitationUrl,
+        message: res.message || 'Student portal invitation issued.',
+      });
+      showToast(res.message || 'Invitation issued');
+    } catch (err: any) {
+      showToast(err.message || 'Could not generate invite link', 'error');
+    } finally {
+      setInviteBusyId(null);
+    }
+  }, [showToast]);
 
   const columns = useMemo<ColumnDef<TenantRow>[]>(
     () => [
@@ -365,7 +494,7 @@ export function TenantsPage() {
           <div>
             <Link
               to={`/dashboard/tenants/${row.original.id}`}
-              className="font-semibold text-slate-900 hover:text-teal-700 dark:text-white dark:hover:text-teal-400"
+              className="font-semibold text-slate-900 hover:text-[#065F46] dark:text-white dark:hover:text-teal-400"
             >
               {row.original.name}
             </Link>
@@ -448,8 +577,38 @@ export function TenantsPage() {
         header: 'Joined',
         cell: ({ row }) => <span className="text-xs tabular-nums">{formatDateIN(row.original.joinDate)}</span>,
       },
+      {
+        id: 'actions',
+        header: 'Actions',
+        cell: ({ row }) => {
+          const t = row.original;
+          const canInvite = isOwner && !t.userId && (t.status === 'ACTIVE' || t.status === 'NOTICE');
+          return (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Link
+                to={`/dashboard/tenants/${t.id}?edit=1`}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                <Pencil className="h-3 w-3" />
+                <span>Edit</span>
+              </Link>
+              {canInvite && (
+                <button
+                  type="button"
+                  disabled={inviteBusyId === t.id}
+                  onClick={() => void handleIssueStudentInvite(t)}
+                  className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-[#065F46] hover:bg-emerald-100 disabled:opacity-50 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300"
+                >
+                  <Link2 className="h-3 w-3" />
+                  <span>{inviteBusyId === t.id ? 'Creating...' : 'Invite Link'}</span>
+                </button>
+              )}
+            </div>
+          );
+        },
+      },
     ],
-    []
+    [handleIssueStudentInvite, inviteBusyId, isOwner]
   );
 
   return (
@@ -460,12 +619,12 @@ export function TenantsPage() {
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={handleDownloadCsv}
-            disabled={tenants.length === 0}
+            onClick={() => void handleDownloadCsv()}
+            disabled={exportingCsv || tenants.length === 0}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
           >
             <Download className="h-3.5 w-3.5" />
-            <span>Download CSV</span>
+            <span>{exportingCsv ? 'Preparing CSV...' : 'Download CSV'}</span>
           </button>
           <button
             type="button"
@@ -476,7 +635,7 @@ export function TenantsPage() {
               setStep(1);
               setWizardOpen(true);
             }}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800 whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#065F46] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] whitespace-nowrap"
           >
             <Plus className="h-3.5 w-3.5" />
             <span>Add Student</span>
@@ -487,6 +646,16 @@ export function TenantsPage() {
       <p className="mb-4 text-sm text-slate-600 dark:text-slate-400">
         Manage all students staying in your hostels.
       </p>
+
+      {loadError && (
+        <div className="mb-4">
+          <ErrorRetryCard
+            title="Could not load student records"
+            message={loadError}
+            onRetry={() => void loadTenants()}
+          />
+        </div>
+      )}
 
       <DataTable
         data={tenants}
@@ -502,9 +671,9 @@ export function TenantsPage() {
               <div className="min-w-0">
                 <Link
                   to={`/dashboard/tenants/${t.id}`}
-                  className="font-semibold text-slate-900 hover:text-teal-700 dark:text-white dark:hover:text-teal-400"
+                  className="font-semibold text-slate-900 hover:text-[#065F46] dark:text-white dark:hover:text-teal-400"
                 >
-                  {t.name}
+                  {formatTitleCase(t.name)}
                 </Link>
                 <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                   {t.phone ? formatIndianPhone(t.phone) : t.email || 'No contact'} ·{' '}
@@ -562,12 +731,30 @@ export function TenantsPage() {
                 </span>
                 <span className="ml-2 text-slate-400">· Joined {formatDateIN(t.joinDate)}</span>
               </div>
-              <Link
-                to={`/dashboard/tenants/${t.id}`}
-                className="font-semibold text-teal-700 hover:underline whitespace-nowrap dark:text-teal-400"
-              >
-                View Profile
-              </Link>
+              <div className="flex items-center gap-3">
+                <Link
+                  to={`/dashboard/tenants/${t.id}?edit=1`}
+                  className="font-medium text-slate-600 hover:underline whitespace-nowrap dark:text-slate-300"
+                >
+                  Edit
+                </Link>
+                {isOwner && !t.userId && (t.status === 'ACTIVE' || t.status === 'NOTICE') && (
+                  <button
+                    type="button"
+                    disabled={inviteBusyId === t.id}
+                    onClick={() => void handleIssueStudentInvite(t)}
+                    className="font-semibold text-emerald-700 hover:underline whitespace-nowrap disabled:opacity-50 dark:text-emerald-400"
+                  >
+                    {inviteBusyId === t.id ? 'Inviting...' : 'Invite Link'}
+                  </button>
+                )}
+                <Link
+                  to={`/dashboard/tenants/${t.id}`}
+                  className="font-semibold text-[#065F46] hover:underline whitespace-nowrap dark:text-emerald-400"
+                >
+                  Profile
+                </Link>
+              </div>
             </div>
           </div>
         )}
@@ -576,7 +763,7 @@ export function TenantsPage() {
             <span className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs font-medium text-slate-700 tabular-nums dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300">
               Total Students: <strong className="font-mono">{tenants.length}</strong>
             </span>
-            <select
+            <Select
               aria-label="Filter by hostel"
               value={propertyFilter}
               onChange={(e) => setPropertyFilter(e.target.value)}
@@ -588,8 +775,8 @@ export function TenantsPage() {
                   {p.name}
                 </option>
               ))}
-            </select>
-            <select
+            </Select>
+            <Select
               aria-label="Filter by status"
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
@@ -599,7 +786,7 @@ export function TenantsPage() {
               <option value="ACTIVE">Active</option>
               <option value="NOTICE">On Notice</option>
               <option value="LEFT">Moved Out</option>
-            </select>
+            </Select>
             <label className="inline-flex min-h-[40px] items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
               <input
                 type="checkbox"
@@ -614,9 +801,18 @@ export function TenantsPage() {
 
       {/* Multi-step Add Tenant Onboarding Wizard */}
       {wizardOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4" role="dialog" aria-modal="true">
-          <div className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
-            <div className="flex items-center justify-between border-b border-slate-200 pb-4 dark:border-slate-800">
+        <AccessibleModal
+          open
+          busy={submitting}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
+          onClose={() => {
+            setWizardOpen(false);
+            setSearchParams({});
+          }}
+          ariaLabel="Onboard New Tenant"
+        >
+          <div className="flex max-h-[88vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-[#0E1A24]">
+            <div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-6 pb-4 pt-5 dark:border-slate-800">
               <div>
                 <h3 className="font-display text-lg font-semibold">Onboard New Tenant</h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -635,6 +831,7 @@ export function TenantsPage() {
               </button>
             </div>
 
+            <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4">
             {step === 1 && (
               <div className="mt-5 grid gap-3 sm:grid-cols-2">
                 <div className="sm:col-span-2">
@@ -697,17 +894,17 @@ export function TenantsPage() {
                 </div>
                 <div>
                   <label className="block text-xs font-medium">ID Document Type (Optional)</label>
-                  <select
+                  <Select
                     value={form.idType}
                     onChange={(e) => setForm({ ...form, idType: e.target.value as any })}
-                    className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    className="mt-1 min-h-[44px] w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                   >
                     <option value="Aadhaar">Aadhaar Card</option>
                     <option value="PAN">PAN Card</option>
                     <option value="Passport">Passport</option>
                     <option value="Driving License">Driving License</option>
                     <option value="College ID">College ID</option>
-                  </select>
+                  </Select>
                 </div>
                 <div>
                   <label className="block text-xs font-medium">Masked ID Number (Optional)</label>
@@ -732,7 +929,7 @@ export function TenantsPage() {
                       <input type="file" accept="image/*,application/pdf" className="hidden" onChange={handleFileUpload} />
                     </label>
                     {form.idDocumentUrl && (
-                      <span className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 dark:text-teal-400">
+                      <span className="inline-flex items-center gap-1 text-xs font-medium text-[#065F46] dark:text-emerald-400">
                         <Check className="h-3.5 w-3.5" /> Document attached
                       </span>
                     )}
@@ -772,297 +969,245 @@ export function TenantsPage() {
               <div className="mt-5 space-y-4">
                 <div>
                   <label className="block text-xs font-medium">Select Property</label>
-                  <select
+                  <Select
                     value={form.propertyId}
-                    onChange={(e) => setForm({ ...form, propertyId: Number(e.target.value), bedId: 0 })}
-                    className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    onChange={(e) => {
+                      setForm((prev) => ({ ...prev, propertyId: Number(e.target.value), bedId: 0 }));
+                      setSelectedFloorId('ALL');
+                      setRoomSearch('');
+                    }}
+                    className="mt-1 min-h-[44px] w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                   >
                     {properties.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.name}
                       </option>
                     ))}
-                  </select>
+                  </Select>
+                  {(() => {
+                    const selectedProp = properties.find((p) => p.id === form.propertyId);
+                    if (selectedProp && selectedProp.automationEnabled === false) {
+                      return (
+                        <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
+                          Logbook setup is incomplete for this property. Complete{' '}
+                          <Link to={`/dashboard/properties/${selectedProp.id}/logbook`} className="font-semibold underline">
+                            Logbook Setup
+                          </Link>{' '}
+                          before admitting residents.
+                        </div>
+                      );
+                    }
+                    return null;
+                  })()}
                 </div>
                 <div>
-                  <label className="block text-xs font-medium">Assign Vacant / Reserved Bed</label>
-                  {vacantBeds.length === 0 ? (
-                    <p className="mt-2 text-xs text-red-600">
-                      No vacant beds available in this property. Add beds or select another property.
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <label className="block text-xs font-medium">Choose a floor, room, and vacant bed</label>
+                    <span className="shrink-0 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                      {availableBedCount} vacant
+                    </span>
+                  </div>
+
+                  {bedMapLoading ? (
+                    <p role="status" className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
+                      Loading rooms and beds...
+                    </p>
+                  ) : bedMapError ? (
+                    <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-300">
+                      <span>{bedMapError}</span>
+                      <button
+                        type="button"
+                        onClick={() => setBedMapRetryCount((count) => count + 1)}
+                        className="min-h-[40px] rounded-lg border border-rose-300 px-3 text-xs font-semibold hover:bg-rose-100 dark:border-rose-800 dark:hover:bg-rose-950"
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  ) : availableBedCount === 0 ? (
+                    <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+                      No vacant beds in this hostel yet. Add beds or choose another hostel.
                     </p>
                   ) : (
-                    <select
-                      value={form.bedId}
-                      onChange={(e) => {
-                        const bId = Number(e.target.value);
-                        const chosen = vacantBeds.find((b) => b.id === bId);
-                        setForm({
-                          ...form,
-                          bedId: bId,
-                          monthlyRent: chosen?.effectiveRent || form.monthlyRent,
-                          securityDeposit: (chosen?.effectiveRent || form.monthlyRent) * 2,
-                        });
-                      }}
-                      className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                    >
-                      {vacantBeds.map((b) => (
-                        <option key={b.id} value={b.id}>
-                          Bed {b.bedLabel} (Room {b.roomNumber} · {b.roomType}) — {formatINR(b.effectiveRent)}/mo [{b.status}]
-                        </option>
-                      ))}
-                    </select>
+                    <div className="space-y-3">
+                      <div className="flex gap-2 overflow-x-auto pb-1">
+                        <button
+                          type="button"
+                          aria-pressed={selectedFloorId === 'ALL'}
+                          onClick={() => setSelectedFloorId('ALL')}
+                          className={`min-h-[40px] shrink-0 rounded-full border px-3 text-xs font-semibold transition-colors ${
+                            selectedFloorId === 'ALL'
+                              ? 'border-emerald-600 bg-emerald-600 text-white'
+                              : 'border-slate-200 bg-white text-slate-700 hover:border-emerald-500 dark:border-slate-700 dark:bg-[#09121B] dark:text-slate-200'
+                          }`}
+                        >
+                          All Floors ({availableBedCount})
+                        </button>
+                        {floorOptions.map((floor) => (
+                          <button
+                            key={floor.id}
+                            type="button"
+                            aria-pressed={selectedFloorId === String(floor.id)}
+                            disabled={floor.availableCount === 0}
+                            onClick={() => setSelectedFloorId(String(floor.id))}
+                            className={`min-h-[40px] shrink-0 rounded-full border px-3 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+                              selectedFloorId === String(floor.id)
+                                ? 'border-emerald-600 bg-emerald-600 text-white'
+                                : 'border-slate-200 bg-white text-slate-700 hover:border-emerald-500 dark:border-slate-700 dark:bg-[#09121B] dark:text-slate-200'
+                            }`}
+                          >
+                            {floor.name} ({floor.availableCount})
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="flex flex-col gap-2 sm:flex-row">
+                        <div className="relative min-w-0 flex-1">
+                          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500 dark:text-slate-400" />
+                          <input
+                            type="search"
+                            value={roomSearch}
+                            onChange={(e) => setRoomSearch(e.target.value)}
+                            placeholder="Search room number, e.g., 101..."
+                            aria-label="Search room number"
+                            className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-500 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 dark:border-slate-700 dark:bg-[#09121B] dark:text-slate-100 dark:placeholder:text-slate-400"
+                          />
+                        </div>
+                        <label className="inline-flex min-h-[44px] shrink-0 items-center gap-2 rounded-xl border border-slate-200 px-3 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-300">
+                          <input
+                            type="checkbox"
+                            checked={vacantRoomsOnly}
+                            onChange={(e) => setVacantRoomsOnly(e.target.checked)}
+                            className="accent-emerald-600"
+                          />
+                          Vacant rooms only
+                        </label>
+                      </div>
+
+                      <div className="space-y-2.5">
+                        {visibleBedRooms.length === 0 ? (
+                          <p className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
+                            No rooms match that search. Try another room number or floor.
+                          </p>
+                        ) : (
+                          visibleBedRooms.map((room) => {
+                            const vacantCount = room.beds.filter(isAssignableBed).length;
+                            return (
+                              <section
+                                key={room.key}
+                                aria-label={`Room ${room.roomNumber}`}
+                                className="rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-[#0B1721]"
+                              >
+                                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                                  <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                                    Room {room.roomNumber}
+                                    <span className="mx-1 text-slate-400">·</span>
+                                    {room.roomType}
+                                    <span className="mx-1 text-slate-400">·</span>
+                                    {formatINR(room.roomRent)}/mo
+                                  </h4>
+                                  <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300">
+                                    {vacantCount} Vacant
+                                  </span>
+                                </div>
+                                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                                  {room.beds.map((bed) => {
+                                    const assignable = isAssignableBed(bed);
+                                    const selected = form.bedId === bed.id;
+                                    const bedLabel = formatBedLabel(bed.bedLabel);
+                                    const statusText = bed.tenantName
+                                      ? 'Occupied'
+                                      : bed.status === 'MAINTENANCE'
+                                        ? 'Maintenance'
+                                        : bed.status === 'RESERVED'
+                                          ? 'Reserved'
+                                          : bed.status === 'OCCUPIED'
+                                            ? 'Occupied'
+                                            : bed.status;
+                                    return (
+                                      <button
+                                        key={bed.id}
+                                        type="button"
+                                        disabled={!assignable}
+                                        aria-pressed={selected}
+                                        aria-label={
+                                          assignable
+                                            ? `${bedLabel}, vacant, ${formatINR(bed.effectiveRent)} per month`
+                                            : `${bedLabel}, ${statusText}${bed.tenantName ? `, tenant ${formatTitleCase(bed.tenantName)}` : ''}`
+                                        }
+                                        onClick={() => {
+                                          setForm((prev) => ({
+                                            ...prev,
+                                            bedId: bed.id,
+                                            monthlyRent: bed.effectiveRent,
+                                          }));
+                                        }}
+                                        className={`flex min-h-[54px] items-center justify-between gap-1 rounded-xl border px-2.5 py-2 text-left transition-colors ${
+                                          selected
+                                            ? 'border-emerald-600 bg-emerald-600 font-semibold text-white dark:border-emerald-500 dark:bg-emerald-500 dark:text-slate-950'
+                                            : assignable
+                                              ? 'border-slate-300 bg-white text-slate-800 hover:border-emerald-500 hover:bg-emerald-50/60 dark:border-slate-700 dark:bg-[#09121B] dark:text-slate-200 dark:hover:border-emerald-500 dark:hover:bg-emerald-950/30'
+                                              : 'cursor-not-allowed border-slate-200 bg-slate-100 text-slate-500 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-400'
+                                        }`}
+                                      >
+                                        <span className="min-w-0">
+                                          <span className="block truncate text-xs font-semibold">
+                                            {bedLabel}{assignable ? '' : ` · ${statusText}`}
+                                          </span>
+                                          <span className={`mt-0.5 block text-[10px] ${selected ? 'text-white/80 dark:text-slate-900/75' : ''}`}>
+                                            {assignable ? `${formatINR(bed.effectiveRent)}/mo` : bed.tenantName ? formatTitleCase(bed.tenantName) : 'Not available'}
+                                          </span>
+                                        </span>
+                                        {selected ? <Check className="h-4 w-4 shrink-0" /> : null}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </section>
+                            );
+                          })
+                        )}
+                      </div>
+                    </div>
                   )}
                 </div>
               </div>
             )}
 
-            {step === 4 && (() => {
-              const isPaymentReceived = form.paymentOption === 'PAYMENT_RECEIVED';
-              const parsedPaid = isPaymentReceived
-                ? Math.max(0, Math.round(Number(form.initialPaymentAmount) || 0))
-                : 0;
-              const effectivePaid = Math.min(admissionPreview.amount, parsedPaid);
-              const balanceAfter = Math.max(0, admissionPreview.amount - effectivePaid);
-              const resultingStatus = deriveInvoiceStatus({
-                amount: admissionPreview.amount,
-                paidAmount: effectivePaid,
-                dueDate: admissionPreview.dueDate,
-                asOfDate: todayStr,
-              });
-
-              return (
-                <div className="mt-5 space-y-4">
-                  <div className="grid gap-3 sm:grid-cols-3">
-                    <div>
-                      <label className="block text-xs font-medium">Move-In Date *</label>
-                      <input
-                        type="date"
-                        value={form.joinDate}
-                        onChange={(e) => setForm({ ...form, joinDate: e.target.value })}
-                        className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium">Monthly Rent (₹) *</label>
-                      <input
-                        type="number"
-                        min={1000}
-                        value={form.monthlyRent}
-                        onChange={(e) => setForm({ ...form, monthlyRent: Number(e.target.value) })}
-                        className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium">Security Deposit (₹)</label>
-                      <input
-                        type="number"
-                        min={0}
-                        value={form.securityDeposit}
-                        onChange={(e) => setForm({ ...form, securityDeposit: Number(e.target.value) })}
-                        className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                      />
-                    </div>
+            {step === 4 && (
+              <div className="mt-5 space-y-4">
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <div>
+                    <label className="block text-xs font-medium">Move-In Date *</label>
+                    <input type="date" value={form.joinDate} onChange={(e) => setForm({ ...form, joinDate: e.target.value })} className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100" />
                   </div>
-
-                  {/* Admission Invoice Calculation Summary */}
-                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-xs dark:border-slate-800 dark:bg-slate-950">
-                    <div className="flex items-center justify-between">
-                      <span className="font-semibold text-slate-700 dark:text-slate-200">
-                        Joining Rent Invoice ({admissionPreview.isProRata ? `Pro-rata ${admissionPreview.billableDays}/${admissionPreview.totalDaysInMonth} days` : 'Full month'})
-                      </span>
-                      <span className="font-mono text-sm font-bold tabular-nums text-slate-900 dark:text-white">
-                        {formatINR(admissionPreview.amount)}
-                      </span>
-                    </div>
-                    <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                      Due date: {formatDateIN(admissionPreview.dueDate)}
-                      {admissionPreview.gstRatePct > 0 ? ` · Includes ${admissionPreview.gstRatePct}% GST` : ''}
-                    </p>
+                  <div>
+                    <label className="block text-xs font-medium">Monthly Rent (₹) *</label>
+                    <input type="number" min={1000} value={form.monthlyRent} onChange={(e) => setForm({ ...form, monthlyRent: Number(e.target.value) })} className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100" />
                   </div>
-
-                  {/* Explicit Payment Confirmation Section */}
-                  <div className="rounded-lg border border-slate-200 p-4 dark:border-slate-800">
-                    <p className="text-xs font-semibold text-slate-900 dark:text-white">
-                      Has the student paid any rent?
-                    </p>
-                    <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                      New admissions default to Unpaid unless you explicitly confirm money received.
-                    </p>
-
-                    <div className="mt-3 space-y-2">
-                      <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-slate-200 p-3 text-xs hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800/50">
-                        <input
-                          type="radio"
-                          name="admissionPaymentOption"
-                          value="NO_PAYMENT"
-                          checked={form.paymentOption === 'NO_PAYMENT'}
-                          onChange={() =>
-                            setForm((prev) => ({
-                              ...prev,
-                              paymentOption: 'NO_PAYMENT',
-                              initialPaymentAmount: '',
-                              initialPaymentReference: '',
-                            }))
-                          }
-                          className="mt-0.5"
-                        />
-                        <span>
-                          <strong className="block text-slate-900 dark:text-white">
-                            No payment received
-                          </strong>
-                          <span className="text-slate-500 dark:text-slate-400">
-                            Record ₹0 paid. Outstanding balance is {formatINR(admissionPreview.amount)} (Unpaid). No receipt is generated.
-                          </span>
-                        </span>
-                      </label>
-
-                      <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-slate-200 p-3 text-xs hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800/50">
-                        <input
-                          type="radio"
-                          name="admissionPaymentOption"
-                          value="PAYMENT_RECEIVED"
-                          checked={form.paymentOption === 'PAYMENT_RECEIVED'}
-                          onChange={() =>
-                            setForm((prev) => ({
-                              ...prev,
-                              paymentOption: 'PAYMENT_RECEIVED',
-                              initialPaymentDate: prev.initialPaymentDate || todayStr,
-                            }))
-                          }
-                          className="mt-0.5"
-                        />
-                        <span>
-                          <strong className="block text-slate-900 dark:text-white">
-                            Yes, payment received
-                          </strong>
-                          <span className="text-slate-500 dark:text-slate-400">
-                            Enter the exact amount collected today (full or partial) to save a verified payment transaction.
-                          </span>
-                        </span>
-                      </label>
-                    </div>
-
-                    {isPaymentReceived && (
-                      <div className="mt-4 grid gap-3 border-t border-slate-100 pt-4 sm:grid-cols-2 dark:border-slate-800">
-                        <div className="sm:col-span-2">
-                          <div className="flex items-center justify-between">
-                            <label htmlFor="admission-amount-received" className="block text-xs font-medium">
-                              Amount Received (₹) *
-                            </label>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setForm((prev) => ({
-                                  ...prev,
-                                  initialPaymentAmount: String(admissionPreview.amount),
-                                }))
-                              }
-                              className="text-[11px] font-semibold text-teal-700 hover:underline dark:text-teal-400"
-                            >
-                              Fill full rent ({formatINR(admissionPreview.amount)})
-                            </button>
-                          </div>
-                          <input
-                            id="admission-amount-received"
-                            type="number"
-                            min={1}
-                            max={admissionPreview.amount}
-                            required
-                            value={form.initialPaymentAmount}
-                            onChange={(e) => setForm({ ...form, initialPaymentAmount: e.target.value })}
-                            placeholder={`1 – ${admissionPreview.amount}`}
-                            className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                          />
-                        </div>
-                        <div>
-                          <label htmlFor="admission-payment-method" className="block text-xs font-medium">
-                            Payment Method *
-                          </label>
-                          <select
-                            id="admission-payment-method"
-                            value={form.initialPaymentMethod}
-                            onChange={(e) => setForm({ ...form, initialPaymentMethod: e.target.value as any })}
-                            className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                          >
-                            <option value="UPI">UPI</option>
-                            <option value="CASH">Cash</option>
-                            <option value="BANK">Bank / IMPS</option>
-                            <option value="ONLINE">Online</option>
-                          </select>
-                        </div>
-                        <div>
-                          <label htmlFor="admission-payment-date" className="block text-xs font-medium">
-                            Payment Date *
-                          </label>
-                          <input
-                            id="admission-payment-date"
-                            type="date"
-                            required
-                            value={form.initialPaymentDate}
-                            onChange={(e) => setForm({ ...form, initialPaymentDate: e.target.value })}
-                            className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                          />
-                        </div>
-                        <div className="sm:col-span-2">
-                          <label htmlFor="admission-payment-ref" className="block text-xs font-medium">
-                            UTR / Receipt Reference (Optional)
-                          </label>
-                          <input
-                            id="admission-payment-ref"
-                            value={form.initialPaymentReference}
-                            onChange={(e) => setForm({ ...form, initialPaymentReference: e.target.value })}
-                            placeholder="e.g., UTR63119884210 or Cash Receipt #12"
-                            className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                          />
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Live Resulting Invoice State */}
-                  <div className="grid grid-cols-4 gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs tabular-nums dark:border-slate-800 dark:bg-slate-950">
-                    <div>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400">Billed</p>
-                      <p className="font-mono font-semibold text-slate-900 dark:text-white">
-                        {formatINR(admissionPreview.amount)}
-                      </p>
-                    </div>
-                    <div>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400">Paid</p>
-                      <p className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
-                        {formatINR(effectivePaid)}
-                      </p>
-                    </div>
-                    <div>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400">Balance</p>
-                      <p className="font-mono font-semibold text-red-600 dark:text-red-400">
-                        {formatINR(balanceAfter)}
-                      </p>
-                    </div>
-                    <div className="text-right">
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400">Status</p>
-                      <p
-                        className={`font-semibold ${
-                          resultingStatus === 'PAID'
-                            ? 'text-emerald-700 dark:text-emerald-400'
-                            : resultingStatus === 'OVERDUE'
-                              ? 'text-red-600 dark:text-red-400'
-                              : 'text-amber-700 dark:text-amber-400'
-                        }`}
-                      >
-                        {formatInvoiceStatus(resultingStatus)}
-                      </p>
-                    </div>
+                  <div>
+                    <label className="block text-xs font-medium">Security Deposit (₹)</label>
+                    <input type="number" min={0} value={form.securityDeposit} onChange={(e) => setForm({ ...form, securityDeposit: Number(e.target.value) })} className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100" />
                   </div>
                 </div>
-              );
-            })()}
 
-            <div className="mt-6 flex items-center justify-between border-t border-slate-200 pt-4 dark:border-slate-800">
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-xs dark:border-slate-800 dark:bg-slate-950">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-slate-700 dark:text-slate-200">Joining Rent Invoice ({admissionPreview.isProRata ? `Pro-rata ${admissionPreview.billableDays}/${admissionPreview.totalDaysInMonth} days` : 'Full month'})</span>
+                    <span className="font-mono text-sm font-bold tabular-nums text-slate-900 dark:text-white">{formatINR(admissionPreview.amount)}</span>
+                  </div>
+                  <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">Due date: {formatDateIN(admissionPreview.dueDate)}{admissionPreview.gstRatePct > 0 ? ` · Includes ${admissionPreview.gstRatePct}% GST` : ''}</p>
+                  <p className="mt-3 rounded-md bg-amber-50 p-3 text-amber-900 dark:bg-amber-950/30 dark:text-amber-100">Admission creates an unpaid invoice. Record rent separately after admission so the payment can be reviewed and approved.</p>
+                  <div className="mt-3 flex items-center justify-between border-t border-slate-200 pt-3 dark:border-slate-800"><span className="text-slate-600 dark:text-slate-300">Amount paid at admission</span><span className="font-mono font-semibold text-slate-900 dark:text-white">{formatINR(0)} · Unpaid</span></div>
+                </div>
+              </div>
+            )}
+
+            </div>
+            <div className="mt-auto flex shrink-0 items-center justify-between gap-3 border-t border-slate-200 bg-white px-6 py-4 dark:border-slate-800 dark:bg-[#0E1A24]">
               <button
                 type="button"
                 onClick={() => (step > 1 ? setStep(step - 1) : setWizardOpen(false))}
-                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium dark:border-slate-700"
+                className="min-h-[44px] rounded-xl border border-slate-200 px-4 py-2 text-sm font-medium dark:border-slate-700"
               >
                 {step > 1 ? 'Previous' : 'Cancel'}
               </button>
@@ -1099,9 +1244,13 @@ export function TenantsPage() {
                         }
                       }
                     }
+                    if (step === 3 && !bedOptions.some((bed) => bed.id === form.bedId && isAssignableBed(bed))) {
+                      showToast('Choose a vacant bed before continuing', 'error');
+                      return;
+                    }
                     setStep(step + 1);
                   }}
-                  className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white dark:bg-teal-700"
+                  className="min-h-[44px] rounded-xl bg-emerald-600 px-5 py-2 text-sm font-semibold text-white hover:bg-emerald-700 dark:bg-emerald-500 dark:text-slate-950 dark:hover:bg-emerald-400"
                 >
                   Continue
                 </button>
@@ -1110,14 +1259,77 @@ export function TenantsPage() {
                   type="button"
                   onClick={handleOnboardSubmit}
                   disabled={submitting || !form.bedId}
-                  className="rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50"
+                  className="min-h-[44px] rounded-xl bg-emerald-600 px-5 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-slate-950 dark:hover:bg-emerald-400"
                 >
                   {submitting ? 'Onboarding...' : 'Confirm & Assign Bed'}
                 </button>
               )}
             </div>
           </div>
-        </div>
+        </AccessibleModal>
+      )}
+
+      {/* Student Portal Invite Link Modal */}
+      {inviteModalData && (
+        <AccessibleModal
+          open
+          onClose={() => setInviteModalData(null)}
+          ariaLabel="Student Portal Invitation"
+        >
+          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex items-center justify-between pb-3">
+              <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
+                Portal Invite · {inviteModalData.tenantName}
+              </h3>
+              <button type="button" onClick={() => setInviteModalData(null)} aria-label="Close invite modal">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-300">{inviteModalData.message}</p>
+            {inviteModalData.email && (
+              <p className="mt-1 font-mono text-xs text-slate-500 dark:text-slate-400">
+                Email: {inviteModalData.email}
+              </p>
+            )}
+            {inviteModalData.url && (
+              <div className="mt-4 space-y-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 dark:border-emerald-900/60 dark:bg-emerald-950/30">
+                <p className="text-[11px] font-semibold text-[#065F46] dark:text-emerald-300">
+                  Single-use Invitation Link (Valid 24 hours)
+                </p>
+                <div className="flex gap-2">
+                  <input
+                    readOnly
+                    value={inviteModalData.url}
+                    aria-label="Student invitation link"
+                    className="min-w-0 flex-1 rounded border border-slate-200 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard.writeText(inviteModalData.url!).then(
+                        () => showToast('Invitation link copied to clipboard'),
+                        () => showToast('Could not copy link', 'error')
+                      );
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg bg-[#065F46] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#064E3B]"
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                    <span>Copy</span>
+                  </button>
+                </div>
+              </div>
+            )}
+            <div className="mt-5 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setInviteModalData(null)}
+                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium dark:border-slate-700"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </AccessibleModal>
       )}
     </DashboardLayout>
   );

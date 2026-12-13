@@ -1,9 +1,12 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Select } from '../../components/ui/Select';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Download, Plus, Search, X } from 'lucide-react';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
+import { AccessibleModal } from '../../components/ui/AccessibleModal';
+import { ErrorRetryCard } from '../../components/ui/ErrorRetryCard';
 import { useLanguage } from '../../context/LanguageContext';
 import { useToast } from '../../context/ToastContext';
-import { apiFetch, downloadAuthorizedFile } from '../../lib/api';
+import { ApiError, apiFetch, downloadAuthorizedFile } from '../../lib/api';
 import { formatExpenseCategory } from '../../lib/dashboardHelpers';
 import { formatDateIN, formatINR } from '../../lib/format';
 
@@ -16,6 +19,17 @@ interface ExpenseRow {
   expenseDate: string;
   vendor: string;
   note: string;
+  originalAmount: number;
+  status: 'ACTIVE' | 'REVERSED';
+  adjustments: Array<{
+    id: number;
+    type: string;
+    amountDelta: number;
+    targetAmount: number | null;
+    reason: string;
+    createdByUserId: number | null;
+    createdAt: string;
+  }>;
 }
 
 interface PnlRow {
@@ -49,6 +63,19 @@ export function ExpensesPage() {
   const [search, setSearch] = useState('');
   const [showAdd, setShowAdd] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [submissionUncertain, setSubmissionUncertain] = useState(false);
+  const [submissionError, setSubmissionError] = useState('');
+  const [adjustingExpense, setAdjustingExpense] = useState<ExpenseRow | null>(null);
+  const [adjustmentType, setAdjustmentType] = useState<'CORRECTION' | 'REVERSAL'>('CORRECTION');
+  const [adjustmentAmount, setAdjustmentAmount] = useState(0);
+  const [adjustmentReason, setAdjustmentReason] = useState('');
+  const [adjustmentSaving, setAdjustmentSaving] = useState(false);
+  const [adjustmentUncertain, setAdjustmentUncertain] = useState(false);
+  const [adjustmentError, setAdjustmentError] = useState('');
+  const adjustmentRef = useRef<{
+    idempotencyKey: string;
+    payload: { type: 'CORRECTION' | 'REVERSAL'; targetAmount?: number; reason: string };
+  } | null>(null);
 
   const [form, setForm] = useState({
     propertyId: 0,
@@ -58,8 +85,11 @@ export function ExpensesPage() {
     vendor: '',
     note: '',
   });
+  const submissionRef = useRef<{ idempotencyKey: string; form: typeof form } | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
+    setLoadError(null);
     try {
       const qs = propertyFilter ? `?propertyId=${propertyFilter}` : '';
       const [eRes, pRes] = await Promise.all([
@@ -73,7 +103,9 @@ export function ExpensesPage() {
         setForm((f) => ({ ...f, propertyId: f.propertyId || pRes.properties[0].id }));
       }
     } catch (err: any) {
-      showToast(err.message || 'Failed to load expenses', 'error');
+      const msg = err.message || 'Failed to load expenses';
+      setLoadError(msg);
+      showToast(msg, 'error');
     }
   }, [propertyFilter, showToast]);
 
@@ -114,20 +146,90 @@ export function ExpensesPage() {
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
     if (saving) return;
+    const attempt = submissionRef.current ?? {
+      idempotencyKey: crypto.randomUUID(),
+      form: { ...form },
+    };
+    submissionRef.current = attempt;
     setSaving(true);
+    setSubmissionError('');
     try {
       await apiFetch('/api/expenses', {
         method: 'POST',
-        body: JSON.stringify(form),
+        body: JSON.stringify({ ...attempt.form, idempotencyKey: attempt.idempotencyKey }),
       });
+      submissionRef.current = null;
+      setSubmissionUncertain(false);
       showToast('Expense logged');
       setShowAdd(false);
       setForm((f) => ({ ...f, amount: 0, vendor: '', note: '' }));
       await loadData();
     } catch (err: any) {
-      showToast(err.message || 'Could not log expense', 'error');
+      if (!(err instanceof ApiError) || err.status >= 500) {
+        setSubmissionUncertain(true);
+        setSubmissionError(
+          'We could not confirm whether this expense was saved. Retry safely with the same details; duplicate requests will not create another entry.'
+        );
+        showToast('Expense outcome is uncertain. Retry safely with the same details.', 'error');
+      } else {
+        submissionRef.current = null;
+        setSubmissionError(err.message || 'Could not log expense');
+        showToast(err.message || 'Could not log expense', 'error');
+      }
     } finally {
       setSaving(false);
+    }
+  };
+
+  const openAdjustment = (expense: ExpenseRow, type: 'CORRECTION' | 'REVERSAL') => {
+    setAdjustingExpense(expense);
+    setAdjustmentType(type);
+    setAdjustmentAmount(expense.amount);
+    setAdjustmentReason('');
+    setAdjustmentError('');
+    setAdjustmentUncertain(false);
+    adjustmentRef.current = null;
+  };
+
+  const handleAdjustment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adjustingExpense || adjustmentSaving) return;
+    const payload = {
+      type: adjustmentType,
+      ...(adjustmentType === 'CORRECTION' ? { targetAmount: adjustmentAmount } : {}),
+      reason: adjustmentReason.trim(),
+    };
+    const attempt = adjustmentRef.current ?? {
+      idempotencyKey: crypto.randomUUID(),
+      payload,
+    };
+    adjustmentRef.current = attempt;
+    setAdjustmentSaving(true);
+    setAdjustmentError('');
+    try {
+      await apiFetch(`/api/expenses/${adjustingExpense.id}/adjustments`, {
+        method: 'POST',
+        body: JSON.stringify({ ...attempt.payload, idempotencyKey: attempt.idempotencyKey }),
+      });
+      adjustmentRef.current = null;
+      setAdjustmentUncertain(false);
+      setAdjustingExpense(null);
+      showToast(adjustmentType === 'CORRECTION' ? 'Expense corrected' : 'Expense reversed');
+      await loadData();
+    } catch (err: any) {
+      if (!(err instanceof ApiError) || err.status >= 500) {
+        setAdjustmentUncertain(true);
+        setAdjustmentError(
+          'We could not confirm whether this change was saved. Retry safely with the same details.'
+        );
+        showToast('Adjustment outcome is uncertain. Retry safely with the same details.', 'error');
+      } else {
+        adjustmentRef.current = null;
+        setAdjustmentError(err.message || 'Could not update expense');
+        showToast(err.message || 'Could not update expense', 'error');
+      }
+    } finally {
+      setAdjustmentSaving(false);
     }
   };
 
@@ -144,7 +246,7 @@ export function ExpensesPage() {
       breadcrumb="Home / Income and Expenses"
       actions={
         <div className="flex flex-wrap items-center gap-2">
-          <select
+          <Select
             aria-label="Filter expenses by hostel"
             value={propertyFilter}
             onChange={(e) => setPropertyFilter(e.target.value)}
@@ -156,7 +258,7 @@ export function ExpensesPage() {
                 {p.name}
               </option>
             ))}
-          </select>
+          </Select>
           <button
             type="button"
             onClick={handleExportCsv}
@@ -168,7 +270,7 @@ export function ExpensesPage() {
           <button
             type="button"
             onClick={() => setShowAdd(true)}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800"
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#065F46] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#064E3B]"
           >
             <Plus className="h-3.5 w-3.5" />
             <span>Add Expense</span>
@@ -177,11 +279,18 @@ export function ExpensesPage() {
       }
     >
       <div className="space-y-6">
+        {loadError && (
+          <ErrorRetryCard
+            title="Could not load expenses"
+            message={loadError}
+            onRetry={() => void loadData()}
+          />
+        )}
         {/* 3 Summary KPI Cards */}
         <div className="grid gap-4 sm:grid-cols-3">
           <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Rent Collected</p>
-            <p className="mt-1.5 font-mono text-2xl font-bold tabular-nums text-teal-700 dark:text-teal-400">
+            <p className="mt-1.5 font-mono text-2xl font-bold tabular-nums text-[#065F46] dark:text-emerald-400">
               {formatINR(summaryTotals.revenue)}
             </p>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
@@ -220,7 +329,7 @@ export function ExpensesPage() {
         <div id="monthly-pnl" className="scroll-mt-20 rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
           <div className="flex flex-col justify-between gap-2 border-b border-slate-200 px-5 py-4 sm:flex-row sm:items-center dark:border-slate-800">
             <h2 className="font-display text-base font-semibold">{tHeading('heading.sectionMonthlyPnl')}</h2>
-            <select
+            <Select
               aria-label="Filter summary by month"
               value={monthFilter}
               onChange={(e) => setMonthFilter(e.target.value)}
@@ -232,7 +341,7 @@ export function ExpensesPage() {
                   {m.label}
                 </option>
               ))}
-            </select>
+            </Select>
           </div>
 
           {filteredPnl.length === 0 ? (
@@ -248,7 +357,7 @@ export function ExpensesPage() {
                     <div className="grid grid-cols-3 gap-2">
                       <div>
                         <p className="text-slate-500 dark:text-slate-400">Collected</p>
-                        <p className="font-mono font-semibold tabular-nums text-teal-700 dark:text-teal-400">
+                        <p className="font-mono font-semibold tabular-nums text-[#065F46] dark:text-emerald-400">
                           {formatINR(row.revenue)}
                         </p>
                       </div>
@@ -289,7 +398,7 @@ export function ExpensesPage() {
                     {filteredPnl.map((row) => (
                       <tr key={row.monthKey}>
                         <td className="px-4 py-3 font-medium">{row.label}</td>
-                        <td className="px-4 py-3 text-right font-mono tabular-nums text-teal-700 dark:text-teal-400">
+                        <td className="px-4 py-3 text-right font-mono tabular-nums text-[#065F46] dark:text-emerald-400">
                           {formatINR(row.revenue)}
                         </td>
                         <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400">
@@ -329,7 +438,7 @@ export function ExpensesPage() {
                   className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-3 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                 />
               </div>
-              <select
+              <Select
                 aria-label="Filter expenses by category"
                 value={categoryFilter}
                 onChange={(e) => setCategoryFilter(e.target.value)}
@@ -341,7 +450,7 @@ export function ExpensesPage() {
                     {formatExpenseCategory(cat)}
                   </option>
                 ))}
-              </select>
+              </Select>
             </div>
           </div>
 
@@ -367,11 +476,27 @@ export function ExpensesPage() {
                         {formatINR(exp.amount)}
                       </span>
                     </div>
+                    {exp.status === 'REVERSED' && <p className="font-semibold text-rose-700">Reversed</p>}
                     {(exp.vendor || exp.note) && (
                       <p className="text-slate-600 dark:text-slate-300">
                         {exp.vendor ? `${exp.vendor}${exp.note ? ' · ' : ''}` : ''}
                         {exp.note}
                       </p>
+                    )}
+                    {exp.adjustments.map((adjustment) => (
+                      <p key={adjustment.id} className="text-slate-500 dark:text-slate-400">
+                        {adjustment.type === 'REVERSAL' ? 'Reversed' : 'Corrected'}: {adjustment.reason}
+                      </p>
+                    ))}
+                    {exp.status === 'ACTIVE' && (
+                      <div className="flex gap-2 pt-1">
+                        <button type="button" onClick={() => openAdjustment(exp, 'CORRECTION')} className="text-[#065F46] underline">
+                          Correct
+                        </button>
+                        <button type="button" onClick={() => openAdjustment(exp, 'REVERSAL')} className="text-rose-700 underline">
+                          Reverse
+                        </button>
+                      </div>
                     )}
                   </div>
                 ))}
@@ -386,6 +511,7 @@ export function ExpensesPage() {
                       <th className="px-4 py-3">Category</th>
                       <th className="px-4 py-3">Vendor &amp; Note</th>
                       <th className="px-4 py-3 text-right">Amount</th>
+                      <th className="px-4 py-3">Status / action</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -401,6 +527,25 @@ export function ExpensesPage() {
                         <td className="px-4 py-3 text-right font-mono font-semibold tabular-nums">
                           {formatINR(exp.amount)}
                         </td>
+                        <td className="px-4 py-3 text-xs">
+                          {exp.status === 'REVERSED' ? (
+                            <span className="font-semibold text-rose-700">Reversed</span>
+                          ) : (
+                            <div className="flex gap-2">
+                              <button type="button" onClick={() => openAdjustment(exp, 'CORRECTION')} className="text-[#065F46] underline">
+                                Correct
+                              </button>
+                              <button type="button" onClick={() => openAdjustment(exp, 'REVERSAL')} className="text-rose-700 underline">
+                                Reverse
+                              </button>
+                            </div>
+                          )}
+                          {exp.adjustments.map((adjustment) => (
+                            <p key={adjustment.id} className="mt-1 text-slate-500" title={adjustment.reason}>
+                              {adjustment.type === 'REVERSAL' ? 'Reversed' : 'Corrected'}: {adjustment.reason}
+                            </p>
+                          ))}
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -412,21 +557,27 @@ export function ExpensesPage() {
       </div>
 
       {showAdd && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4" role="dialog" aria-modal="true">
+        <AccessibleModal
+          open
+          busy={saving || submissionUncertain}
+          onClose={() => setShowAdd(false)}
+          ariaLabel="Log Hostel Expense"
+        >
           <form
             onSubmit={handleAdd}
             className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900"
           >
             <div className="flex items-center justify-between pb-4">
               <h3 className="font-display text-lg font-semibold">Log Hostel Expense</h3>
-              <button type="button" onClick={() => setShowAdd(false)} aria-label="Close modal">
+              <button type="button" onClick={() => setShowAdd(false)} aria-label="Close modal" disabled={saving || submissionUncertain}>
                 <X className="h-4 w-4" />
               </button>
             </div>
             <div className="space-y-3">
               <div>
                 <label className="block text-xs font-medium">Hostel</label>
-                <select
+                <Select
+                  disabled={saving || submissionUncertain}
                   value={form.propertyId}
                   onChange={(e) => setForm({ ...form, propertyId: Number(e.target.value) })}
                   className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
@@ -436,12 +587,13 @@ export function ExpensesPage() {
                       {p.name}
                     </option>
                   ))}
-                </select>
+                </Select>
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium">Category</label>
-                  <select
+                  <Select
+                    disabled={saving || submissionUncertain}
                     value={form.category}
                     onChange={(e) => setForm({ ...form, category: e.target.value })}
                     className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
@@ -451,11 +603,12 @@ export function ExpensesPage() {
                         {formatExpenseCategory(cat)}
                       </option>
                     ))}
-                  </select>
+                  </Select>
                 </div>
                 <div>
                   <label className="block text-xs font-medium">Date</label>
                   <input
+                    disabled={saving || submissionUncertain}
                     type="date"
                     required
                     value={form.expenseDate}
@@ -467,6 +620,7 @@ export function ExpensesPage() {
               <div>
                 <label className="block text-xs font-medium">Amount (₹)</label>
                 <input
+                  disabled={saving || submissionUncertain}
                   type="number"
                   required
                   min={1}
@@ -478,6 +632,7 @@ export function ExpensesPage() {
               <div>
                 <label className="block text-xs font-medium">Vendor</label>
                 <input
+                  disabled={saving || submissionUncertain}
                   value={form.vendor}
                   onChange={(e) => setForm({ ...form, vendor: e.target.value })}
                   placeholder="e.g., APSPDCL / Plumber"
@@ -487,22 +642,97 @@ export function ExpensesPage() {
               <div>
                 <label className="block text-xs font-medium">Note</label>
                 <input
+                  disabled={saving || submissionUncertain}
                   value={form.note}
                   onChange={(e) => setForm({ ...form, note: e.target.value })}
                   className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                 />
               </div>
             </div>
+            {submissionError && (
+              <p role="alert" className={`mt-4 text-xs ${submissionUncertain ? 'text-amber-700' : 'text-rose-700'}`}>
+                {submissionError}
+              </p>
+            )}
             <div className="mt-6 flex justify-end gap-2">
-              <button type="button" onClick={() => setShowAdd(false)} className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium dark:border-slate-700">
+              <button type="button" onClick={() => setShowAdd(false)} disabled={saving || submissionUncertain} className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium disabled:opacity-60 dark:border-slate-700">
                 Cancel
               </button>
-              <button type="submit" disabled={saving} className="rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60">
-                {saving ? 'Saving...' : 'Save Expense'}
+              <button type="submit" disabled={saving} className="rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60">
+                {saving ? 'Saving...' : submissionUncertain ? 'Retry safely' : 'Save Expense'}
               </button>
             </div>
           </form>
-        </div>
+        </AccessibleModal>
+      )}
+      {adjustingExpense && (
+        <AccessibleModal
+          open
+          busy={adjustmentSaving || adjustmentUncertain}
+          onClose={() => setAdjustingExpense(null)}
+          ariaLabelledBy="expense-adjustment-title"
+        >
+          <form onSubmit={handleAdjustment} className="w-full max-w-md space-y-4 rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
+            <div>
+              <h3 id="expense-adjustment-title" className="font-display text-lg font-semibold">
+                {adjustmentType === 'CORRECTION' ? 'Correct expense' : 'Reverse expense'}
+              </h3>
+              <p className="mt-1 text-xs text-slate-500">
+                Current amount: {formatINR(adjustingExpense.amount)} on {formatDateIN(adjustingExpense.expenseDate)}.
+                Corrections are recorded as history and affect that original month in P&amp;L.
+              </p>
+            </div>
+            {adjustmentType === 'CORRECTION' ? (
+              <label className="block text-xs font-medium">
+                Correct amount (₹)
+                <input
+                  type="number"
+                  required
+                  min={1}
+                  max={5000000}
+                  value={adjustmentAmount || ''}
+                  disabled={adjustmentSaving || adjustmentUncertain}
+                  onChange={(event) => setAdjustmentAmount(Number(event.target.value))}
+                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                />
+              </label>
+            ) : (
+              <p className="rounded-lg bg-rose-50 p-3 text-xs text-rose-800">
+                This creates a permanent reversal for the current remaining amount. The original entry will remain visible.
+              </p>
+            )}
+            <label className="block text-xs font-medium">
+              Reason
+              <input
+                required
+                minLength={3}
+                maxLength={300}
+                value={adjustmentReason}
+                disabled={adjustmentSaving || adjustmentUncertain}
+                onChange={(event) => setAdjustmentReason(event.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+              />
+            </label>
+            {adjustmentError && (
+              <p role="alert" className={`text-xs ${adjustmentUncertain ? 'text-amber-700' : 'text-rose-700'}`}>
+                {adjustmentError}
+              </p>
+            )}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={adjustmentSaving || adjustmentUncertain}
+                onClick={() => setAdjustingExpense(null)}
+                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium disabled:opacity-60 dark:border-slate-700"
+              >
+                Cancel
+              </button>
+              <button type="submit" disabled={adjustmentSaving} className="rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white disabled:opacity-60">
+                {adjustmentSaving ? 'Saving...' : adjustmentUncertain ? 'Retry safely' : adjustmentType === 'CORRECTION' ? 'Save correction' : 'Confirm reversal'}
+              </button>
+            </div>
+          </form>
+        </AccessibleModal>
       )}
     </DashboardLayout>
   );

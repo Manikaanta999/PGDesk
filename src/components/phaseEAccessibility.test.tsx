@@ -1,0 +1,918 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import React, { act } from 'react';
+import type { Root } from 'react-dom/client';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { AuthContext, type AuthContextValue } from '../context/AuthContext.tsx';
+import { LanguageProvider } from '../context/LanguageContext.tsx';
+import { ToastProvider } from '../context/ToastContext.tsx';
+import { AccountSettingsPanel } from './account/AccountSettingsPanel.tsx';
+import { DashboardLayout, getVisibleMoreMenuItems, MORE_MENU_ITEMS } from './layout/DashboardLayout.tsx';
+import { DemoRequestForm } from './public/DemoRequestForm.tsx';
+import { HeroProductPreview } from './public/HeroProductPreview.tsx';
+import { AccessibleModal } from './ui/AccessibleModal.tsx';
+import { ConfirmDialog } from './ui/ConfirmDialog.tsx';
+import { ErrorRetryCard } from './ui/ErrorRetryCard.tsx';
+import { LanguageSwitcher } from './ui/LanguageSwitcher.tsx';
+import { Select } from './ui/Select.tsx';
+import { BillingPage } from '../pages/dashboard/BillingPage.tsx';
+import { ComplaintsPage } from '../pages/dashboard/ComplaintsPage.tsx';
+import { ExpensesPage } from '../pages/dashboard/ExpensesPage.tsx';
+import { LeadsPage } from '../pages/dashboard/LeadsPage.tsx';
+import { LogbookSetupPage } from '../pages/dashboard/LogbookSetupPage.tsx';
+import { NoticesPage } from '../pages/dashboard/NoticesPage.tsx';
+import { PropertiesPage } from '../pages/dashboard/PropertiesPage.tsx';
+import { SettingsPage } from '../pages/dashboard/SettingsPage.tsx';
+import { TenantsPage } from '../pages/dashboard/TenantsPage.tsx';
+
+type Listener = (event: ShimEvent) => void;
+
+class ShimEvent {
+  type: string;
+  bubbles: boolean;
+  cancelable: boolean;
+  defaultPrevented = false;
+  propagationStopped = false;
+  target: unknown = null;
+  currentTarget: unknown = null;
+  key?: string;
+  shiftKey?: boolean;
+
+  constructor(type: string, init: { bubbles?: boolean; cancelable?: boolean; key?: string; shiftKey?: boolean } = {}) {
+    this.type = type;
+    this.bubbles = Boolean(init.bubbles);
+    this.cancelable = Boolean(init.cancelable);
+    this.key = init.key;
+    this.shiftKey = init.shiftKey;
+  }
+
+  preventDefault() {
+    if (this.cancelable) this.defaultPrevented = true;
+  }
+
+  stopPropagation() {
+    this.propagationStopped = true;
+  }
+}
+
+class ShimNode {
+  static ELEMENT_NODE = 1;
+  nodeType: number;
+  nodeName: string;
+  ownerDocument: ShimDocument;
+  parentNode: ShimNode | null = null;
+  childNodes: ShimNode[] = [];
+  _text = '';
+  private captureListeners = new Map<string, Set<Listener>>();
+  private bubbleListeners = new Map<string, Set<Listener>>();
+
+  constructor(nodeType: number, nodeName: string, ownerDocument: ShimDocument) {
+    this.nodeType = nodeType;
+    this.nodeName = nodeName;
+    this.ownerDocument = ownerDocument;
+  }
+
+  get firstChild(): ShimNode | null {
+    return this.childNodes[0] ?? null;
+  }
+
+  get lastChild(): ShimNode | null {
+    return this.childNodes[this.childNodes.length - 1] ?? null;
+  }
+
+  get nextSibling(): ShimNode | null {
+    if (!this.parentNode) return null;
+    const idx = this.parentNode.childNodes.indexOf(this);
+    return idx >= 0 ? this.parentNode.childNodes[idx + 1] ?? null : null;
+  }
+
+  get previousSibling(): ShimNode | null {
+    if (!this.parentNode) return null;
+    const idx = this.parentNode.childNodes.indexOf(this);
+    return idx > 0 ? this.parentNode.childNodes[idx - 1] ?? null : null;
+  }
+
+  get textContent(): string {
+    if (this.nodeType === 3 || this.nodeType === 8) return this._text;
+    return this.childNodes.map((child) => child.textContent).join('');
+  }
+
+  set textContent(val: string) {
+    const str = val == null ? '' : String(val);
+    if (this.nodeType === 3 || this.nodeType === 8) {
+      this._text = str;
+      return;
+    }
+    this.childNodes = [];
+    if (str.length > 0) {
+      const textNode = this.ownerDocument.createTextNode(str);
+      textNode.parentNode = this;
+      this.childNodes.push(textNode);
+    }
+  }
+
+  get nodeValue(): string {
+    return this._text;
+  }
+
+  set nodeValue(val: string) {
+    this._text = val == null ? '' : String(val);
+  }
+
+  appendChild<T extends ShimNode>(child: T): T {
+    if (child.nodeType === 11) {
+      for (const grand of [...child.childNodes]) this.appendChild(grand);
+      return child;
+    }
+    if (child.parentNode) child.parentNode.removeChild(child);
+    child.parentNode = this;
+    this.childNodes.push(child);
+    return child;
+  }
+
+  insertBefore<T extends ShimNode>(newNode: T, refNode: ShimNode | null): T {
+    if (!refNode) return this.appendChild(newNode);
+    if (newNode.nodeType === 11) {
+      for (const grand of [...newNode.childNodes]) this.insertBefore(grand, refNode);
+      return newNode;
+    }
+    if (newNode.parentNode) newNode.parentNode.removeChild(newNode);
+    const idx = this.childNodes.indexOf(refNode);
+    if (idx === -1) return this.appendChild(newNode);
+    newNode.parentNode = this;
+    this.childNodes.splice(idx, 0, newNode);
+    return newNode;
+  }
+
+  removeChild<T extends ShimNode>(child: T): T {
+    const idx = this.childNodes.indexOf(child);
+    if (idx >= 0) {
+      this.childNodes.splice(idx, 1);
+      child.parentNode = null;
+    }
+    return child;
+  }
+
+  contains(other: ShimNode | null): boolean {
+    let cur: ShimNode | null = other;
+    while (cur) {
+      if (cur === this) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+
+  addEventListener(type: string, listener: Listener, options?: boolean | { capture?: boolean }) {
+    const capture = typeof options === 'boolean' ? options : Boolean(options?.capture);
+    const map = capture ? this.captureListeners : this.bubbleListeners;
+    let set = map.get(type);
+    if (!set) {
+      set = new Set();
+      map.set(type, set);
+    }
+    set.add(listener);
+  }
+
+  removeEventListener(type: string, listener: Listener, options?: boolean | { capture?: boolean }) {
+    const capture = typeof options === 'boolean' ? options : Boolean(options?.capture);
+    const map = capture ? this.captureListeners : this.bubbleListeners;
+    map.get(type)?.delete(listener);
+  }
+
+  dispatchEvent(event: ShimEvent): boolean {
+    if (!event.target) event.target = this;
+    const path: ShimNode[] = [];
+    let cur: ShimNode | null = this;
+    while (cur) {
+      path.push(cur);
+      if (!event.bubbles) break;
+      cur = cur.parentNode;
+    }
+    for (let i = path.length - 1; i >= 0; i -= 1) {
+      if (event.propagationStopped) break;
+      const node = path[i];
+      event.currentTarget = node;
+      const set = node.captureListeners.get(event.type);
+      if (set) {
+        for (const fn of [...set]) fn(event);
+      }
+    }
+    for (let i = 0; i < path.length; i += 1) {
+      if (event.propagationStopped) break;
+      const node = path[i];
+      event.currentTarget = node;
+      const set = node.bubbleListeners.get(event.type);
+      if (set) {
+        for (const fn of [...set]) fn(event);
+      }
+    }
+    return !event.defaultPrevented;
+  }
+}
+
+class ShimElement extends ShimNode {
+  tagName: string;
+  namespaceURI: string;
+  attributesMap = new Map<string, string>();
+  style: Record<string, string> = {};
+  disabled = false;
+  inert = false;
+  readOnly = false;
+  multiple = false;
+  selected = false;
+  _type = '';
+  href = '';
+  _value = '';
+  _checked = false;
+
+  constructor(tagName: string, ownerDocument: ShimDocument, namespaceURI = 'http://www.w3.org/1999/xhtml') {
+    super(1, tagName.toUpperCase(), ownerDocument);
+    this.tagName = tagName.toUpperCase();
+    this.namespaceURI = namespaceURI;
+  }
+
+  get type(): string {
+    return this._type;
+  }
+  set type(val: string) {
+    this._type = val == null ? '' : String(val);
+    this.attributesMap.set('type', this._type);
+  }
+  get id(): string {
+    return this.attributesMap.get('id') ?? '';
+  }
+  set id(val: string) {
+    this.setAttribute('id', val);
+  }
+  get className(): string {
+    return this.attributesMap.get('class') ?? '';
+  }
+  set className(val: string) {
+    this.setAttribute('class', val);
+  }
+  get value(): string {
+    return this._value;
+  }
+  set value(val: string) {
+    this._value = val == null ? '' : String(val);
+    this.attributesMap.set('value', this._value);
+  }
+  get checked(): boolean {
+    return this._checked;
+  }
+  set checked(val: boolean) {
+    this._checked = Boolean(val);
+    if (this._checked) this.attributesMap.set('checked', '');
+    else this.attributesMap.delete('checked');
+  }
+  get options(): ShimElement[] {
+    return this.getElementsByTagName('OPTION');
+  }
+
+  setAttribute(name: string, value: string) {
+    const str = String(value);
+    this.attributesMap.set(name, str);
+    if (name === 'disabled') this.disabled = true;
+    if (name === 'type') this._type = str;
+    if (name === 'href') this.href = str;
+    if (name === 'value') this._value = str;
+    if (name === 'checked') this._checked = true;
+  }
+  getAttribute(name: string): string | null {
+    return this.attributesMap.get(name) ?? null;
+  }
+  removeAttribute(name: string) {
+    this.attributesMap.delete(name);
+    if (name === 'disabled') this.disabled = false;
+    if (name === 'checked') this._checked = false;
+  }
+  hasAttribute(name: string): boolean {
+    return this.attributesMap.has(name);
+  }
+
+  getElementsByTagName(tag: string): ShimElement[] {
+    const target = tag.toUpperCase();
+    const out: ShimElement[] = [];
+    const walk = (node: ShimNode) => {
+      for (const child of node.childNodes) {
+        if (child instanceof ShimElement) {
+          if (target === '*' || child.tagName === target) out.push(child);
+          walk(child);
+        }
+      }
+    };
+    walk(this);
+    return out;
+  }
+
+  querySelectorAll(selector: string): ShimElement[] {
+    const out: ShimElement[] = [];
+    const walk = (node: ShimNode) => {
+      for (const child of node.childNodes) {
+        if (child instanceof ShimElement) {
+          if (matchesSelector(child, selector)) out.push(child);
+          walk(child);
+        }
+      }
+    };
+    walk(this);
+    return out;
+  }
+
+  querySelector(selector: string): ShimElement | null {
+    return this.querySelectorAll(selector)[0] ?? null;
+  }
+
+  focus() {
+    this.ownerDocument.activeElement = this;
+  }
+  blur() {
+    if (this.ownerDocument.activeElement === this) this.ownerDocument.activeElement = null;
+  }
+}
+
+function matchesSelector(el: ShimElement, selector: string): boolean {
+  if (selector === '*') return true;
+  if (selector.startsWith('#')) return el.id === selector.slice(1);
+  const attrMatch = /^\[([^=\]]+)(?:="([^"]*)")?\]$/.exec(selector);
+  if (attrMatch) {
+    const attrName = attrMatch[1];
+    const attrVal = attrMatch[2];
+    if (attrVal === undefined) return el.hasAttribute(attrName);
+    return el.getAttribute(attrName) === attrVal;
+  }
+  return el.tagName === selector.toUpperCase();
+}
+
+class ShimDocument extends ShimNode {
+  body: ShimElement;
+  head: ShimElement;
+  documentElement: ShimElement;
+  defaultView: ShimWindow | null = null;
+  activeElement: ShimElement | null = null;
+
+  constructor() {
+    super(9, '#document', null as unknown as ShimDocument);
+    this.ownerDocument = this;
+    this.documentElement = new ShimElement('html', this);
+    this.head = new ShimElement('head', this);
+    this.body = new ShimElement('body', this);
+    this.documentElement.appendChild(this.head);
+    this.documentElement.appendChild(this.body);
+    this.appendChild(this.documentElement);
+  }
+
+  createElement(tag: string): ShimElement {
+    return new ShimElement(tag, this);
+  }
+  createElementNS(ns: string, tag: string): ShimElement {
+    return new ShimElement(tag, this, ns);
+  }
+  createTextNode(text: string): ShimNode {
+    const node = new ShimNode(3, '#text', this);
+    node._text = String(text);
+    return node;
+  }
+  createComment(text: string): ShimNode {
+    const node = new ShimNode(8, '#comment', this);
+    node._text = String(text);
+    return node;
+  }
+  createDocumentFragment(): ShimNode {
+    return new ShimNode(11, '#document-fragment', this);
+  }
+  getElementById(id: string): ShimElement | null {
+    return this.documentElement.querySelector(`#${id}`);
+  }
+  querySelector(selector: string): ShimElement | null {
+    return this.documentElement.querySelector(selector);
+  }
+  querySelectorAll(selector: string): ShimElement[] {
+    return this.documentElement.querySelectorAll(selector);
+  }
+}
+
+class ShimWindow {
+  document: ShimDocument;
+  location = { href: 'http://localhost/dashboard', pathname: '/dashboard', search: '' };
+  history = { pushState: () => {}, replaceState: () => {} };
+  self = this;
+  Node = ShimNode;
+  Element = ShimElement;
+  HTMLElement = ShimElement;
+  HTMLInputElement = ShimElement;
+  HTMLSelectElement = ShimElement;
+  HTMLTextAreaElement = ShimElement;
+  HTMLIFrameElement = class {};
+  Event = ShimEvent;
+  MouseEvent = ShimEvent;
+  KeyboardEvent = ShimEvent;
+
+  constructor(doc: ShimDocument) {
+    this.document = doc;
+    doc.defaultView = this;
+  }
+  addEventListener() {}
+  removeEventListener() {}
+  dispatchEvent() {
+    return true;
+  }
+}
+
+async function withMountedDom(
+  fn: (ctx: {
+    doc: ShimDocument;
+    container: ShimElement;
+    clickEl: (el: ShimElement) => Promise<void>;
+    createTrackedRoot: (el: ShimElement) => Root;
+  }) => Promise<void>
+) {
+  const g = globalThis as Record<string, unknown>;
+  const savedKeys = [
+    'window',
+    'document',
+    'Node',
+    'Element',
+    'HTMLElement',
+    'HTMLInputElement',
+    'HTMLSelectElement',
+    'HTMLTextAreaElement',
+    'HTMLIFrameElement',
+    'Event',
+    'MouseEvent',
+    'KeyboardEvent',
+    'IS_REACT_ACT_ENVIRONMENT',
+  ] as const;
+  const previous = new Map<string, PropertyDescriptor | undefined>();
+  for (const key of savedKeys) previous.set(key, Object.getOwnPropertyDescriptor(g, key));
+
+  const doc = new ShimDocument();
+  const win = new ShimWindow(doc);
+  const container = doc.createElement('div');
+  doc.body.appendChild(container);
+
+  g.window = win;
+  g.document = doc;
+  g.Node = ShimNode;
+  g.Element = ShimElement;
+  g.HTMLElement = ShimElement;
+  g.HTMLInputElement = ShimElement;
+  g.HTMLSelectElement = ShimElement;
+  g.HTMLTextAreaElement = ShimElement;
+  g.HTMLIFrameElement = win.HTMLIFrameElement;
+  g.Event = ShimEvent;
+  g.MouseEvent = ShimEvent;
+  g.KeyboardEvent = ShimEvent;
+  g.IS_REACT_ACT_ENVIRONMENT = true;
+
+  const { createRoot } = await import('react-dom/client');
+  const activeTimeouts = new Set<ReturnType<typeof setTimeout>>();
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  globalThis.setTimeout = ((...args: Parameters<typeof setTimeout>) => {
+    const id = origSetTimeout(...args);
+    activeTimeouts.add(id);
+    return id;
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = ((id?: ReturnType<typeof setTimeout>) => {
+    if (id !== undefined) activeTimeouts.delete(id);
+    return origClearTimeout(id);
+  }) as typeof clearTimeout;
+
+  const mountedRoots: Root[] = [];
+  const createTrackedRoot = (el: ShimElement) => {
+    const root = createRoot(el as unknown as Element);
+    mountedRoots.push(root);
+    return root;
+  };
+  const clickEl = async (el: ShimElement) => {
+    await act(async () => {
+      el.dispatchEvent(new ShimEvent('click', { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+  };
+
+  try {
+    await fn({ doc, container, clickEl, createTrackedRoot });
+  } finally {
+    for (const root of mountedRoots) {
+      await act(async () => {
+        root.unmount();
+      });
+    }
+    for (const id of activeTimeouts) {
+      origClearTimeout(id);
+    }
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+    for (const key of savedKeys) {
+      const desc = previous.get(key);
+      if (desc) Object.defineProperty(g, key, desc);
+      else delete g[key];
+    }
+  }
+}
+
+function makeAuthValue(role: 'OWNER' | 'MANAGER' | 'TENANT' = 'OWNER'): AuthContextValue {
+  return {
+    user: {
+      id: 1,
+      organizationId: 10,
+      name: role === 'OWNER' ? 'Owner User' : role === 'MANAGER' ? 'Manager User' : 'Tenant User',
+      email: `${role.toLowerCase()}@example.com`,
+      phone: '9876543210',
+      role,
+      assignedPropertyIds: [1],
+    },
+    organization: {
+      id: 10,
+      name: 'Sunrise PG',
+      slug: 'sunrise-pg',
+      brandColor: '#0F766E',
+      planTier: 'STARTER',
+      upiId: 'sunrise@okicici',
+      upiPayeeName: 'Sunrise PG',
+      billingDayDefault: 1,
+      dueDaysAfterInvoice: 5,
+      lateFeePerDay: 50,
+      graceDays: 3,
+      noticePeriodDays: 30,
+      phone: '9876543210',
+      email: 'owner@example.com',
+      address: '12 MG Road',
+    },
+    demoModeEnabled: false,
+    googleAuthEnabled: false,
+    authPolicy: {
+      emailVerificationEnabled: false,
+      smsOtpEnabled: false,
+      passwordResetEmailEnabled: false,
+      forgotPasswordMessage: '',
+    },
+    loading: false,
+    darkMode: false,
+    toggleDarkMode: () => {},
+    refreshSession: async () => null,
+    applySessionToken: () => {},
+    loginWithCredentials: async () => {
+      throw new Error('unused');
+    },
+    acceptInvitation: async () => {
+      throw new Error('unused');
+    },
+    verifyTenantOtp: async () => {
+      throw new Error('unused');
+    },
+    forgotPassword: async () => ({ ok: false, message: '' }),
+    resetPassword: async () => ({ ok: false, message: '' }),
+    loginDemo: async () => {
+      throw new Error('unused');
+    },
+    loginWithGoogle: async () => null,
+    logout: async () => {},
+    logoutAll: async () => {},
+  };
+}
+
+test('MORE_MENU_ITEMS exposes Subscription Billing, Message Wallet, and Inbox with OWNER gating', () => {
+  const ids = MORE_MENU_ITEMS.map((item) => item.id);
+  assert.ok(ids.includes('subscription-billing'));
+  assert.ok(ids.includes('notification-billing'));
+  assert.ok(ids.includes('inbox'));
+
+  const ownerItems = getVisibleMoreMenuItems('OWNER');
+  assert.ok(ownerItems.some((item) => item.id === 'subscription-billing' && item.to === '/dashboard/subscription-billing'));
+  assert.ok(ownerItems.some((item) => item.id === 'notification-billing' && item.to === '/dashboard/notification-billing'));
+  assert.ok(ownerItems.some((item) => item.id === 'inbox' && item.to === '/dashboard/inbox'));
+
+  const managerItems = getVisibleMoreMenuItems('MANAGER');
+  assert.equal(managerItems.some((item) => item.id === 'subscription-billing'), false);
+  assert.equal(managerItems.some((item) => item.id === 'notification-billing'), false);
+  assert.ok(managerItems.some((item) => item.id === 'inbox'));
+});
+
+test('DashboardLayout Mobile More Sheet wires useAccessibleDialog (inert, Escape close, role-gated links)', async () => {
+  await withMountedDom(async ({ doc, container, clickEl, createTrackedRoot }) => {
+    const sibling = doc.createElement('div');
+    doc.body.appendChild(sibling);
+
+    const root = createTrackedRoot(container);
+    await act(async () => {
+      root.render(
+        <MemoryRouter initialEntries={['/dashboard']}>
+          <ToastProvider>
+            <AuthContext.Provider value={makeAuthValue('OWNER')}>
+              <DashboardLayout title="Overview">
+                <p>Dashboard body</p>
+              </DashboardLayout>
+            </AuthContext.Provider>
+          </ToastProvider>
+        </MemoryRouter>
+      );
+    });
+
+    const moreBtn = container
+      .querySelector('[aria-label="Owner bottom navigation"]')
+      ?.getElementsByTagName('button')[0];
+    assert.ok(moreBtn, 'Mobile More button must render');
+    await clickEl(moreBtn);
+
+    const dialog = container.querySelector('[role="dialog"]');
+    assert.ok(dialog, 'Mobile More Sheet should render with role="dialog"');
+    assert.equal(dialog.getAttribute('aria-modal'), 'true');
+    assert.equal(dialog.getAttribute('tabindex'), '-1');
+    assert.ok(dialog.textContent.includes('Subscription Billing'));
+    assert.ok(dialog.textContent.includes('Message Wallet'));
+    assert.ok(dialog.textContent.includes('Inbox'));
+    assert.equal(sibling.inert, true, 'Background sibling must become inert when Mobile More Sheet opens');
+
+    await act(async () => {
+      doc.dispatchEvent(new ShimEvent('keydown', { key: 'Escape', cancelable: true }));
+    });
+    assert.equal(container.querySelector('[role="dialog"]'), null, 'Escape closes Mobile More Sheet');
+    assert.equal(sibling.inert, false, 'Background sibling inert must be restored when sheet closes');
+  });
+});
+
+test('ConfirmDialog and AccessibleModal enforce focus-trap/Escape/inert semantics via useAccessibleDialog', async () => {
+  await withMountedDom(async ({ doc, container, createTrackedRoot }) => {
+    const sibling = doc.createElement('div');
+    doc.body.appendChild(sibling);
+    const trigger = doc.createElement('button');
+    container.appendChild(trigger);
+    trigger.focus();
+
+    let closeCalls = 0;
+    let busy = false;
+    const root = createTrackedRoot(container);
+    const renderModal = async (open: boolean) => {
+      await act(async () => {
+        root.render(
+          <AccessibleModal open={open} busy={busy} onClose={() => (closeCalls += 1)} ariaLabel="Test Modal">
+            <div>
+              <button type="button">First action</button>
+              <button type="button">Last action</button>
+            </div>
+          </AccessibleModal>
+        );
+      });
+    };
+
+    await renderModal(true);
+    const dialog = container.querySelector('[role="dialog"]');
+    assert.ok(dialog);
+    assert.equal(dialog.getAttribute('aria-modal'), 'true');
+    assert.equal(sibling.inert, true);
+
+    busy = true;
+    await renderModal(true);
+    await act(async () => {
+      doc.dispatchEvent(new ShimEvent('keydown', { key: 'Escape', cancelable: true }));
+    });
+    assert.equal(closeCalls, 0, 'Escape must not close modal while busy=true');
+
+    busy = false;
+    await renderModal(true);
+    await act(async () => {
+      doc.dispatchEvent(new ShimEvent('keydown', { key: 'Escape', cancelable: true }));
+    });
+    assert.equal(closeCalls, 1, 'Escape closes modal when busy=false');
+
+    await renderModal(false);
+    assert.equal(sibling.inert, false);
+
+    // ConfirmDialog also wires useAccessibleDialog
+    let cancelCount = 0;
+    await act(async () => {
+      root.render(
+        <ConfirmDialog
+          open={true}
+          title="Delete?"
+          description="Confirm deletion"
+          onConfirm={() => {}}
+          onCancel={() => {
+            cancelCount += 1;
+          }}
+        />
+      );
+    });
+    const confirmDlg = container.querySelector('[role="dialog"]');
+    assert.ok(confirmDlg);
+    assert.equal(confirmDlg.getAttribute('tabindex'), '-1');
+    assert.equal(sibling.inert, true);
+    await act(async () => {
+      doc.dispatchEvent(new ShimEvent('keydown', { key: 'Escape', cancelable: true }));
+    });
+    assert.equal(cancelCount, 1);
+  });
+});
+
+test('AccountSettingsPanel replaces stale mock-only copy with consent-gated STOP opt-out copy', async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          profile: {
+            id: 2,
+            name: 'Resident A',
+            email: 'resident@example.com',
+            phone: '9876543210',
+            photoUrl: null,
+            role: 'TENANT',
+            emailVerified: true,
+            lastLoginAt: null,
+            notificationPrefs: {
+              hostelNotices: true,
+              rentReminders: true,
+              paymentUpdates: true,
+              complaintUpdates: true,
+            },
+            rentReminderConsent: { email: true, whatsapp: true },
+            pendingEmail: null,
+            pendingPhone: null,
+            hasPassword: true,
+          },
+          sessions: [],
+          securityLogs: [],
+          authPolicy: {
+            emailVerificationEnabled: false,
+            smsOtpEnabled: false,
+            passwordResetEmailEnabled: false,
+            forgotPasswordMessage: '',
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )) as typeof fetch;
+
+    await withMountedDom(async ({ container, createTrackedRoot }) => {
+      const root = createTrackedRoot(container);
+      await act(async () => {
+        root.render(
+          <ToastProvider>
+            <AuthContext.Provider value={makeAuthValue('TENANT')}>
+              <AccountSettingsPanel initialSection="notifications" />
+            </AuthContext.Provider>
+          </ToastProvider>
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const text = container.textContent;
+      assert.equal(text.toLowerCase().includes('mock-only'), false);
+      assert.equal(text.includes('does not send real email or WhatsApp messages'), false);
+      assert.ok(text.includes('Reply STOP on WhatsApp at any time to opt out immediately.'));
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('ErrorRetryCard renders alert and triggers onRetry across all 9 dashboard pages on API load failure', async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ error: 'Backend temporarily unavailable' }), {
+        status: 500,
+        headers: { 'content-type': 'application/json' },
+      })) as typeof fetch;
+
+    const pages: Array<{ name: string; element: React.ReactElement; route: string; path: string }> = [
+      { name: 'PropertiesPage', element: <PropertiesPage />, route: '/dashboard/properties', path: '/dashboard/properties' },
+      { name: 'TenantsPage', element: <TenantsPage />, route: '/dashboard/tenants', path: '/dashboard/tenants' },
+      { name: 'BillingPage', element: <BillingPage />, route: '/dashboard/billing', path: '/dashboard/billing' },
+      { name: 'ExpensesPage', element: <ExpensesPage />, route: '/dashboard/expenses', path: '/dashboard/expenses' },
+      { name: 'ComplaintsPage', element: <ComplaintsPage />, route: '/dashboard/complaints', path: '/dashboard/complaints' },
+      { name: 'LeadsPage', element: <LeadsPage />, route: '/dashboard/leads', path: '/dashboard/leads' },
+      { name: 'NoticesPage', element: <NoticesPage />, route: '/dashboard/notices', path: '/dashboard/notices' },
+      { name: 'SettingsPage', element: <SettingsPage />, route: '/dashboard/settings', path: '/dashboard/settings' },
+      { name: 'LogbookSetupPage', element: <LogbookSetupPage />, route: '/dashboard/properties/1/logbook', path: '/dashboard/properties/:id/logbook' },
+    ];
+
+    for (const page of pages) {
+      await withMountedDom(async ({ container, createTrackedRoot }) => {
+        const root = createTrackedRoot(container);
+        await act(async () => {
+          root.render(
+            <MemoryRouter initialEntries={[page.route]}>
+              <ToastProvider>
+                <AuthContext.Provider value={makeAuthValue('OWNER')}>
+                  <Routes>
+                    <Route path={page.path} element={page.element} />
+                  </Routes>
+                </AuthContext.Provider>
+              </ToastProvider>
+            </MemoryRouter>
+          );
+          await new Promise((r) => setTimeout(r, 20));
+        });
+
+        const alertEl = container.querySelector('[role="alert"]');
+        assert.ok(alertEl, `${page.name} must render inline ErrorRetryCard [role="alert"] on fetch failure`);
+        assert.ok(
+          alertEl.textContent.includes('Try Again'),
+          `${page.name} ErrorRetryCard must include a Try Again button`
+        );
+      });
+    }
+
+    // Standalone ErrorRetryCard callback check
+    let retried = 0;
+    await withMountedDom(async ({ container, clickEl, createTrackedRoot }) => {
+      const root = createTrackedRoot(container);
+      await act(async () => {
+        root.render(<ErrorRetryCard message="Network failed" onRetry={() => (retried += 1)} />);
+      });
+      const btn = container.getElementsByTagName('button').find((b) => b.textContent.includes('Try Again'));
+      assert.ok(btn);
+      await clickEl(btn);
+      assert.equal(retried, 1);
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('HeroProductPreview, LanguageSwitcher globe dropdown, and DemoRequestForm segmented pills work interactively', async () => {
+  await withMountedDom(async ({ container, clickEl, createTrackedRoot }) => {
+    const root = createTrackedRoot(container);
+    await act(async () => {
+      root.render(
+        <LanguageProvider>
+          <div>
+            <LanguageSwitcher />
+            <HeroProductPreview />
+            <DemoRequestForm embeddedInSplit />
+          </div>
+        </LanguageProvider>
+      );
+    });
+
+    // LanguageSwitcher globe dropdown toggles Telugu
+    const langBtn = container.getElementsByTagName('button').find((b) => b.getAttribute('aria-label') === 'Language selector');
+    assert.ok(langBtn);
+    await clickEl(langBtn);
+    const teItem = container.getElementsByTagName('button').find((b) => b.textContent.includes('తెలుగు'));
+    assert.ok(teItem);
+    await clickEl(teItem);
+    assert.ok(langBtn.textContent.includes('తెలుగు'));
+
+    // HeroProductPreview room click + UPI Verify Approve button
+    const room101 = container.getElementsByTagName('button').find((b) => b.textContent.includes('Room 101'));
+    assert.ok(room101);
+    await clickEl(room101);
+    assert.ok(container.textContent.includes('Kiran Kumar'));
+
+    const upiTab = container.getElementsByTagName('button').find((b) => b.textContent.includes('UPI Verify'));
+    assert.ok(upiTab);
+    await clickEl(upiTab);
+    const approveBtn = container.getElementsByTagName('button').find((b) => b.textContent.includes('Approve & Send PDF Receipt'));
+    assert.ok(approveBtn);
+    await clickEl(approveBtn);
+    assert.ok(container.textContent.includes('Receipt Sent on WhatsApp'));
+
+    // Optional demo details reveal the less frequently used contact preference.
+    const optionalDetails = container
+      .getElementsByTagName('button')
+      .find((button) => button.textContent.includes('Add more details'));
+    assert.ok(optionalDetails);
+    await clickEl(optionalDetails);
+    const phoneBtn = container.getElementsByTagName('button').find((b) => b.textContent.trim() === 'Phone');
+    assert.ok(phoneBtn);
+    await clickEl(phoneBtn);
+    assert.equal(phoneBtn.getAttribute('aria-pressed'), 'true');
+  });
+});
+
+test('custom Select exposes accessible options and updates its selected value', async () => {
+  await withMountedDom(async ({ container, clickEl, createTrackedRoot }) => {
+    const root = createTrackedRoot(container);
+    let selectedValue = '';
+    await act(async () => {
+      root.render(
+        <Select
+          aria-label="Filter dashboard by hostel"
+          value={selectedValue}
+          onChange={(event) => {
+            selectedValue = event.target.value;
+          }}
+        >
+          <option value="">All Hostels</option>
+          <option value="12">Lakshmi Hostel</option>
+        </Select>
+      );
+    });
+
+    const trigger = container.getElementsByTagName('button')[0];
+    assert.equal(trigger.getAttribute('role'), 'combobox');
+    await clickEl(trigger);
+    const option = container
+      .getElementsByTagName('button')
+      .find((button) => button.getAttribute('role') === 'option' && button.textContent.includes('Lakshmi Hostel'));
+    assert.ok(option);
+    await clickEl(option);
+    assert.equal(selectedValue, '12');
+  });
+});

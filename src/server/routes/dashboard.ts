@@ -1,19 +1,31 @@
-import { Router } from 'express';
+import { type RequestHandler, Router } from 'express';
 import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
 import { db, schema } from '../../db/index.ts';
 import { reconcileInvoiceWithPayments } from '../../lib/billing.ts';
 import { formatMonthYear } from '../../lib/format.ts';
 import { AuthRequest, getAllowedPropertyIds, requireAuth, requireRole } from '../../middleware/auth.ts';
+import { listExpenseLedgerRows } from '../expenseLedger.ts';
 import { resolvePropertyFilter } from './authorization.ts';
+import { logServerError } from '../safeLogger.ts';
 
-export const dashboardRouter = Router();
+export interface DashboardRouterDeps {
+  database?: typeof db;
+  listExpenses?: typeof listExpenseLedgerRows;
+  authenticate?: RequestHandler;
+}
 
-dashboardRouter.get('/', requireAuth, requireRole('OWNER', 'MANAGER'), async (req: AuthRequest, res) => {
+export function createDashboardRouter(deps: DashboardRouterDeps = {}) {
+  const router = Router();
+  const database = deps.database ?? db;
+  const listExpenses = deps.listExpenses ?? listExpenseLedgerRows;
+  const authenticate = deps.authenticate ?? requireAuth;
+
+  router.get('/', authenticate, requireRole('OWNER', 'MANAGER'), async (req: AuthRequest, res) => {
   try {
     const user = req.user!;
     const orgId = user.organizationId;
 
-    const orgProperties = await db
+    const orgProperties = await database
       .select()
       .from(schema.properties)
       .where(and(eq(schema.properties.organizationId, orgId), isNull(schema.properties.deletedAt)));
@@ -71,15 +83,15 @@ dashboardRouter.get('/', requireAuth, requireRole('OWNER', 'MANAGER'), async (re
 
     const [allBeds, allRooms, allTenants, allInvoices, allExpenses, allComplaints, allEnquiries, allPayments] =
       await Promise.all([
-        db
+        database
           .select()
           .from(schema.beds)
           .where(and(eq(schema.beds.organizationId, orgId), inArray(schema.beds.propertyId, activePropertyIds))),
-        db
+        database
           .select()
           .from(schema.rooms)
           .where(and(eq(schema.rooms.organizationId, orgId), inArray(schema.rooms.propertyId, activePropertyIds))),
-        db
+        database
           .select()
           .from(schema.tenants)
           .where(
@@ -89,23 +101,20 @@ dashboardRouter.get('/', requireAuth, requireRole('OWNER', 'MANAGER'), async (re
               isNull(schema.tenants.deletedAt)
             )
           ),
-        db
+        database
           .select()
           .from(schema.invoices)
           .where(and(eq(schema.invoices.organizationId, orgId), inArray(schema.invoices.propertyId, activePropertyIds))),
-        db
-          .select()
-          .from(schema.expenses)
-          .where(and(eq(schema.expenses.organizationId, orgId), inArray(schema.expenses.propertyId, activePropertyIds))),
-        db
+        listExpenses(orgId, activePropertyIds, database),
+        database
           .select()
           .from(schema.complaints)
           .where(and(eq(schema.complaints.organizationId, orgId), inArray(schema.complaints.propertyId, activePropertyIds))),
-        db
+        database
           .select()
           .from(schema.enquiries)
           .where(and(eq(schema.enquiries.organizationId, orgId), inArray(schema.enquiries.propertyId, activePropertyIds))),
-        db
+        database
           .select()
           .from(schema.payments)
           .where(
@@ -113,7 +122,7 @@ dashboardRouter.get('/', requireAuth, requireRole('OWNER', 'MANAGER'), async (re
               eq(schema.payments.organizationId, orgId),
               inArray(
                 schema.payments.invoiceId,
-                db
+                database
                   .select({ id: schema.invoices.id })
                   .from(schema.invoices)
                   .where(
@@ -356,7 +365,17 @@ dashboardRouter.get('/', requireAuth, requireRole('OWNER', 'MANAGER'), async (re
       properties: orgProperties.filter((p) => allowedIds.includes(p.id)),
     });
   } catch (err) {
-    console.error('GET /api/dashboard error:', err);
+    logServerError('dashboard.get_failed', err, {
+      req,
+      res,
+      actorId: req.user?.id,
+      organizationId: req.user?.organizationId,
+    });
     return res.status(500).json({ error: 'Failed to load dashboard metrics' });
   }
-});
+  });
+
+  return router;
+}
+
+export const dashboardRouter = createDashboardRouter();

@@ -162,6 +162,12 @@ test('splitActiveAndPastStays never promotes LEFT stay to active and preserves p
   assert.equal(rejoined.pastStays.length, 1);
   assert.equal(rejoined.pastStays[0].id, 10);
 
+  const normalizedStatus = splitActiveAndPastStays([
+    { id: 30, status: ' active ', hostel: 'Current Hostel', rent: 7000 },
+  ]);
+  assert.equal(normalizedStatus.activeStay?.id, 30);
+  assert.equal(normalizedStatus.pastStays.length, 0);
+
   assert.equal(shouldExposeOwnerFinancialsToRole('TENANT'), false);
   assert.equal(shouldExposeOwnerFinancialsToRole('OWNER'), true);
   assert.equal(shouldExposeOwnerFinancialsToRole('MANAGER'), true);

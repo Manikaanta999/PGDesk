@@ -1,3 +1,5 @@
+import { PASSWORD_VERIFY_MAX_LENGTH, validateNewPassword } from './passwordPolicy.ts';
+
 export type StudentOverallRentStatus = 'Paid' | 'Unpaid' | 'Partially Paid' | 'Overdue';
 
 export interface StudentInvoiceLike {
@@ -200,11 +202,12 @@ export function validatePasswordChangeInput(input: {
   if (input.requireCurrentPassword !== false && input.currentPassword.length === 0) {
     return { valid: false, message: 'Enter your current password.' };
   }
-  if (input.newPassword.length < 6) {
-    return { valid: false, message: 'New password must be at least 6 characters.' };
+  if (input.currentPassword.length > PASSWORD_VERIFY_MAX_LENGTH) {
+    return { valid: false, message: 'Current password is too long.' };
   }
-  if (input.newPassword.length > 100) {
-    return { valid: false, message: 'New password must be 100 characters or fewer.' };
+  const passwordCheck = validateNewPassword(input.newPassword, undefined, 'New password');
+  if (!passwordCheck.valid) {
+    return passwordCheck;
   }
   if (input.newPassword !== input.confirmNewPassword) {
     return { valid: false, message: 'New password and confirmation do not match.' };
@@ -239,10 +242,10 @@ export function splitActiveAndPastStays<T extends { status: string }>(
 ): { activeStay: T | null; pastStays: T[] } {
   const activeStay =
     stays.find((s) => {
-      const upper = String(s.status || '').toUpperCase();
+      const upper = String(s.status || '').trim().toUpperCase();
       return upper === 'ACTIVE' || upper === 'NOTICE';
     }) ?? null;
-  const pastStays = stays.filter((s) => String(s.status || '').toUpperCase() === 'LEFT');
+  const pastStays = stays.filter((s) => String(s.status || '').trim().toUpperCase() === 'LEFT');
   return { activeStay, pastStays };
 }
 

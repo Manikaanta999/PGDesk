@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   classifyAuthError,
+  classifyGoogleSessionExchangeError,
   computeSessionCookiePolicy,
   getDashboardRouteForRole,
   isEmbeddedAuthRequest,
@@ -21,6 +22,7 @@ test('normalizeUserRole and getDashboardRouteForRole handle OWNER, MANAGER, TENA
   assert.equal(getDashboardRouteForRole('OWNER'), '/dashboard');
   assert.equal(getDashboardRouteForRole('MANAGER'), '/dashboard');
   assert.equal(getDashboardRouteForRole('TENANT'), '/tenant');
+  assert.equal(getDashboardRouteForRole('ADMIN'), '/platform-admin');
 });
 
 test('isRoleAllowedOnPath enforces strict role isolation across owner and tenant portals', () => {
@@ -102,9 +104,21 @@ test('computeSessionCookiePolicy enables bearer tokens and SameSite=None in embe
 test('normalizeLoginIdentifier trims email and normalizes Indian mobile numbers without altering passwords', () => {
   assert.deepEqual(normalizeLoginIdentifier('  ManikantaVinnu999@Gmail.com  '), {
     identifier: 'manikantavinnu999@gmail.com',
-    normalizedPhone: '999',
+    normalizedPhone: '',
+  });
+  assert.deepEqual(normalizeLoginIdentifier('attacker9876543210@evil.com'), {
+    identifier: 'attacker9876543210@evil.com',
+    normalizedPhone: '',
   });
   assert.deepEqual(normalizeLoginIdentifier(' +91 98450 11223 '), {
+    identifier: '+91 98450 11223',
+    normalizedPhone: '9845011223',
+  });
+  assert.deepEqual(normalizeLoginIdentifier('09845011223'), {
+    identifier: '09845011223',
+    normalizedPhone: '9845011223',
+  });
+  assert.deepEqual(normalizeLoginIdentifier('+91 98450 11223'), {
     identifier: '+91 98450 11223',
     normalizedPhone: '9845011223',
   });
@@ -179,4 +193,30 @@ test('Google sign-in does not sign out for network, server, or other authenticat
     );
     assert.equal(signOutCalls, 0);
   }
+});
+
+test('Google session exchange errors receive distinct expired, rejected, network and server classifications', () => {
+  assert.equal(
+    classifyGoogleSessionExchangeError({ status: 401, data: { code: 'INVALID_FIREBASE_TOKEN' } }).code,
+    'GOOGLE_SESSION_EXPIRED'
+  );
+  assert.equal(
+    classifyGoogleSessionExchangeError({
+      status: 403,
+      data: { code: 'GOOGLE_DEMO_ACCESS_REQUIRED' },
+    }).code,
+    'GOOGLE_DEMO_ACCESS_REQUIRED'
+  );
+  assert.equal(
+    classifyGoogleSessionExchangeError({ status: 403, data: { code: 'ACCOUNT_DISABLED' } }).code,
+    'GOOGLE_ACCOUNT_NOT_PERMITTED'
+  );
+  assert.equal(
+    classifyGoogleSessionExchangeError({ status: 0, data: { code: 'NETWORK_ERROR' } }).isNetwork,
+    true
+  );
+  assert.equal(
+    classifyGoogleSessionExchangeError({ status: 503 }).code,
+    'GOOGLE_SESSION_SERVER_ERROR'
+  );
 });

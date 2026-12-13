@@ -1,12 +1,15 @@
 import { Router } from 'express';
-import { and, asc, count, eq, inArray, isNull } from 'drizzle-orm';
+import { and, asc, count, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { db, schema } from '../../db/index.ts';
-import { checkPlanBedLimit, checkPlanPropertyLimit } from '../../lib/billing.ts';
+import { checkPlanBedLimit, checkPlanFeatureAccess, checkPlanPropertyLimit, checkPlanRoomLimit } from '../../lib/billing.ts';
 import {
   addRoomBedsSchema,
   createFloorSchema,
   createPropertySchema,
   createRoomSchema,
+  logbookSetupSchema,
+  updateRoomCapacitySchema,
+  updateRoomSchema,
   updateBedStatusSchema,
 } from '../../lib/validation.ts';
 import {
@@ -16,16 +19,156 @@ import {
   requireAuth,
   requireRole,
 } from '../../middleware/auth.ts';
-import { floorBelongsToProperty } from './authorization.ts';
-import { logAudit } from '../audit.ts';
+import { requireActiveSubscription, requirePlanFeature } from '../../middleware/subscription.ts';
+import {
+  floorBelongsToProperty,
+  isUploadedFileReference,
+  parseUploadedFileId,
+  validatePropertyPhotoReferences,
+  type UploadedFileReferenceRecord,
+} from './authorization.ts';
+import { logAudit, recordAuditTx } from '../audit.ts';
+import { addRoomBeds, bedLabelForNumber, RoomCapacityError, setRoomCapacity } from '../roomCapacity.ts';
+import {
+  activateLogbookSetup,
+  LogbookSetupError,
+} from '../logbookSetup.ts';
+import {
+  isLogbookAutomationActive,
+  requiresExistingRecordReview,
+  reviewLogbookSetup,
+} from '../logbookSetupPolicy.ts';
+import { logServerError } from '../safeLogger.ts';
 
 export const propertiesRouter = Router();
+
+class BedUpdateError extends Error {
+  constructor(
+    readonly status: number,
+    message: string
+  ) {
+    super(message);
+  }
+}
 
 function slugify(input: string): string {
   return input
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/(^-|-$)/g, '');
+}
+
+async function validatePropertyPhotos(
+  user: NonNullable<AuthRequest['user']>,
+  photos: string[],
+  existingPhotos: readonly string[] = [],
+  executor: Pick<typeof db, 'select'> = db,
+  lockRows = false
+): Promise<{ ok: true } | { ok: false; status: 400 | 403; error: string }> {
+  const fileIds: number[] = [];
+  for (const photo of photos) {
+    if (!isUploadedFileReference(photo)) continue;
+    const fileId = parseUploadedFileId(photo);
+    if (fileId === null) {
+      return { ok: false, status: 400, error: 'Invalid property photo file URL' };
+    }
+    if (!existingPhotos.includes(photo)) {
+      fileIds.push(fileId);
+    }
+  }
+
+  const fileMap = new Map<number, UploadedFileReferenceRecord>();
+  if (fileIds.length > 0) {
+    const uniqueIds = [...new Set(fileIds)].sort((a, b) => a - b);
+    const baseQuery = executor
+      .select({
+        id: schema.uploadedFiles.id,
+        organizationId: schema.uploadedFiles.organizationId,
+        ownerUserId: schema.uploadedFiles.ownerUserId,
+        isPrivate: schema.uploadedFiles.isPrivate,
+        status: schema.uploadedFiles.status,
+        tenantId: schema.uploadedFiles.tenantId,
+      })
+      .from(schema.uploadedFiles)
+      .where(inArray(schema.uploadedFiles.id, uniqueIds))
+      .orderBy(asc(schema.uploadedFiles.id));
+    const rows = lockRows ? await baseQuery.for('update') : await baseQuery;
+    for (const row of rows) {
+      fileMap.set(row.id, row);
+    }
+  }
+
+  return validatePropertyPhotoReferences(user, photos, fileMap, existingPhotos);
+}
+
+async function getExistingLogbookData(organizationId: number, propertyId: number) {
+  const [tenantCountRows, activeTenantCountRows, invoiceGroups, paymentGroups] = await Promise.all([
+    db
+      .select({ recordCount: count() })
+      .from(schema.tenants)
+      .where(and(eq(schema.tenants.organizationId, organizationId), eq(schema.tenants.propertyId, propertyId))),
+    db
+      .select({ recordCount: count() })
+      .from(schema.tenants)
+      .where(
+        and(
+          eq(schema.tenants.organizationId, organizationId),
+          eq(schema.tenants.propertyId, propertyId),
+          isNull(schema.tenants.deletedAt),
+          inArray(schema.tenants.status, ['ACTIVE', 'NOTICE'])
+        )
+      ),
+    db
+      .select({
+        source: schema.invoices.source,
+        recordCount: count(),
+        billedAmount: sql<string>`coalesce(sum(${schema.invoices.amount}), 0)::text`,
+        recordedPaidAmount: sql<string>`coalesce(sum(${schema.invoices.paidAmount}), 0)::text`,
+      })
+      .from(schema.invoices)
+      .where(and(eq(schema.invoices.organizationId, organizationId), eq(schema.invoices.propertyId, propertyId)))
+      .groupBy(schema.invoices.source),
+    db
+      .select({
+        source: schema.payments.source,
+        recordCount: count(),
+        paidAmount: sql<string>`coalesce(sum(${schema.payments.amount}), 0)::text`,
+      })
+      .from(schema.payments)
+      .innerJoin(schema.invoices, eq(schema.payments.invoiceId, schema.invoices.id))
+      .where(
+        and(
+          eq(schema.payments.organizationId, organizationId),
+          eq(schema.invoices.organizationId, organizationId),
+          eq(schema.invoices.propertyId, propertyId)
+        )
+      )
+      .groupBy(schema.payments.source),
+  ]);
+  const countBySource = <T extends { source: string; recordCount: number }>(rows: T[], source: string) =>
+    rows.find((row) => row.source === source)?.recordCount ?? 0;
+  const invoiceCount = invoiceGroups.reduce((total, row) => total + row.recordCount, 0);
+  const paymentCount = paymentGroups.reduce((total, row) => total + row.recordCount, 0);
+  const tenantCount = tenantCountRows[0]?.recordCount ?? 0;
+  const invoiceAmountTotal = invoiceGroups.reduce((total, row) => total + Number(row.billedAmount), 0);
+  const invoicePaidAmountTotal = invoiceGroups.reduce((total, row) => total + Number(row.recordedPaidAmount), 0);
+  const paymentAmountForSource = (source: string) =>
+    Number(paymentGroups.find((row) => row.source === source)?.paidAmount ?? 0);
+  return {
+    tenantCount,
+    activeTenantCount: activeTenantCountRows[0]?.recordCount ?? 0,
+    invoiceCount,
+    normalInvoiceCount: countBySource(invoiceGroups, 'NORMAL'),
+    openingBalanceInvoiceCount: countBySource(invoiceGroups, 'OPENING_BALANCE'),
+    invoiceAmountTotal,
+    invoicePaidAmountTotal,
+    paymentCount,
+    normalPaymentCount: countBySource(paymentGroups, 'NORMAL'),
+    historicalPaymentCount: countBySource(paymentGroups, 'HISTORICAL_IMPORT'),
+    paymentAmountTotal: paymentGroups.reduce((total, row) => total + Number(row.paidAmount), 0),
+    historicalPaymentAmount: paymentAmountForSource('HISTORICAL_IMPORT'),
+    totalRecords: tenantCount + invoiceCount + paymentCount,
+  };
 }
 
 propertiesRouter.get('/', requireAuth, requireRole('OWNER', 'MANAGER'), async (req: AuthRequest, res) => {
@@ -80,138 +223,267 @@ propertiesRouter.get('/', requireAuth, requireRole('OWNER', 'MANAGER'), async (r
 
     return res.json({ properties: enriched });
   } catch (err) {
-    console.error('GET /api/properties error:', err);
+    logServerError('properties.list_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
     return res.status(500).json({ error: 'Failed to load properties' });
   }
 });
 
-propertiesRouter.post('/', requireAuth, requireRole('OWNER'), async (req: AuthRequest, res) => {
-  try {
-    const user = req.user!;
-    const parsed = createPropertySchema.safeParse(req.body);
-    if (!parsed.success) {
-      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid property data' });
+export interface PropertyAttachmentDeps {
+  database?: typeof db;
+  auditTxWriter?: typeof recordAuditTx;
+}
+
+export function createPropertyWriteHandlers(deps: PropertyAttachmentDeps = {}) {
+  const database = deps.database ?? db;
+  const auditTxWriter = deps.auditTxWriter ?? recordAuditTx;
+
+  const createPropertyHandler = async (req: AuthRequest, res: import('express').Response) => {
+    try {
+      const user = req.user!;
+      const parsed = createPropertySchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid property data' });
+      }
+
+      const [org] = await database
+        .select()
+        .from(schema.organizations)
+        .where(eq(schema.organizations.id, user.organizationId))
+        .limit(1);
+      const [propCountRow] = await database
+        .select({ total: count() })
+        .from(schema.properties)
+        .where(and(eq(schema.properties.organizationId, user.organizationId), isNull(schema.properties.deletedAt)));
+
+      const hostelFeature = checkPlanFeatureAccess({
+        feature: 'hostels',
+        planTier: org?.planTier,
+        subscription: org ?? null,
+      });
+      if (!hostelFeature.allowed) {
+        return res.status(hostelFeature.subscriptionBlocked ? 402 : 403).json({
+          error: hostelFeature.message,
+          ...(hostelFeature.subscriptionBlocked
+            ? { code: 'SUBSCRIPTION_REQUIRED', subscriptionStatus: hostelFeature.subscriptionStatus }
+            : { code: 'FEATURE_NOT_ENTITLED' }),
+        });
+      }
+
+      const propLimit = checkPlanPropertyLimit({
+        planTier: org?.planTier,
+        currentProperties: propCountRow?.total ?? 0,
+        subscription: org ?? null,
+      });
+      if (!propLimit.allowed) {
+        return res.status(propLimit.subscriptionBlocked ? 402 : 403).json({
+          error: propLimit.message,
+          ...(propLimit.subscriptionBlocked
+            ? { code: 'SUBSCRIPTION_REQUIRED', subscriptionStatus: propLimit.subscriptionStatus }
+            : {}),
+        });
+      }
+
+      const baseSlug = slugify(parsed.data.name) || 'pg-property';
+      const slug = `${baseSlug}-${Date.now().toString().slice(-4)}`;
+
+      const txResult = await database.transaction(async (tx) => {
+        if (parsed.data.photos.length > 0) {
+          const photoCheck = await validatePropertyPhotos(user, parsed.data.photos, [], tx, true);
+          if (!photoCheck.ok) {
+            return { errorStatus: photoCheck.status, error: photoCheck.error };
+          }
+        }
+
+        const [created] = await tx
+          .insert(schema.properties)
+          .values({
+            organizationId: user.organizationId,
+            name: parsed.data.name,
+            slug,
+            address: parsed.data.address,
+            locality: parsed.data.locality,
+            city: parsed.data.city,
+            genderType: parsed.data.genderType,
+            amenities: parsed.data.amenities,
+            rules: parsed.data.rules,
+            photos: parsed.data.photos.length
+              ? parsed.data.photos
+              : ['/src/assets/images/hero_pg_coliving_1794584162558.jpg'],
+            contactName: parsed.data.contactName,
+            contactPhone: parsed.data.contactPhone.replace(/\D/g, '').slice(-10),
+            description: parsed.data.description,
+            isPublic: parsed.data.isPublic,
+            billingMode: parsed.data.billingMode,
+            billingDay: parsed.data.billingDay,
+            automationEnabled: false,
+          })
+          .returning();
+
+        // Auto-create Ground/1st Floor so the bed-map is immediately usable
+        await tx.insert(schema.floors).values({
+          organizationId: user.organizationId,
+          propertyId: created.id,
+          name: '1st Floor',
+          floorNumber: 1,
+        });
+
+        await auditTxWriter(tx, {
+          organizationId: user.organizationId,
+          actorUserId: user.id,
+          actorName: user.name,
+          actorRole: user.role,
+          action: 'PROPERTY_CREATED',
+          entityType: 'PROPERTY',
+          entityId: created.id,
+        });
+
+        return { created };
+      });
+
+      if ('errorStatus' in txResult && txResult.errorStatus !== undefined) {
+        return res.status(txResult.errorStatus).json({ error: txResult.error });
+      }
+
+      return res.status(201).json({ property: txResult.created });
+    } catch (err) {
+      logServerError('properties.create_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
+      return res.status(500).json({ error: 'Failed to create property' });
     }
+  };
 
-    const [org] = await db
-      .select()
-      .from(schema.organizations)
-      .where(eq(schema.organizations.id, user.organizationId))
-      .limit(1);
-    const [propCountRow] = await db
-      .select({ total: count() })
-      .from(schema.properties)
-      .where(and(eq(schema.properties.organizationId, user.organizationId), isNull(schema.properties.deletedAt)));
+  const updatePropertyHandler = async (req: AuthRequest, res: import('express').Response) => {
+    try {
+      const user = req.user!;
+      const propId = Number(req.params.id);
+      if (!canAccessProperty(user, propId)) {
+        return res.status(403).json({ error: 'Access denied to this property' });
+      }
 
-    const propLimit = checkPlanPropertyLimit({
-      planTier: org?.planTier,
-      currentProperties: propCountRow?.total ?? 0,
-    });
-    if (!propLimit.allowed) {
-      return res.status(403).json({ error: propLimit.message });
+      const parsed = createPropertySchema.partial().safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid update payload' });
+      }
+
+      const updatePayload: Record<string, unknown> = {
+        ...parsed.data,
+        updatedAt: new Date(),
+      };
+      if (parsed.data.contactPhone) {
+        updatePayload.contactPhone = parsed.data.contactPhone.replace(/\D/g, '').slice(-10);
+      }
+
+      const txResult = await database.transaction(async (tx) => {
+        // Lock referenced uploaded_files first (ascending by ID) before locking property row
+        let lockedFileMap: Map<number, UploadedFileReferenceRecord> | null = null;
+        if (parsed.data.photos !== undefined && parsed.data.photos.length > 0) {
+          const requestedFileIds: number[] = [];
+          for (const photo of parsed.data.photos) {
+            if (!isUploadedFileReference(photo)) continue;
+            const fileId = parseUploadedFileId(photo);
+            if (fileId === null) {
+              return { errorStatus: 400 as const, error: 'Invalid property photo file URL' };
+            }
+            requestedFileIds.push(fileId);
+          }
+          if (requestedFileIds.length > 0) {
+            const uniqueIds = [...new Set(requestedFileIds)].sort((a, b) => a - b);
+            const lockedRows = await tx
+              .select({
+                id: schema.uploadedFiles.id,
+                organizationId: schema.uploadedFiles.organizationId,
+                ownerUserId: schema.uploadedFiles.ownerUserId,
+                isPrivate: schema.uploadedFiles.isPrivate,
+                status: schema.uploadedFiles.status,
+                tenantId: schema.uploadedFiles.tenantId,
+              })
+              .from(schema.uploadedFiles)
+              .where(inArray(schema.uploadedFiles.id, uniqueIds))
+              .orderBy(asc(schema.uploadedFiles.id))
+              .for('update');
+            lockedFileMap = new Map(lockedRows.map((row) => [row.id, row]));
+          }
+        }
+
+        const [existing] = await tx
+          .select()
+          .from(schema.properties)
+          .where(
+            and(
+              eq(schema.properties.id, propId),
+              eq(schema.properties.organizationId, user.organizationId),
+              isNull(schema.properties.deletedAt)
+            )
+          )
+          .for('update')
+          .limit(1);
+
+        if (!existing) {
+          return { notFound: true as const };
+        }
+
+        if (parsed.data.photos !== undefined) {
+          const photoCheck = validatePropertyPhotoReferences(
+            user,
+            parsed.data.photos,
+            lockedFileMap ?? new Map<number, UploadedFileReferenceRecord>(),
+            existing.photos
+          );
+          if (!photoCheck.ok) {
+            return { errorStatus: photoCheck.status, error: photoCheck.error };
+          }
+        }
+
+        const [updated] = await tx
+          .update(schema.properties)
+          .set(updatePayload)
+          .where(
+            and(
+              eq(schema.properties.id, propId),
+              eq(schema.properties.organizationId, user.organizationId),
+              isNull(schema.properties.deletedAt)
+            )
+          )
+          .returning();
+
+        if (!updated) {
+          return { notFound: true as const };
+        }
+
+        await auditTxWriter(tx, {
+          organizationId: user.organizationId,
+          actorUserId: user.id,
+          actorName: user.name,
+          actorRole: user.role,
+          action: 'PROPERTY_UPDATED',
+          entityType: 'PROPERTY',
+          entityId: updated.id,
+        });
+
+        return { updated };
+      });
+
+      if ('notFound' in txResult && txResult.notFound) {
+        return res.status(404).json({ error: 'Property not found' });
+      }
+      if ('errorStatus' in txResult && txResult.errorStatus !== undefined) {
+        return res.status(txResult.errorStatus).json({ error: txResult.error });
+      }
+
+      return res.json({ property: txResult.updated });
+    } catch (err) {
+      logServerError('properties.update_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
+      return res.status(500).json({ error: 'Failed to update property' });
     }
+  };
 
-    const baseSlug = slugify(parsed.data.name) || 'pg-property';
-    const slug = `${baseSlug}-${Date.now().toString().slice(-4)}`;
+  return { createPropertyHandler, updatePropertyHandler };
+}
 
-    const [created] = await db
-      .insert(schema.properties)
-      .values({
-        organizationId: user.organizationId,
-        name: parsed.data.name,
-        slug,
-        address: parsed.data.address,
-        locality: parsed.data.locality,
-        city: parsed.data.city,
-        genderType: parsed.data.genderType,
-        amenities: parsed.data.amenities,
-        rules: parsed.data.rules,
-        photos: parsed.data.photos.length
-          ? parsed.data.photos
-          : ['/src/assets/images/hero_pg_coliving_1794584162558.jpg'],
-        contactName: parsed.data.contactName,
-        contactPhone: parsed.data.contactPhone.replace(/\D/g, '').slice(-10),
-        description: parsed.data.description,
-        isPublic: parsed.data.isPublic,
-        billingMode: parsed.data.billingMode,
-        billingDay: parsed.data.billingDay,
-      })
-      .returning();
+const propertyWriteHandlers = createPropertyWriteHandlers();
 
-    // Auto-create Ground/1st Floor so the bed-map is immediately usable
-    await db.insert(schema.floors).values({
-      organizationId: user.organizationId,
-      propertyId: created.id,
-      name: '1st Floor',
-      floorNumber: 1,
-    });
+propertiesRouter.post('/', requireAuth, requireRole('OWNER'), propertyWriteHandlers.createPropertyHandler);
 
-    await logAudit({
-      user,
-      action: 'PROPERTY_CREATED',
-      entityType: 'PROPERTY',
-      entityId: created.id,
-      metadata: { name: created.name },
-    });
-
-    return res.status(201).json({ property: created });
-  } catch (err) {
-    console.error('POST /api/properties error:', err);
-    return res.status(500).json({ error: 'Failed to create property' });
-  }
-});
-
-propertiesRouter.patch('/:id', requireAuth, requireRole('OWNER', 'MANAGER'), async (req: AuthRequest, res) => {
-  try {
-    const user = req.user!;
-    const propId = Number(req.params.id);
-    if (!canAccessProperty(user, propId)) {
-      return res.status(403).json({ error: 'Access denied to this property' });
-    }
-
-    const parsed = createPropertySchema.partial().safeParse(req.body);
-    if (!parsed.success) {
-      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid update payload' });
-    }
-
-    const updatePayload: Record<string, unknown> = {
-      ...parsed.data,
-      updatedAt: new Date(),
-    };
-    if (parsed.data.contactPhone) {
-      updatePayload.contactPhone = parsed.data.contactPhone.replace(/\D/g, '').slice(-10);
-    }
-
-    const [updated] = await db
-      .update(schema.properties)
-      .set(updatePayload)
-      .where(
-        and(
-          eq(schema.properties.id, propId),
-          eq(schema.properties.organizationId, user.organizationId),
-          isNull(schema.properties.deletedAt)
-        )
-      )
-      .returning();
-
-    if (!updated) {
-      return res.status(404).json({ error: 'Property not found' });
-    }
-
-    await logAudit({
-      user,
-      action: 'PROPERTY_UPDATED',
-      entityType: 'PROPERTY',
-      entityId: updated.id,
-      metadata: { name: updated.name },
-    });
-
-    return res.json({ property: updated });
-  } catch (err) {
-    console.error('PATCH /api/properties/:id error:', err);
-    return res.status(500).json({ error: 'Failed to update property' });
-  }
-});
+propertiesRouter.patch('/:id', requireAuth, requireRole('OWNER', 'MANAGER'), propertyWriteHandlers.updatePropertyHandler);
 
 propertiesRouter.delete('/:id', requireAuth, requireRole('OWNER'),  async (req: AuthRequest, res) => {
   try {
@@ -257,7 +529,19 @@ propertiesRouter.delete('/:id', requireAuth, requireRole('OWNER'),  async (req: 
         .where(and(eq(schema.properties.id, property.id), eq(schema.properties.organizationId, user.organizationId)))
         .returning();
 
-      return deleted ? { kind: 'DELETED' as const, property: deleted } : { kind: 'PROPERTY_NOT_FOUND' as const };
+      if (!deleted) return { kind: 'PROPERTY_NOT_FOUND' as const };
+
+      await recordAuditTx(tx, {
+        organizationId: user.organizationId,
+        actorUserId: user.id,
+        actorName: user.name,
+        actorRole: user.role,
+        action: 'PROPERTY_DELETED',
+        entityType: 'PROPERTY',
+        entityId: propId,
+      });
+
+      return { kind: 'DELETED' as const, property: deleted };
     });
 
     if (result.kind === 'ORGANIZATION_NOT_FOUND') {
@@ -271,20 +555,217 @@ propertiesRouter.delete('/:id', requireAuth, requireRole('OWNER'),  async (req: 
         error: `Cannot delete property with ${result.count} active residents. Move out residents first.`,
       });
     }
-    const deleted = result.property;
-
-    await logAudit({
-      user,
-      action: 'PROPERTY_DELETED',
-      entityType: 'PROPERTY',
-      entityId: propId,
-      metadata: { name: deleted.name },
-    });
 
     return res.json({ ok: true });
   } catch (err) {
-    console.error('DELETE /api/properties/:id error:', err);
+    logServerError('properties.delete_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
     return res.status(500).json({ error: 'Failed to delete property' });
+  }
+});
+
+propertiesRouter.get('/:id/logbook', requireAuth, requireRole('OWNER'), async (req: AuthRequest, res) => {
+  try {
+    const user = req.user!;
+    const propId = Number(req.params.id);
+    if (!Number.isSafeInteger(propId) || propId < 1) {
+      return res.status(404).json({ error: 'Property not found.' });
+    }
+
+    const [property] = await db
+      .select({
+        id: schema.properties.id,
+        name: schema.properties.name,
+        automationEnabled: schema.properties.automationEnabled,
+        logbookActivatedAt: schema.properties.logbookActivatedAt,
+        logbookActivatedByUserId: schema.properties.logbookActivatedByUserId,
+      })
+      .from(schema.properties)
+      .where(
+        and(
+          eq(schema.properties.id, propId),
+          eq(schema.properties.organizationId, user.organizationId),
+          isNull(schema.properties.deletedAt)
+        )
+      )
+      .limit(1);
+    if (!property) return res.status(404).json({ error: 'Property not found.' });
+
+    const beds = await db
+      .select({
+        id: schema.beds.id,
+        floorNumber: schema.floors.floorNumber,
+        floorName: schema.floors.name,
+        roomNumber: schema.rooms.roomNumber,
+        bedLabel: schema.beds.bedLabel,
+        status: schema.beds.status,
+      })
+      .from(schema.beds)
+      .innerJoin(schema.rooms, eq(schema.beds.roomId, schema.rooms.id))
+      .innerJoin(schema.floors, eq(schema.rooms.floorId, schema.floors.id))
+      .where(
+        and(
+          eq(schema.beds.organizationId, user.organizationId),
+          eq(schema.beds.propertyId, propId)
+        )
+      )
+      .orderBy(asc(schema.rooms.roomNumber), asc(schema.beds.bedLabel));
+    const existingData = await getExistingLogbookData(user.organizationId, propId);
+
+    return res.json({ property, beds, existingData });
+  } catch (err) {
+    logServerError('properties.logbook_get_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
+    return res.status(500).json({ error: 'Could not load logbook setup.' });
+  }
+});
+
+propertiesRouter.post('/:id/logbook/preview', requireAuth, requireRole('OWNER'), requireActiveSubscription, requirePlanFeature('logbook'), async (req: AuthRequest, res) => {
+  try {
+    const user = req.user!;
+    const propId = Number(req.params.id);
+    if (!Number.isSafeInteger(propId) || propId < 1) {
+      return res.status(404).json({ error: 'Property not found.' });
+    }
+    const parsed = logbookSetupSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: 'Some logbook fields are invalid.',
+        issues: parsed.error.issues.map((issue) => ({
+          field: issue.path.join('.'),
+          message: issue.message,
+        })),
+      });
+    }
+
+    const [property] = await db
+      .select({
+        automationEnabled: schema.properties.automationEnabled,
+        logbookActivatedAt: schema.properties.logbookActivatedAt,
+        logbookActivatedByUserId: schema.properties.logbookActivatedByUserId,
+      })
+      .from(schema.properties)
+      .where(
+        and(
+          eq(schema.properties.id, propId),
+          eq(schema.properties.organizationId, user.organizationId),
+          isNull(schema.properties.deletedAt)
+        )
+      )
+      .limit(1);
+    if (!property) return res.status(404).json({ error: 'Property not found.' });
+    if (isLogbookAutomationActive(property)) {
+      return res.status(409).json({ error: 'Logbook setup has already been activated.' });
+    }
+
+    const existingData = await getExistingLogbookData(user.organizationId, propId);
+    if (parsed.data.mode === 'ADOPT_EXISTING') {
+      if (!requiresExistingRecordReview(existingData)) {
+        return res.status(409).json({ error: 'No existing records were found. Use resident import setup instead.' });
+      }
+      return res.json({
+        issues: [],
+        summary: { tenants: 0, occupiedBeds: 0, outstandingRent: 0, historicalPayments: 0 },
+        existingData,
+      });
+    }
+    if (requiresExistingRecordReview(existingData)) {
+      return res.status(409).json({
+        error: 'Existing records were found. Review and adopt them instead of importing them again.',
+      });
+    }
+
+    const [beds, existingTenants] = await Promise.all([
+      db
+        .select({
+          id: schema.beds.id,
+          floorNumber: schema.floors.floorNumber,
+          roomNumber: schema.rooms.roomNumber,
+          bedLabel: schema.beds.bedLabel,
+          status: schema.beds.status,
+        })
+        .from(schema.beds)
+        .innerJoin(schema.rooms, eq(schema.beds.roomId, schema.rooms.id))
+        .innerJoin(schema.floors, eq(schema.rooms.floorId, schema.floors.id))
+        .where(
+          and(
+            eq(schema.beds.organizationId, user.organizationId),
+            eq(schema.beds.propertyId, propId)
+          )
+        ),
+      db
+        .select({
+          id: schema.tenants.id,
+          name: schema.tenants.name,
+          phone: schema.tenants.phone,
+          email: schema.tenants.email,
+          bedId: schema.tenants.bedId,
+          status: schema.tenants.status,
+        })
+        .from(schema.tenants)
+        .where(
+          and(
+            eq(schema.tenants.organizationId, user.organizationId),
+            eq(schema.tenants.propertyId, propId),
+            isNull(schema.tenants.deletedAt)
+          )
+        ),
+    ]);
+
+    const review = reviewLogbookSetup(
+      parsed.data,
+      beds.map((bed) => ({
+        ...bed,
+        hasActiveTenant: existingTenants.some(
+          (tenant) => tenant.bedId === bed.id && (tenant.status === 'ACTIVE' || tenant.status === 'NOTICE')
+        ),
+      })),
+      existingTenants.map(({ id, name, phone, email }) => ({ id, name, phone, email })),
+      new Date().toISOString().slice(0, 10)
+    );
+    return res.json({ ...review, existingData });
+  } catch (err) {
+    logServerError('properties.logbook_preview_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
+    return res.status(500).json({ error: 'Could not validate logbook setup.' });
+  }
+});
+
+propertiesRouter.post('/:id/logbook/activate', requireAuth, requireRole('OWNER'), requireActiveSubscription, requirePlanFeature('logbook'), async (req: AuthRequest, res) => {
+  const user = req.user!;
+  const propId = Number(req.params.id);
+  if (!Number.isSafeInteger(propId) || propId < 1) {
+    return res.status(404).json({ error: 'Property not found.' });
+  }
+  const parsed = logbookSetupSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({
+      error: 'Some logbook fields are invalid.',
+      issues: parsed.error.issues.map((issue) => ({
+        field: issue.path.join('.'),
+        message: issue.message,
+      })),
+    });
+  }
+  if (!parsed.data.confirmation) {
+    return res.status(400).json({ error: 'Confirm that the imported setup has been reviewed before activation.' });
+  }
+
+  try {
+    const result = await activateLogbookSetup({
+      organizationId: user.organizationId,
+      propertyId: propId,
+      userId: user.id,
+      input: parsed.data,
+      asOfDate: new Date().toISOString().slice(0, 10),
+    });
+    return res.json(result);
+  } catch (err) {
+    if (err instanceof LogbookSetupError) {
+      return res.status(err.statusCode).json({
+        error: err.message,
+        ...(err.issues.length ? { issues: err.issues } : {}),
+      });
+    }
+    logServerError('properties.logbook_activate_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
+    return res.status(500).json({ error: 'Logbook setup could not be activated.' });
   }
 });
 
@@ -371,19 +852,27 @@ propertiesRouter.get('/:id/bed-map', requireAuth, requireRole('OWNER', 'MANAGER'
                   : null,
               };
             });
-          return { ...room, beds: roomBeds };
+          return {
+            ...room,
+            capacity: roomBeds.length,
+            occupiedBeds: roomBeds.filter((bed) => Boolean(activeTenantByBed.get(bed.id))).length,
+            availableBeds: roomBeds.filter(
+              (bed) => bed.status === 'VACANT' && !activeTenantByBed.has(bed.id)
+            ).length,
+            beds: roomBeds,
+          };
         });
       return { ...floor, rooms: floorRooms };
     });
 
     return res.json({ property: prop, floors: floorsWithRooms });
   } catch (err) {
-    console.error('GET /api/properties/:id/bed-map error:', err);
+    logServerError('properties.bed_map_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
     return res.status(500).json({ error: 'Failed to load bed map' });
   }
 });
 
-propertiesRouter.post('/:id/floors', requireAuth, requireRole('OWNER', 'MANAGER'), async (req: AuthRequest, res) => {
+propertiesRouter.post('/:id/floors', requireAuth, requireRole('OWNER', 'MANAGER'),  async (req: AuthRequest, res) => {
   try {
     const user = req.user!;
     const propId = Number(req.params.id);
@@ -407,12 +896,12 @@ propertiesRouter.post('/:id/floors', requireAuth, requireRole('OWNER', 'MANAGER'
 
     return res.status(201).json({ floor: created });
   } catch (err) {
-    console.error('POST /api/properties/:id/floors error:', err);
+    logServerError('properties.floor_create_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
     return res.status(500).json({ error: 'Failed to add floor' });
   }
 });
 
-propertiesRouter.post('/:id/rooms', requireAuth, requireRole('OWNER', 'MANAGER'), async (req: AuthRequest, res) => {
+propertiesRouter.post('/:id/rooms', requireAuth, requireRole('OWNER', 'MANAGER'),  async (req: AuthRequest, res) => {
   try {
     const user = req.user!;
     const propId = Number(req.params.id);
@@ -449,65 +938,191 @@ propertiesRouter.post('/:id/rooms', requireAuth, requireRole('OWNER', 'MANAGER')
             ? 3
             : 4);
 
-    const [org] = await db
-      .select()
-      .from(schema.organizations)
-      .where(eq(schema.organizations.id, user.organizationId))
-      .limit(1);
-    const [bedCountRow] = await db
-      .select({ total: count() })
-      .from(schema.beds)
-      .where(eq(schema.beds.organizationId, user.organizationId));
+    const result = await db.transaction(async (tx) => {
+      const [org] = await tx
+        .select()
+        .from(schema.organizations)
+        .where(eq(schema.organizations.id, user.organizationId))
+        .limit(1);
+      const [roomCountRow] = await tx
+        .select({ total: count() })
+        .from(schema.rooms)
+        .where(eq(schema.rooms.organizationId, user.organizationId));
+      const roomLimit = checkPlanRoomLimit({
+        planTier: org?.planTier,
+        currentRooms: roomCountRow?.total ?? 0,
+        roomsToAdd: 1,
+        subscription: org ?? null,
+      });
+      if (!roomLimit.allowed) {
+        throw new RoomCapacityError(
+          roomLimit.subscriptionBlocked ? 402 : 403,
+          roomLimit.message || 'Room limit reached.'
+        );
+      }
 
-    const bedLimit = checkPlanBedLimit({
-      planTier: org?.planTier,
-      currentBeds: bedCountRow?.total ?? 0,
-      bedsToAdd: defaultBedCount,
-    });
-    if (!bedLimit.allowed) {
-      return res.status(403).json({ error: bedLimit.message });
-    }
+      const [bedCountRow] = await tx
+        .select({ total: count() })
+        .from(schema.beds)
+        .where(eq(schema.beds.organizationId, user.organizationId));
 
-    const [room] = await db
-      .insert(schema.rooms)
-      .values({
-        organizationId: user.organizationId,
-        propertyId: propId,
-        floorId: parsed.data.floorId,
-        roomNumber: parsed.data.roomNumber,
-        roomType: parsed.data.roomType,
-        isAc: parsed.data.isAc,
-        attachedBath: parsed.data.attachedBath,
-        rentPerBed: parsed.data.rentPerBed,
-      })
-      .returning();
+      const bedLimit = checkPlanBedLimit({
+        planTier: org?.planTier,
+        currentBeds: bedCountRow?.total ?? 0,
+        bedsToAdd: defaultBedCount,
+        subscription: org ?? null,
+      });
+      if (!bedLimit.allowed) {
+        throw new RoomCapacityError(
+          bedLimit.subscriptionBlocked ? 402 : 403,
+          bedLimit.message || 'Bed limit reached.'
+        );
+      }
 
-    const bedLabels = Array.from({ length: defaultBedCount }, (_, i) =>
-      `${parsed.data.roomNumber}-${String.fromCharCode(65 + i)}`
-    );
-
-    const createdBeds = await db
-      .insert(schema.beds)
-      .values(
-        bedLabels.map((bedLabel) => ({
+      const [room] = await tx
+        .insert(schema.rooms)
+        .values({
           organizationId: user.organizationId,
           propertyId: propId,
           floorId: parsed.data.floorId,
-          roomId: room.id,
-          bedLabel,
-          status: 'VACANT' as const,
-        }))
-      )
-      .returning();
+          roomNumber: parsed.data.roomNumber,
+          roomType: parsed.data.roomType,
+          isAc: parsed.data.isAc,
+          attachedBath: parsed.data.attachedBath,
+          rentPerBed: parsed.data.rentPerBed,
+        })
+        .returning();
 
-    return res.status(201).json({ room, beds: createdBeds });
+      const beds = await tx
+        .insert(schema.beds)
+        .values(
+          Array.from({ length: defaultBedCount }, (_, index) => ({
+            organizationId: user.organizationId,
+            propertyId: propId,
+            floorId: parsed.data.floorId,
+            roomId: room.id,
+            bedLabel: bedLabelForNumber(index + 1),
+            status: 'VACANT' as const,
+          }))
+        )
+        .returning();
+
+      return { room, beds };
+    });
+
+    return res.status(201).json({ ...result, capacity: result.beds.length });
   } catch (err) {
-    console.error('POST /api/properties/:id/rooms error:', err);
+    if (err instanceof RoomCapacityError) {
+      return res.status(err.status).json({ error: err.message });
+    }
+    logServerError('properties.room_create_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
     return res.status(500).json({ error: 'Failed to add room and beds' });
   }
 });
 
-propertiesRouter.post('/rooms/:roomId/beds', requireAuth, requireRole('OWNER', 'MANAGER'), async (req: AuthRequest, res) => {
+propertiesRouter.patch('/rooms/:roomId', requireAuth, requireRole('OWNER', 'MANAGER'), async (req: AuthRequest, res) => {
+  try {
+    const user = req.user!;
+    const roomId = Number(req.params.roomId);
+    if (!Number.isSafeInteger(roomId) || roomId < 1) {
+      return res.status(404).json({ error: 'Room not found' });
+    }
+    const parsed = updateRoomSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid room details' });
+    }
+
+    const updated = await db.transaction(async (tx) => {
+      const [existing] = await tx
+        .select()
+        .from(schema.rooms)
+        .where(and(eq(schema.rooms.id, roomId), eq(schema.rooms.organizationId, user.organizationId)))
+        .for('update')
+        .limit(1);
+
+      if (!existing) {
+        return { kind: 'NOT_FOUND' as const };
+      }
+      if (!canAccessProperty(user, existing.propertyId)) {
+        return { kind: 'FORBIDDEN' as const };
+      }
+
+      const [room] = await tx
+        .update(schema.rooms)
+        .set({
+          roomNumber: parsed.data.roomNumber,
+          roomType: parsed.data.roomType,
+          isAc: parsed.data.isAc,
+          attachedBath: parsed.data.attachedBath,
+          rentPerBed: parsed.data.rentPerBed,
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.rooms.id, existing.id))
+        .returning();
+
+      await recordAuditTx(tx, {
+        organizationId: user.organizationId,
+        actorUserId: user.id,
+        actorName: user.name,
+        actorRole: user.role,
+        action: 'ROOM_UPDATED',
+        entityType: 'ROOM',
+        entityId: room.id,
+        metadata: {
+          propertyId: room.propertyId,
+          roomNumber: room.roomNumber,
+          roomType: room.roomType,
+          isAc: room.isAc,
+          attachedBath: room.attachedBath,
+          rentPerBed: room.rentPerBed,
+        },
+      });
+
+      return { kind: 'OK' as const, room };
+    });
+
+    if (updated.kind === 'NOT_FOUND') return res.status(404).json({ error: 'Room not found' });
+    if (updated.kind === 'FORBIDDEN') return res.status(403).json({ error: 'Access denied' });
+
+    return res.json({ room: updated.room });
+  } catch (err) {
+    logServerError('properties.room_update_failed', err, {
+      req,
+      res,
+      actorId: req.user?.id,
+      organizationId: req.user?.organizationId,
+    });
+    return res.status(500).json({ error: 'Failed to update room details' });
+  }
+});
+
+propertiesRouter.patch('/rooms/:roomId/capacity', requireAuth, requireRole('OWNER', 'MANAGER'),  async (req: AuthRequest, res) => {
+  try {
+    const user = req.user!;
+    const roomId = Number(req.params.roomId);
+    const parsed = updateRoomCapacitySchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid room capacity' });
+    }
+
+    const result = await setRoomCapacity({
+      roomId,
+      organizationId: user.organizationId,
+      canAccessProperty: (propertyId) => canAccessProperty(user, propertyId),
+      capacity: parsed.data.capacity,
+    });
+
+    return res.json(result);
+  } catch (err) {
+    if (err instanceof RoomCapacityError) {
+      return res.status(err.status).json({ error: err.message });
+    }
+    logServerError('properties.room_capacity_update_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
+    return res.status(500).json({ error: 'Failed to update room capacity' });
+  }
+});
+
+propertiesRouter.post('/rooms/:roomId/beds', requireAuth, requireRole('OWNER', 'MANAGER'),  async (req: AuthRequest, res) => {
   try {
     const user = req.user!;
     const roomId = Number(req.params.roomId);
@@ -516,79 +1131,25 @@ propertiesRouter.post('/rooms/:roomId/beds', requireAuth, requireRole('OWNER', '
       return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid bed count' });
     }
 
-    const [room] = await db
-      .select()
-      .from(schema.rooms)
-      .where(and(eq(schema.rooms.id, roomId), eq(schema.rooms.organizationId, user.organizationId)))
-      .limit(1);
-
-    if (!room) {
-      return res.status(404).json({ error: 'Room not found' });
-    }
-    if (!canAccessProperty(user, room.propertyId)) {
-      return res.status(403).json({ error: 'Access denied' });
-    }
-
-    const [org] = await db
-      .select()
-      .from(schema.organizations)
-      .where(eq(schema.organizations.id, user.organizationId))
-      .limit(1);
-    const [bedCountRow] = await db
-      .select({ total: count() })
-      .from(schema.beds)
-      .where(eq(schema.beds.organizationId, user.organizationId));
-
-    const bedLimit = checkPlanBedLimit({
-      planTier: org?.planTier,
-      currentBeds: bedCountRow?.total ?? 0,
-      bedsToAdd: parsed.data.count,
+    const result = await addRoomBeds({
+      roomId,
+      organizationId: user.organizationId,
+      canAccessProperty: (propertyId) => canAccessProperty(user, propertyId),
+      count: parsed.data.count,
+      monthlyRentOverride: parsed.data.monthlyRentOverride,
     });
-    if (!bedLimit.allowed) {
-      return res.status(403).json({ error: bedLimit.message });
-    }
 
-    const existingBeds = await db
-      .select()
-      .from(schema.beds)
-      .where(and(eq(schema.beds.roomId, room.id), eq(schema.beds.organizationId, user.organizationId)));
-    const usedLabels = new Set(existingBeds.map((b) => b.bedLabel));
-
-    const newLabels: string[] = [];
-    let idx = 0;
-    while (newLabels.length < parsed.data.count && idx < 52) {
-      const suffix = idx < 26 ? String.fromCharCode(65 + idx) : `${Math.floor(idx / 26)}${String.fromCharCode(65 + (idx % 26))}`;
-      const candidate = `${room.roomNumber}-${suffix}`;
-      if (!usedLabels.has(candidate)) {
-        usedLabels.add(candidate);
-        newLabels.push(candidate);
-      }
-      idx++;
-    }
-
-    const createdBeds = await db
-      .insert(schema.beds)
-      .values(
-        newLabels.map((bedLabel) => ({
-          organizationId: user.organizationId,
-          propertyId: room.propertyId,
-          floorId: room.floorId,
-          roomId: room.id,
-          bedLabel,
-          status: 'VACANT' as const,
-          monthlyRentOverride: parsed.data.monthlyRentOverride ?? null,
-        }))
-      )
-      .returning();
-
-    return res.status(201).json({ beds: createdBeds });
+    return res.status(201).json({ beds: result.addedBeds, capacity: result.capacity });
   } catch (err) {
-    console.error('POST /api/properties/rooms/:roomId/beds error:', err);
+    if (err instanceof RoomCapacityError) {
+      return res.status(err.status).json({ error: err.message });
+    }
+    logServerError('properties.room_beds_create_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
     return res.status(500).json({ error: 'Failed to add beds to room' });
   }
 });
 
-propertiesRouter.patch('/beds/:bedId', requireAuth, requireRole('OWNER', 'MANAGER'), async (req: AuthRequest, res) => {
+propertiesRouter.patch('/beds/:bedId', requireAuth, requireRole('OWNER', 'MANAGER'),  async (req: AuthRequest, res) => {
   try {
     const user = req.user!;
     const bedId = Number(req.params.bedId);
@@ -597,57 +1158,77 @@ propertiesRouter.patch('/beds/:bedId', requireAuth, requireRole('OWNER', 'MANAGE
       return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid bed update' });
     }
 
-    const [existing] = await db
-      .select()
-      .from(schema.beds)
-      .where(and(eq(schema.beds.id, bedId), eq(schema.beds.organizationId, user.organizationId)))
-      .limit(1);
+    const updated = await db.transaction(async (tx) => {
+      const [lockedOrganization] = await tx
+        .select()
+        .from(schema.organizations)
+        .where(eq(schema.organizations.id, user.organizationId))
+        .for('update')
+        .limit(1);
+      if (!lockedOrganization) throw new BedUpdateError(404, 'Organization not found');
 
-    if (!existing) {
-      return res.status(404).json({ error: 'Bed not found' });
-    }
-    if (!canAccessProperty(user, existing.propertyId)) {
-      return res.status(403).json({ error: 'Access denied' });
-    }
-
-    if (parsed.data.status !== 'OCCUPIED') {
-      const activeResidents = await db
-        .select({ id: schema.tenants.id, name: schema.tenants.name })
-        .from(schema.tenants)
-        .where(
-          and(
-            eq(schema.tenants.bedId, bedId),
-            eq(schema.tenants.organizationId, user.organizationId),
-            inArray(schema.tenants.status, ['ACTIVE', 'NOTICE']),
-            isNull(schema.tenants.deletedAt)
-          )
-        )
+      const [existing] = await tx
+        .select()
+        .from(schema.beds)
+        .where(and(eq(schema.beds.id, bedId), eq(schema.beds.organizationId, user.organizationId)))
+        .for('update')
         .limit(1);
 
-      if (activeResidents[0]) {
-        return res.status(409).json({
-          error: `Bed is currently assigned to ${activeResidents[0].name}. Complete move-out settlement from the student profile to release this bed.`,
-        });
+      if (!existing) throw new BedUpdateError(404, 'Bed not found');
+      if (!canAccessProperty(user, existing.propertyId)) {
+        throw new BedUpdateError(403, 'Access denied');
       }
-    }
 
-    const [updated] = await db
-      .update(schema.beds)
-      .set({
-        status: parsed.data.status,
-        notes: parsed.data.notes !== undefined ? parsed.data.notes : existing.notes,
-        monthlyRentOverride:
-          parsed.data.monthlyRentOverride !== undefined
-            ? parsed.data.monthlyRentOverride
-            : existing.monthlyRentOverride,
-        updatedAt: new Date(),
-      })
-      .where(eq(schema.beds.id, bedId))
-      .returning();
+      if (parsed.data.status !== 'OCCUPIED') {
+        const [activeResident] = await tx
+          .select({ name: schema.tenants.name })
+          .from(schema.tenants)
+          .where(
+            and(
+              eq(schema.tenants.bedId, bedId),
+              eq(schema.tenants.organizationId, user.organizationId),
+              inArray(schema.tenants.status, ['ACTIVE', 'NOTICE']),
+              isNull(schema.tenants.deletedAt)
+            )
+          )
+          .limit(1);
+
+        if (activeResident) {
+          throw new BedUpdateError(
+            409,
+            `Bed is currently assigned to ${activeResident.name}. Complete move-out settlement from the student profile to release this bed.`
+          );
+        }
+      }
+
+      const [saved] = await tx
+        .update(schema.beds)
+        .set({
+          status: parsed.data.status,
+          notes: parsed.data.notes !== undefined ? parsed.data.notes : existing.notes,
+          monthlyRentOverride:
+            parsed.data.monthlyRentOverride !== undefined
+              ? parsed.data.monthlyRentOverride
+              : existing.monthlyRentOverride,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(schema.beds.id, bedId),
+            eq(schema.beds.organizationId, user.organizationId),
+            eq(schema.beds.propertyId, existing.propertyId)
+          )
+        )
+        .returning();
+      return saved;
+    });
 
     return res.json({ bed: updated });
   } catch (err) {
-    console.error('PATCH /api/properties/beds/:bedId error:', err);
+    if (err instanceof BedUpdateError) {
+      return res.status(err.status).json({ error: err.message });
+    }
+    logServerError('properties.bed_update_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
     return res.status(500).json({ error: 'Failed to update bed' });
   }
 });

@@ -1,7 +1,7 @@
-import type { AppUserRole } from '../lib/authRoles.ts';
+import type { AuthenticatedRole } from '../lib/authRoles.ts';
 
 interface PropertyAccessUser {
-  role: AppUserRole;
+  role: AuthenticatedRole;
   assignedPropertyIds: number[];
   organizationPropertyIds?: number[];
 }

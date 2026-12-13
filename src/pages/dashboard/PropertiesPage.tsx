@@ -1,3 +1,4 @@
+import { Select } from '../../components/ui/Select';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
@@ -13,7 +14,9 @@ import {
   X,
 } from 'lucide-react';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
+import { AccessibleModal } from '../../components/ui/AccessibleModal';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
+import { ErrorRetryCard } from '../../components/ui/ErrorRetryCard';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { useToast } from '../../context/ToastContext';
@@ -24,7 +27,7 @@ import {
   formatGenderType,
   formatTenantStatus,
 } from '../../lib/dashboardHelpers';
-import { formatDateIN, formatIndianPhone, formatINR } from '../../lib/format';
+import { formatDateIN, formatIndianPhone, formatINR, formatTitleCase } from '../../lib/format';
 
 interface PropertyItem {
   id: number;
@@ -40,6 +43,7 @@ interface PropertyItem {
   contactPhone: string;
   description: string;
   isPublic: boolean;
+  automationEnabled: boolean;
   stats: {
     totalRooms: number;
     totalBeds: number;
@@ -76,6 +80,9 @@ interface BedMapRoom {
   isAc: boolean;
   attachedBath: boolean;
   rentPerBed: number;
+  capacity: number;
+  occupiedBeds: number;
+  availableBeds: number;
   beds: BedMapBed[];
 }
 
@@ -92,7 +99,7 @@ const BED_STYLE: Record<BedMapBed['status'], { box: string; label: string }> = {
     label: 'Vacant',
   },
   OCCUPIED: {
-    box: 'border-slate-300 bg-slate-100 text-slate-900 hover:border-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100',
+    box: 'border-sky-200 bg-sky-50 text-sky-900 hover:border-sky-400 dark:border-sky-900 dark:bg-sky-950/40 dark:text-sky-100',
     label: 'Occupied',
   },
   RESERVED: {
@@ -100,7 +107,7 @@ const BED_STYLE: Record<BedMapBed['status'], { box: string; label: string }> = {
     label: 'Reserved',
   },
   MAINTENANCE: {
-    box: 'border-red-300 bg-red-50/80 text-red-950 hover:border-red-500 dark:border-red-900 dark:bg-red-950/40 dark:text-red-200',
+    box: 'border-rose-200 bg-rose-50 text-rose-900 hover:border-rose-400 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-200',
     label: 'Maintenance',
   },
 };
@@ -163,20 +170,33 @@ export function PropertiesPage() {
     roomType: 'DOUBLE' as 'SINGLE' | 'DOUBLE' | 'TRIPLE' | 'DORM',
     isAc: true,
     attachedBath: true,
-    rentPerBed: 7500,
+    rentPerBed: 6000,
     bedCount: 2,
   });
 
-  // Add Beds to Existing Room Modal
-  const [addBedsRoom, setAddBedsRoom] = useState<BedMapRoom | null>(null);
-  const [addBedsCount, setAddBedsCount] = useState(1);
-  const [addingBeds, setAddingBeds] = useState(false);
+  // Edit existing room attributes (AC/Non-AC, room number, rent, sharing type)
+  const [editingRoom, setEditingRoom] = useState<BedMapRoom | null>(null);
+  const [editRoomForm, setEditRoomForm] = useState({
+    roomNumber: '',
+    roomType: 'DOUBLE' as 'SINGLE' | 'DOUBLE' | 'TRIPLE' | 'DORM',
+    isAc: true,
+    attachedBath: true,
+    rentPerBed: 6000,
+  });
+  const [savingRoomEdit, setSavingRoomEdit] = useState(false);
+
+  // Configure existing room capacity
+  const [capacityRoom, setCapacityRoom] = useState<BedMapRoom | null>(null);
+  const [capacityDraft, setCapacityDraft] = useState(1);
+  const [savingCapacity, setSavingCapacity] = useState(false);
 
   const [deleteTarget, setDeleteTarget] = useState<PropertyItem | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const loadProperties = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const res = await apiFetch<{ properties: PropertyItem[] }>('/api/properties');
       setProperties(res.properties);
@@ -184,7 +204,9 @@ export function PropertiesPage() {
         setActivePropId(res.properties[0].id);
       }
     } catch (err: any) {
-      showToast(err.message || 'Failed to load hostels', 'error');
+      const msg = err.message || 'Failed to load hostels';
+      setLoadError(msg);
+      showToast(msg, 'error');
     } finally {
       setLoading(false);
     }
@@ -198,7 +220,9 @@ export function PropertiesPage() {
         setRoomForm((rf) => ({ ...rf, floorId: rf.floorId || res.floors[0].id }));
       }
     } catch (err: any) {
-      showToast(err.message || 'Failed to load rooms and beds', 'error');
+      const msg = err.message || 'Failed to load rooms and beds';
+      setLoadError(msg);
+      showToast(msg, 'error');
     }
   }, [showToast]);
 
@@ -311,23 +335,41 @@ export function PropertiesPage() {
     }
   };
 
-  const handleAddBedsToRoom = async (e: React.FormEvent) => {
+  const handleSaveRoomEdit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!addBedsRoom || !activePropId || addingBeds) return;
-    setAddingBeds(true);
+    if (!editingRoom || !activePropId || savingRoomEdit) return;
+    setSavingRoomEdit(true);
     try {
-      await apiFetch(`/api/properties/rooms/${addBedsRoom.id}/beds`, {
-        method: 'POST',
-        body: JSON.stringify({ count: addBedsCount }),
+      await apiFetch(`/api/properties/rooms/${editingRoom.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(editRoomForm),
       });
-      showToast(`Added ${addBedsCount} ${addBedsCount === 1 ? 'bed' : 'beds'} to Room ${addBedsRoom.roomNumber}`);
-      setAddBedsRoom(null);
-      setAddBedsCount(1);
+      showToast(`Room ${editRoomForm.roomNumber} updated`);
+      setEditingRoom(null);
       await Promise.all([loadBedMap(activePropId), loadProperties()]);
     } catch (err: any) {
-      showToast(err.message || 'Failed to add beds', 'error');
+      showToast(err.message || 'Failed to update room details', 'error');
     } finally {
-      setAddingBeds(false);
+      setSavingRoomEdit(false);
+    }
+  };
+
+  const handleSaveRoomCapacity = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!capacityRoom || !activePropId || savingCapacity) return;
+    setSavingCapacity(true);
+    try {
+      await apiFetch(`/api/properties/rooms/${capacityRoom.id}/capacity`, {
+        method: 'PATCH',
+        body: JSON.stringify({ capacity: capacityDraft }),
+      });
+      showToast(`Updated capacity for Room ${capacityRoom.roomNumber}`);
+      setCapacityRoom(null);
+      await Promise.all([loadBedMap(activePropId), loadProperties()]);
+    } catch (err: any) {
+      showToast(err.message || 'Failed to update room capacity', 'error');
+    } finally {
+      setSavingCapacity(false);
     }
   };
 
@@ -375,7 +417,7 @@ export function PropertiesPage() {
           <button
             type="button"
             onClick={() => setShowAddProp(true)}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800 whitespace-nowrap"
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#065F46] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] whitespace-nowrap"
           >
             <Plus className="h-3.5 w-3.5" />
             <span>Add Hostel</span>
@@ -384,6 +426,16 @@ export function PropertiesPage() {
       }
     >
       <div className="space-y-6">
+        {loadError && (
+          <ErrorRetryCard
+            title="Could not load hostels &amp; rooms"
+            message={loadError}
+            onRetry={() => {
+              void loadProperties();
+              if (activePropId) void loadBedMap(activePropId);
+            }}
+          />
+        )}
         {/* Hostel Summary Cards */}
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
           {loading
@@ -412,7 +464,7 @@ export function PropertiesPage() {
                           {p.name}
                         </p>
                         <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                          {p.locality}, {p.city} · {formatGenderType(p.genderType)} ·{' '}
+                          {formatTitleCase(p.locality)}, {formatTitleCase(p.city)} · {formatGenderType(p.genderType)} ·{' '}
                           {p.billingMode === 'FIXED_1ST' ? '1st Monthly Rent' : 'Join-Date Cycle'}
                         </p>
                       </button>
@@ -422,7 +474,7 @@ export function PropertiesPage() {
                           onClick={() => openEditProperty(p)}
                           aria-label={`Edit hostel ${p.name}`}
                           title="Edit Hostel"
-                          className="rounded p-1.5 text-slate-500 hover:bg-slate-100 hover:text-teal-700 dark:hover:bg-slate-800"
+                          className="rounded p-1.5 text-slate-500 hover:bg-slate-100 hover:text-[#065F46] dark:hover:bg-slate-800"
                         >
                           <Pencil className="h-3.5 w-3.5" />
                         </button>
@@ -432,7 +484,7 @@ export function PropertiesPage() {
                             target="_blank"
                             aria-label={`Open public listing for ${p.name}`}
                             title="Open public page"
-                            className="rounded p-1.5 text-slate-500 hover:bg-slate-100 hover:text-teal-700 dark:hover:bg-slate-800"
+                            className="rounded p-1.5 text-slate-500 hover:bg-slate-100 hover:text-[#065F46] dark:hover:bg-slate-800"
                           >
                             <ExternalLink className="h-3.5 w-3.5" />
                           </Link>
@@ -480,6 +532,14 @@ export function PropertiesPage() {
                     <p className="mt-2 text-xs text-slate-500 tabular-nums dark:text-slate-400">
                       {breakdown.summaryText}
                     </p>
+                    {user?.role === 'OWNER' && !p.automationEnabled && (
+                      <Link
+                        to={`/dashboard/properties/${p.id}/logbook`}
+                        className="mt-3 inline-flex min-h-10 items-center justify-center rounded-lg border border-teal-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-teal-800 hover:bg-teal-100 dark:border-teal-900 dark:bg-teal-950/40 dark:text-teal-200"
+                      >
+                        Complete existing-hostel setup
+                      </Link>
+                    )}
                   </div>
                 );
               })}
@@ -526,7 +586,7 @@ export function PropertiesPage() {
                     if (floors[0]) setRoomForm((rf) => ({ ...rf, floorId: floors[0].id }));
                     setShowAddRoom(true);
                   }}
-                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-teal-700 dark:hover:bg-teal-800"
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-[#065F46] dark:hover:bg-[#064E3B]"
                 >
                   <BedDouble className="h-3.5 w-3.5" />
                   <span>Add Room &amp; Beds</span>
@@ -597,9 +657,20 @@ export function PropertiesPage() {
                       {!isCollapsed && (
                         <div className="mt-4">
                           {floor.rooms.length === 0 ? (
-                            <p className="rounded-lg border border-dashed border-slate-200 p-4 text-xs text-slate-500 dark:border-slate-800">
-                              No rooms on this floor yet.
-                            </p>
+                            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-dashed border-slate-200 p-4 dark:border-slate-800">
+                              <p className="text-sm text-slate-600 dark:text-slate-300">No rooms on this floor yet.</p>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRoomForm((form) => ({ ...form, floorId: floor.id }));
+                                  setShowAddRoom(true);
+                                }}
+                                className="pg-btn-primary min-h-10 px-3 py-2 text-xs"
+                              >
+                                <Plus className="h-3.5 w-3.5" />
+                                Add Room to Floor
+                              </button>
+                            </div>
                           ) : (
                             <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
                               {floor.rooms.map((room) => (
@@ -613,22 +684,50 @@ export function PropertiesPage() {
                                         Room {room.roomNumber}
                                       </p>
                                       <p className="text-xs text-slate-500 dark:text-slate-400">
-                                        {room.roomType} · {room.isAc ? 'AC' : 'Non-AC'} · {formatINR(room.rentPerBed)} · {room.beds.length} beds
+                                        {room.roomType} · {room.isAc ? 'AC' : 'Non-AC'} · {room.attachedBath ? 'Attached Bath' : 'Common Bath'} · {formatINR(room.rentPerBed)}
                                       </p>
                                     </div>
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setAddBedsRoom(room);
-                                        setAddBedsCount(1);
-                                      }}
-                                      aria-label={`Add beds to Room ${room.roomNumber}`}
-                                      title="Add beds to this room"
-                                      className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-                                    >
-                                      <Plus className="h-3 w-3" />
-                                      <span>Add Beds</span>
-                                    </button>
+                                    <div className="flex flex-wrap items-center justify-end gap-1">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setEditingRoom(room);
+                                          setEditRoomForm({
+                                            roomNumber: room.roomNumber,
+                                            roomType: room.roomType,
+                                            isAc: room.isAc,
+                                            attachedBath: room.attachedBath,
+                                            rentPerBed: room.rentPerBed,
+                                          });
+                                        }}
+                                        aria-label={`Edit Room ${room.roomNumber}`}
+                                        title="Edit room details & AC/Non-AC"
+                                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                                      >
+                                        <Pencil className="h-3 w-3" />
+                                        <span>Edit</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setCapacityRoom(room);
+                                          setCapacityDraft(room.capacity);
+                                        }}
+                                        aria-label={`Set capacity for Room ${room.roomNumber}`}
+                                        title="Set room capacity"
+                                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                                      >
+                                        <Layers className="h-3 w-3" />
+                                        <span>Beds</span>
+                                      </button>
+                                    </div>
+                                  </div>
+
+                                  <div className="mb-3">
+                                    <span className="inline-flex rounded-full border border-sky-200 bg-sky-50 px-2.5 py-1 text-[11px] font-semibold text-sky-800 dark:border-sky-900 dark:bg-sky-950/50 dark:text-sky-200">
+                                      {room.occupiedBeds} / {room.capacity} Beds Occupied ·{' '}
+                                      {room.beds.filter((bed) => bed.status === 'VACANT').length} Vacant
+                                    </span>
                                   </div>
 
                                   <div className="grid grid-cols-1 gap-2">
@@ -648,7 +747,7 @@ export function PropertiesPage() {
                                             <p className="font-mono font-semibold">{bed.bedLabel}</p>
                                             <p className="truncate opacity-85">
                                               {bed.tenant
-                                                ? bed.tenant.name
+                                                ? formatTitleCase(bed.tenant.name)
                                                 : bed.status === 'VACANT'
                                                   ? 'Ready to assign'
                                                   : st.label}
@@ -661,7 +760,15 @@ export function PropertiesPage() {
                                                 : ''
                                             }`}
                                           >
-                                            {bed.tenant?.status === 'NOTICE' ? 'On Notice' : st.label}
+                                            {bed.status === 'VACANT' ? (
+                                              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-white px-2 py-1 text-emerald-800 dark:border-emerald-800 dark:bg-slate-900 dark:text-emerald-300">
+                                                + Assign <ChevronRight className="h-3.5 w-3.5" />
+                                              </span>
+                                            ) : bed.tenant?.status === 'NOTICE' ? (
+                                              'On Notice'
+                                            ) : (
+                                              st.label
+                                            )}
                                           </span>
                                         </button>
                                       );
@@ -684,16 +791,16 @@ export function PropertiesPage() {
 
       {/* Bed Detail Panel Modal */}
       {selectedBed && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
-          role="dialog"
-          aria-modal="true"
+        <AccessibleModal
+          open
+          onClose={() => setSelectedBed(null)}
+          ariaLabel={`${selectedBed.bed.bedLabel} · Room ${selectedBed.room.roomNumber}`}
         >
           <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
             <div className="flex items-start justify-between">
               <div>
                 <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
-                  Bed {selectedBed.bed.bedLabel} · Room {selectedBed.room.roomNumber}
+                  {selectedBed.bed.bedLabel} · Room {selectedBed.room.roomNumber}
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   {selectedBed.room.roomType} · {selectedBed.room.isAc ? 'AC' : 'Non-AC'} ·{' '}
@@ -715,9 +822,9 @@ export function PropertiesPage() {
               <div className="mt-5 space-y-3 rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm dark:border-slate-800 dark:bg-slate-950">
                 <div className="flex items-center justify-between">
                   <p className="font-semibold text-slate-900 dark:text-white">
-                    {selectedBed.bed.tenant.name}
+                    {formatTitleCase(selectedBed.bed.tenant.name)}
                   </p>
-                  <span className="text-xs font-semibold text-teal-700 dark:text-teal-400">
+                  <span className="text-xs font-semibold text-[#065F46] dark:text-emerald-400">
                     {formatTenantStatus(selectedBed.bed.tenant.status)}
                   </span>
                 </div>
@@ -731,7 +838,7 @@ export function PropertiesPage() {
                 <div className="grid gap-2 pt-2 sm:grid-cols-2">
                   <Link
                     to={`/dashboard/tenants/${selectedBed.bed.tenant.id}`}
-                    className="inline-flex min-h-[40px] items-center justify-center rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800"
+                    className="inline-flex min-h-[40px] items-center justify-center rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B]"
                   >
                     View Student Details
                   </Link>
@@ -758,7 +865,7 @@ export function PropertiesPage() {
                         `/dashboard/tenants?new=1&propertyId=${activePropId}&bedId=${selectedBed.bed.id}&rent=${selectedBed.bed.effectiveRent}`
                       )
                     }
-                    className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg bg-teal-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-teal-800"
+                    className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg bg-[#065F46] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#064E3B]"
                   >
                     <UserPlus className="h-4 w-4" />
                     <span>Assign Student to {selectedBed.bed.bedLabel}</span>
@@ -809,12 +916,17 @@ export function PropertiesPage() {
               </div>
             )}
           </div>
-        </div>
+        </AccessibleModal>
       )}
 
       {/* Edit Hostel Modal */}
       {editingProp && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4" role="dialog" aria-modal="true">
+        <AccessibleModal
+          open
+          busy={savingPropEdit}
+          onClose={() => setEditingProp(null)}
+          ariaLabel="Edit Hostel Details"
+        >
           <form
             onSubmit={handleSavePropertyEdit}
             className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900"
@@ -864,7 +976,7 @@ export function PropertiesPage() {
               </div>
               <div>
                 <label className="block text-xs font-medium">Hostel Category</label>
-                <select
+                <Select
                   value={editPropForm.genderType}
                   onChange={(e) => setEditPropForm({ ...editPropForm, genderType: e.target.value as any })}
                   className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
@@ -872,19 +984,37 @@ export function PropertiesPage() {
                   <option value="BOYS">Boys</option>
                   <option value="GIRLS">Girls</option>
                   <option value="COED">Co-Ed</option>
-                </select>
+                </Select>
               </div>
               <div>
                 <label className="block text-xs font-medium">Monthly Rent Cycle</label>
-                <select
+                <Select
                   value={editPropForm.billingMode}
                   onChange={(e) => setEditPropForm({ ...editPropForm, billingMode: e.target.value as any })}
                   className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
                 >
                   <option value="FIXED_1ST">1st of Every Month</option>
                   <option value="JOIN_DATE">Student Join Date</option>
-                </select>
+                </Select>
               </div>
+              {editPropForm.billingMode === 'JOIN_DATE' && (
+                <div>
+                  <label className="block text-xs font-medium">Default Billing Day (1–28)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={28}
+                    value={editPropForm.billingDay}
+                    onChange={(e) =>
+                      setEditPropForm({
+                        ...editPropForm,
+                        billingDay: Math.max(1, Math.min(28, Number(e.target.value) || 1)),
+                      })
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                  />
+                </div>
+              )}
               <div>
                 <label className="block text-xs font-medium">Warden / Contact Name *</label>
                 <input
@@ -903,13 +1033,23 @@ export function PropertiesPage() {
                   className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
                 />
               </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium">Description (Optional)</label>
+                <textarea
+                  rows={2}
+                  value={editPropForm.description}
+                  onChange={(e) => setEditPropForm({ ...editPropForm, description: e.target.value })}
+                  placeholder="Short description shown on public PG listing"
+                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                />
+              </div>
               <label className="sm:col-span-2 flex items-center gap-2 pt-1 text-xs font-medium">
                 <input
                   type="checkbox"
                   checked={editPropForm.isPublic}
                   onChange={(e) => setEditPropForm({ ...editPropForm, isPublic: e.target.checked })}
                 />
-                <span>Show hostel on PGDesk public enquiry page</span>
+                <span>Show hostel on PGMantra public enquiry page</span>
               </label>
             </div>
             <div className="mt-6 flex justify-end gap-2">
@@ -923,66 +1063,165 @@ export function PropertiesPage() {
               <button
                 type="submit"
                 disabled={savingPropEdit}
-                className="rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
+                className="rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
               >
                 {savingPropEdit ? 'Saving...' : 'Save Changes'}
               </button>
             </div>
           </form>
-        </div>
+        </AccessibleModal>
       )}
 
-      {/* Add Beds to Existing Room Modal */}
-      {addBedsRoom && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4" role="dialog" aria-modal="true">
+      {/* Edit Room Details Modal */}
+      {editingRoom && (
+        <AccessibleModal
+          open
+          busy={savingRoomEdit}
+          onClose={() => setEditingRoom(null)}
+          ariaLabel={`Edit Room ${editingRoom.roomNumber}`}
+        >
           <form
-            onSubmit={handleAddBedsToRoom}
-            className="w-full max-w-sm rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900"
+            onSubmit={handleSaveRoomEdit}
+            className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900"
           >
-            <div className="flex items-center justify-between pb-3">
-              <h3 className="font-display text-lg font-semibold">Add Beds to Room {addBedsRoom.roomNumber}</h3>
-              <button type="button" onClick={() => setAddBedsRoom(null)} aria-label="Close modal">
+            <div className="flex items-center justify-between pb-4">
+              <h3 className="font-display text-lg font-semibold">Edit Room {editingRoom.roomNumber}</h3>
+              <button type="button" onClick={() => setEditingRoom(null)} aria-label="Close modal">
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Currently {addBedsRoom.beds.length} beds in this room. New beds will be marked Vacant automatically.
-            </p>
-            <div className="mt-4">
-              <label className="block text-xs font-medium">Number of Beds to Add (1–8)</label>
-              <input
-                type="number"
-                required
-                min={1}
-                max={8}
-                value={addBedsCount}
-                onChange={(e) => setAddBedsCount(Math.max(1, Math.min(8, Number(e.target.value))))}
-                className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-mono dark:border-slate-700 dark:bg-slate-950"
-              />
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label className="block text-xs font-medium">Room Number *</label>
+                <input
+                  required
+                  value={editRoomForm.roomNumber}
+                  onChange={(e) => setEditRoomForm({ ...editRoomForm, roomNumber: e.target.value })}
+                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium">Sharing Type</label>
+                <Select
+                  value={editRoomForm.roomType}
+                  onChange={(e) => setEditRoomForm({ ...editRoomForm, roomType: e.target.value as any })}
+                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                >
+                  <option value="SINGLE">Single</option>
+                  <option value="DOUBLE">Double</option>
+                  <option value="TRIPLE">Triple</option>
+                  <option value="DORM">Dorm</option>
+                </Select>
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium">Monthly Rent / Bed (₹) *</label>
+                <input
+                  type="number"
+                  required
+                  min={1000}
+                  value={editRoomForm.rentPerBed}
+                  onChange={(e) => setEditRoomForm({ ...editRoomForm, rentPerBed: Number(e.target.value) })}
+                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                />
+              </div>
+              <label className="flex items-center gap-2 text-xs">
+                <input
+                  type="checkbox"
+                  checked={editRoomForm.isAc}
+                  onChange={(e) => setEditRoomForm({ ...editRoomForm, isAc: e.target.checked })}
+                />
+                <span>Air Conditioned (AC)</span>
+              </label>
+              <label className="flex items-center gap-2 text-xs">
+                <input
+                  type="checkbox"
+                  checked={editRoomForm.attachedBath}
+                  onChange={(e) => setEditRoomForm({ ...editRoomForm, attachedBath: e.target.checked })}
+                />
+                <span>Attached Bathroom</span>
+              </label>
             </div>
             <div className="mt-6 flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setAddBedsRoom(null)}
+                onClick={() => setEditingRoom(null)}
                 className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium dark:border-slate-700"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                disabled={addingBeds}
-                className="rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
+                disabled={savingRoomEdit}
+                className="rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
               >
-                {addingBeds ? 'Adding...' : 'Add Beds'}
+                {savingRoomEdit ? 'Saving...' : 'Save Room Changes'}
               </button>
             </div>
           </form>
-        </div>
+        </AccessibleModal>
+      )}
+
+      {/* Configure Room Capacity Modal */}
+      {capacityRoom && (
+        <AccessibleModal
+          open
+          busy={savingCapacity}
+          onClose={() => setCapacityRoom(null)}
+          ariaLabel={`Room ${capacityRoom.roomNumber} Capacity`}
+        >
+          <form
+            onSubmit={handleSaveRoomCapacity}
+            className="w-full max-w-sm rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900"
+          >
+            <div className="flex items-center justify-between pb-3">
+              <h3 className="font-display text-lg font-semibold">Room {capacityRoom.roomNumber} Capacity</h3>
+              <button type="button" onClick={() => setCapacityRoom(null)} aria-label="Close modal">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Capacity {capacityRoom.capacity} · Occupied {capacityRoom.occupiedBeds} · Available {capacityRoom.availableBeds}.
+              Capacity can be reduced only by removing vacant beds.
+            </p>
+            <div className="mt-4">
+              <label className="block text-xs font-medium">Beds in this room (1–8)</label>
+              <input
+                type="number"
+                required
+                min={1}
+                max={8}
+                value={capacityDraft}
+                onChange={(e) => setCapacityDraft(Number(e.target.value))}
+                className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-mono dark:border-slate-700 dark:bg-slate-950"
+              />
+            </div>
+            <div className="mt-6 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setCapacityRoom(null)}
+                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium dark:border-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingCapacity}
+                className="rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
+              >
+                {savingCapacity ? 'Saving...' : 'Save Capacity'}
+              </button>
+            </div>
+          </form>
+        </AccessibleModal>
       )}
 
       {/* Add Hostel Modal */}
       {showAddProp && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4" role="dialog" aria-modal="true">
+        <AccessibleModal
+          open
+          onClose={() => setShowAddProp(false)}
+          ariaLabel="Add New Hostel"
+        >
           <form
             onSubmit={handleCreateProperty}
             className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900"
@@ -1035,7 +1274,7 @@ export function PropertiesPage() {
               </div>
               <div>
                 <label className="block text-xs font-medium">Hostel Category</label>
-                <select
+                <Select
                   value={propForm.genderType}
                   onChange={(e) => setPropForm({ ...propForm, genderType: e.target.value as any })}
                   className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
@@ -1043,19 +1282,37 @@ export function PropertiesPage() {
                   <option value="BOYS">Boys</option>
                   <option value="GIRLS">Girls</option>
                   <option value="COED">Co-Ed</option>
-                </select>
+                </Select>
               </div>
               <div>
                 <label className="block text-xs font-medium">Rent Cycle</label>
-                <select
+                <Select
                   value={propForm.billingMode}
                   onChange={(e) => setPropForm({ ...propForm, billingMode: e.target.value as any })}
                   className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
                 >
                   <option value="FIXED_1ST">1st of Every Month</option>
                   <option value="JOIN_DATE">Student Join-Date Cycle</option>
-                </select>
+                </Select>
               </div>
+              {propForm.billingMode === 'JOIN_DATE' && (
+                <div>
+                  <label className="block text-xs font-medium">Default Billing Day (1–28)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={28}
+                    value={propForm.billingDay}
+                    onChange={(e) =>
+                      setPropForm({
+                        ...propForm,
+                        billingDay: Math.max(1, Math.min(28, Number(e.target.value) || 1)),
+                      })
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                  />
+                </div>
+              )}
               <div>
                 <label className="block text-xs font-medium">Warden / Contact Name *</label>
                 <input
@@ -1076,6 +1333,16 @@ export function PropertiesPage() {
                   className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
                 />
               </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium">Description (Optional)</label>
+                <textarea
+                  rows={2}
+                  value={propForm.description}
+                  onChange={(e) => setPropForm({ ...propForm, description: e.target.value })}
+                  placeholder="Short description shown on public PG listing"
+                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                />
+              </div>
             </div>
             <div className="mt-6 flex justify-end gap-2">
               <button
@@ -1087,18 +1354,22 @@ export function PropertiesPage() {
               </button>
               <button
                 type="submit"
-                className="rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800"
+                className="rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B]"
               >
                 Create Hostel
               </button>
             </div>
           </form>
-        </div>
+        </AccessibleModal>
       )}
 
       {/* Add Floor Modal */}
       {showAddFloor && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4" role="dialog" aria-modal="true">
+        <AccessibleModal
+          open
+          onClose={() => setShowAddFloor(false)}
+          ariaLabel="Add Floor"
+        >
           <form
             onSubmit={handleAddFloor}
             className="w-full max-w-sm rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900"
@@ -1129,17 +1400,21 @@ export function PropertiesPage() {
               <button type="button" onClick={() => setShowAddFloor(false)} className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium dark:border-slate-700">
                 Cancel
               </button>
-              <button type="submit" className="rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white">
+              <button type="submit" className="rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white">
                 Add Floor
               </button>
             </div>
           </form>
-        </div>
+        </AccessibleModal>
       )}
 
       {/* Add Room Modal */}
       {showAddRoom && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4" role="dialog" aria-modal="true">
+        <AccessibleModal
+          open
+          onClose={() => setShowAddRoom(false)}
+          ariaLabel="Add Room and Auto-Create Beds"
+        >
           <form
             onSubmit={handleAddRoom}
             className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900"
@@ -1148,7 +1423,7 @@ export function PropertiesPage() {
             <div className="mt-4 grid gap-3 sm:grid-cols-2">
               <div>
                 <label className="block text-xs font-medium">Floor</label>
-                <select
+                <Select
                   value={roomForm.floorId}
                   onChange={(e) => setRoomForm({ ...roomForm, floorId: Number(e.target.value) })}
                   className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
@@ -1158,7 +1433,7 @@ export function PropertiesPage() {
                       {f.name}
                     </option>
                   ))}
-                </select>
+                </Select>
               </div>
               <div>
                 <label className="block text-xs font-medium">Room Number</label>
@@ -1172,7 +1447,7 @@ export function PropertiesPage() {
               </div>
               <div>
                 <label className="block text-xs font-medium">Sharing Type</label>
-                <select
+                <Select
                   value={roomForm.roomType}
                   onChange={(e) => {
                     const rt = e.target.value as any;
@@ -1185,7 +1460,19 @@ export function PropertiesPage() {
                   <option value="DOUBLE">Double</option>
                   <option value="TRIPLE">Triple</option>
                   <option value="DORM">Dorm</option>
-                </select>
+                </Select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium">Room Capacity (Beds)</label>
+                <input
+                  type="number"
+                  required
+                  min={1}
+                  max={8}
+                  value={roomForm.bedCount}
+                  onChange={(e) => setRoomForm({ ...roomForm, bedCount: Number(e.target.value) })}
+                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-mono dark:border-slate-700 dark:bg-slate-950"
+                />
               </div>
               <div>
                 <label className="block text-xs font-medium">Monthly Rent / Bed (₹)</label>
@@ -1218,12 +1505,12 @@ export function PropertiesPage() {
               <button type="button" onClick={() => setShowAddRoom(false)} className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium dark:border-slate-700">
                 Cancel
               </button>
-              <button type="submit" className="rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white">
+              <button type="submit" className="rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white">
                 Create Room &amp; {roomForm.bedCount} Beds
               </button>
             </div>
           </form>
-        </div>
+        </AccessibleModal>
       )}
 
       <ConfirmDialog

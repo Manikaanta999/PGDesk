@@ -1,3 +1,13 @@
+export function isExternalMessagingDisabled(
+  environment: { VITE_PGDESK_AUTH_TEST_MODE?: string } | undefined = (
+    import.meta as ImportMeta & {
+      env?: { VITE_PGDESK_AUTH_TEST_MODE?: string };
+    }
+  ).env
+): boolean {
+  return environment?.VITE_PGDESK_AUTH_TEST_MODE === 'true';
+}
+
 export function formatINR(amount: number): string {
   const safe = Number.isFinite(amount) ? Math.round(amount) : 0;
   return new Intl.NumberFormat('en-IN', {
@@ -12,42 +22,106 @@ export function formatIndianNumber(value: number): string {
   return new Intl.NumberFormat('en-IN').format(safe);
 }
 
+export function formatTitleCase(value: string | null | undefined): string {
+  if (!value) return '';
+  return value
+    .trim()
+    .replace(/\s+/g, ' ')
+    .replace(/\s*,\s*/g, ', ')
+    .toLowerCase()
+    .replace(/(^|[\s,./'-])([a-z])/g, (_match, separator: string, letter: string) =>
+      `${separator}${letter.toUpperCase()}`
+    );
+}
+
+export function formatBedLabel(value: string | null | undefined): string {
+  const label = value?.trim().replace(/^(?:bed\s*)+/i, '').trim();
+  return `Bed ${label || '—'}`;
+}
+
 const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+const IST_DATE_PARTS_FORMATTER = new Intl.DateTimeFormat('en-IN', {
+  day: '2-digit',
+  month: '2-digit',
+  year: 'numeric',
+  timeZone: 'Asia/Kolkata',
+});
+
+const IST_DATETIME_FORMATTER = new Intl.DateTimeFormat('en-IN', {
+  day: '2-digit',
+  month: '2-digit',
+  year: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hour12: true,
+  timeZone: 'Asia/Kolkata',
+});
+
+function parseIstCalendarParts(d: Date): { day: string; monthIdx: number; month: string; year: string } | null {
+  if (Number.isNaN(d.getTime())) return null;
+  const parts = IST_DATE_PARTS_FORMATTER.formatToParts(d);
+  const day = parts.find((p) => p.type === 'day')?.value;
+  const month = parts.find((p) => p.type === 'month')?.value;
+  const year = parts.find((p) => p.type === 'year')?.value;
+  if (!day || !month || !year) return null;
+  const monthIdx = Math.max(0, Math.min(11, Number(month) - 1));
+  return { day, monthIdx, month, year };
+}
 
 export function formatDateIN(dateStr: string | Date | null | undefined): string {
   if (!dateStr) return '—';
-  let d: Date;
   if (typeof dateStr === 'string') {
-    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(dateStr);
-    if (m) {
-      const year = Number(m[1]);
-      const month = Number(m[2]) - 1;
-      const day = Number(m[3]);
+    const trimmed = dateStr.trim();
+    const calendarOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+    if (calendarOnly) {
+      const year = Number(calendarOnly[1]);
+      const month = Number(calendarOnly[2]) - 1;
+      const day = Number(calendarOnly[3]);
       return `${String(day).padStart(2, '0')} ${MONTHS_SHORT[month]} ${year}`;
     }
-    d = new Date(dateStr);
-  } else {
-    d = dateStr;
   }
-  if (Number.isNaN(d.getTime())) return '—';
-  const day = String(d.getDate()).padStart(2, '0');
-  const month = MONTHS_SHORT[d.getMonth()];
-  const year = d.getFullYear();
-  return `${day} ${month} ${year}`;
+  const d = typeof dateStr === 'string' ? new Date(dateStr) : dateStr;
+  const parts = parseIstCalendarParts(d);
+  if (!parts) return '—';
+  return `${parts.day} ${MONTHS_SHORT[parts.monthIdx]} ${parts.year}`;
 }
 
-export function formatDateDDMMYYYY(dateStr: string | null | undefined): string {
+export function formatDateDDMMYYYY(dateStr: string | Date | null | undefined): string {
   if (!dateStr) return '—';
-  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(dateStr);
-  if (m) {
-    return `${m[3]}/${m[2]}/${m[1]}`;
+  if (typeof dateStr === 'string') {
+    const trimmed = dateStr.trim();
+    const calendarOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+    if (calendarOnly) {
+      return `${calendarOnly[3]}/${calendarOnly[2]}/${calendarOnly[1]}`;
+    }
   }
-  return formatDateIN(dateStr);
+  const d = typeof dateStr === 'string' ? new Date(dateStr) : dateStr;
+  const parts = parseIstCalendarParts(d);
+  if (!parts) return '—';
+  return `${parts.day}/${parts.month}/${parts.year}`;
+}
+
+export function formatDateTimeIST(dateStr: string | Date | null | undefined): string {
+  if (!dateStr) return '—';
+  const d = typeof dateStr === 'string' ? new Date(dateStr) : dateStr;
+  if (Number.isNaN(d.getTime())) return '—';
+  return `${IST_DATETIME_FORMATTER.format(d)} IST`;
 }
 
 export function formatMonthYear(month: number, year: number): string {
   const idx = Math.max(0, Math.min(11, month - 1));
   return `${MONTHS_SHORT[idx]} ${year}`;
+}
+
+export function formatLongMonthYear(month: number, year: number): string {
+  const idx = Math.max(0, Math.min(11, month - 1));
+  const monthName = new Intl.DateTimeFormat('en-US', {
+    month: 'long',
+    timeZone: 'UTC',
+  }).format(new Date(Date.UTC(year, idx, 1)));
+  return `${monthName} ${year}`;
 }
 
 export function formatIndianPhone(phone: string | null | undefined): string {
@@ -72,6 +146,8 @@ export function buildWhatsAppReminderUrl(params: {
   dueDate: string;
   upiId?: string;
 }): string {
+  if (isExternalMessagingDisabled()) return '';
+
   const digits = String(params.phone || '').replace(/\D/g, '');
   if (!digits) return '';
   const normalized = digits.length === 10 ? `91${digits}` : digits;

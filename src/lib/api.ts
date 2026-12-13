@@ -1,4 +1,4 @@
-import { auth } from './firebase';
+import { extensionFromMimeOrFilename } from './fileValidation.ts';
 
 const SESSION_TOKEN_KEY = 'pgdesk_token';
 let memorySessionToken: string | null = null;
@@ -26,7 +26,7 @@ export function isEmbeddedIframe(): boolean {
 }
 
 export function shouldPersistTokenInLocalStorage(): boolean {
-  return !import.meta.env.PROD || isEmbeddedIframe();
+  return !import.meta.env?.PROD || isEmbeddedIframe();
 }
 
 export function getStoredToken(): string | null {
@@ -96,22 +96,15 @@ export class ApiError extends Error {
   }
 }
 
-async function buildAuthHeaders(extra?: HeadersInit): Promise<Headers> {
+export async function buildAuthHeaders(extra?: HeadersInit): Promise<Headers> {
   const headers = new Headers(extra || {});
   if (isEmbeddedIframe()) {
     headers.set('X-PGDesk-Embedded', '1');
   }
-  const storedToken = getStoredToken();
-  if (storedToken) {
-    headers.set('Authorization', `Bearer ${storedToken}`);
-  } else if (auth?.currentUser) {
-    try {
-      const fbToken = await auth.currentUser.getIdToken();
-      if (fbToken) {
-        headers.set('Authorization', `Bearer ${fbToken}`);
-      }
-    } catch {
-      // Fall back to HttpOnly cookie session
+  if (!headers.has('Authorization')) {
+    const storedToken = getStoredToken();
+    if (storedToken) {
+      headers.set('Authorization', `Bearer ${storedToken}`);
     }
   }
   return headers;
@@ -170,17 +163,115 @@ export async function apiFetch<T = any>(url: string, options: RequestInit = {}):
   return res.text() as unknown as T;
 }
 
+function parseFilenameFromContentDisposition(headerValue: string | null): string | null {
+  if (!headerValue) return null;
+  const utf8Match = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(headerValue);
+  if (utf8Match?.[1]) {
+    try {
+      return decodeURIComponent(utf8Match[1].trim().replace(/^"|"$/g, ''));
+    } catch {
+      // ignore malformed filename*
+    }
+  }
+  const plainMatch = /filename\s*=\s*"?([^";]+)"?/i.exec(headerValue);
+  return plainMatch?.[1]?.trim() || null;
+}
+
+function appendMissingExtension(
+  filename: string,
+  mimeType?: string | null,
+  serverFileName?: string | null,
+  contentDisposition?: string | null
+): string {
+  if (extensionFromMimeOrFilename(null, filename)) {
+    return filename;
+  }
+  const cdName = parseFilenameFromContentDisposition(contentDisposition ?? null);
+  const inferredExt =
+    extensionFromMimeOrFilename(mimeType, serverFileName) ??
+    extensionFromMimeOrFilename(mimeType, cdName);
+  return inferredExt ? `${filename}.${inferredExt}` : filename;
+}
+
 export async function downloadAuthorizedFile(url: string, filename: string): Promise<void> {
   const headers = await buildAuthHeaders();
-  const res = await fetch(url, { headers, credentials: 'include' });
-  if (!res.ok) {
-    throw new ApiError(`Download failed (${res.status})`, res.status);
+  let blob: Blob;
+  let resolvedFilename = filename;
+
+  if (url.startsWith('/api/files/')) {
+    const separator = url.includes('?') ? '&' : '?';
+    const metaRes = await fetch(`${url}${separator}format=json`, {
+      headers,
+      credentials: 'include',
+    });
+    if (!metaRes.ok) {
+      throw new ApiError(`Download failed (${metaRes.status})`, metaRes.status);
+    }
+
+    const metaContentType = metaRes.headers.get('content-type') || '';
+    if (metaContentType.includes('application/json')) {
+      const data = (await metaRes.json()) as {
+        mode?: string;
+        url?: string | null;
+        fileName?: string | null;
+        mimeType?: string | null;
+      };
+
+      let fileRes: Response | null = null;
+      if (data.url) {
+        try {
+          const remoteRes = await fetch(data.url, { credentials: 'omit' });
+          if (remoteRes.ok) {
+            fileRes = remoteRes;
+          }
+        } catch {
+          // CORS or network error on presigned URL — fall back to server stream
+        }
+        if (!fileRes) {
+          fileRes = await fetch(`${url}${separator}stream=1`, {
+            headers: await buildAuthHeaders(),
+            credentials: 'include',
+          });
+        }
+      } else {
+        fileRes = await fetch(url, {
+          headers: await buildAuthHeaders(),
+          credentials: 'include',
+        });
+      }
+
+      if (!fileRes.ok) {
+        throw new ApiError(`Download failed (${fileRes.status})`, fileRes.status);
+      }
+
+      blob = await fileRes.blob();
+      resolvedFilename = appendMissingExtension(
+        filename,
+        data.mimeType || blob.type || fileRes.headers.get('content-type'),
+        data.fileName,
+        fileRes.headers.get('content-disposition')
+      );
+    } else {
+      blob = await metaRes.blob();
+      resolvedFilename = appendMissingExtension(
+        filename,
+        blob.type || metaContentType,
+        null,
+        metaRes.headers.get('content-disposition')
+      );
+    }
+  } else {
+    const res = await fetch(url, { headers, credentials: 'include' });
+    if (!res.ok) {
+      throw new ApiError(`Download failed (${res.status})`, res.status);
+    }
+    blob = await res.blob();
   }
-  const blob = await res.blob();
+
   const blobUrl = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = blobUrl;
-  anchor.download = filename;
+  anchor.download = resolvedFilename;
   document.body.appendChild(anchor);
   anchor.click();
   anchor.remove();

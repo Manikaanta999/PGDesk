@@ -2,10 +2,30 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import test from 'node:test';
 import {
+  ACCOUNT_OTP_VERIFY_PURPOSE,
+  deriveRateLimitKey,
+  EMAIL_CHANGE_OTP_PURPOSE,
+  generateSixDigitOtp,
+  getResetOtpHmacKeyring,
   getSessionSecret,
+  hashAccountOtp,
+  hashPassword,
+  hashPasswordResetOtp,
+  hashToken,
+  isDemoModeEnabled,
+  isSessionRecordActive,
+  isTokenVersionCurrent,
   isValidSessionId,
+  PASSWORD_RESET_OTP_PURPOSE,
+  PASSWORD_VERIFY_MAX_LENGTH,
+  PHONE_CHANGE_OTP_PURPOSE,
+  ResetOtpConfigError,
   signSessionToken,
+  toUtcTimestampWithoutTimezone,
   validateSessionSecret,
+  verifyAccountOtp,
+  verifyPassword,
+  verifyPasswordResetOtp,
   verifySessionToken,
 } from './security.ts';
 
@@ -83,6 +103,28 @@ test('production accepts a generated 32-byte canonical base64url secret', () => 
 
   assert.equal(validateSessionSecret(env), undefined);
   assert.equal(getSessionSecret(env), secret);
+});
+
+test('production cannot enable demo login', () => {
+  const env = {
+    NODE_ENV: 'production',
+    SESSION_SECRET: crypto.randomBytes(32).toString('base64url'),
+    ENABLE_DEMO_MODE: 'true',
+  } as NodeJS.ProcessEnv;
+
+  assert.equal(isDemoModeEnabled(env), false);
+  assert.throws(() => validateSessionSecret(env), /ENABLE_DEMO_MODE must be disabled/i);
+});
+
+test('local authentication test mode always disables demo seeding', () => {
+  assert.equal(
+    isDemoModeEnabled({
+      NODE_ENV: 'development',
+      ENABLE_DEMO_MODE: 'true',
+      PGDESK_AUTH_TEST_MODE: 'true',
+    } as NodeJS.ProcessEnv),
+    false
+  );
 });
 
 test('production rejects malformed and non-canonical base64url secrets', () => {
@@ -202,6 +244,38 @@ test('missing and empty sid values are rejected', () => {
       })),
       null
     );
+    assert.equal(
+      verifySessionToken(signRaw({
+        userId: 1,
+        organizationId: 1,
+        role: 'TENANT',
+        sid: VALID_SID,
+        exp,
+      })),
+      null
+    );
+    assert.equal(
+      verifySessionToken(signRaw({
+        userId: 1,
+        organizationId: 1,
+        role: 'TENANT',
+        sid: VALID_SID,
+        tv: 0,
+        exp,
+      })),
+      null
+    );
+    assert.equal(
+      verifySessionToken(signRaw({
+        userId: 1,
+        organizationId: 1,
+        role: 'TENANT',
+        sid: VALID_SID,
+        tv: '1',
+        exp,
+      })),
+      null
+    );
   });
 });
 
@@ -210,4 +284,246 @@ test('valid sid format is accepted and invalid sid format is rejected', () => {
   assert.equal(isValidSessionId(''), false);
   assert.equal(isValidSessionId('session-from-old-token'), false);
   assert.equal(isValidSessionId(undefined), false);
+});
+
+test('existing scrypt passwords remain verifiable and oversized passwords are rejected before scryptSync', () => {
+  const password = 'existing-authorized-password';
+  const passwordHash = hashPassword(password);
+
+  assert.equal(verifyPassword(password, passwordHash), true);
+  assert.equal(verifyPassword(`${password}-wrong`, passwordHash), false);
+  assert.equal(verifyPassword('demo1234', hashPassword('demo1234')), true);
+
+  const oversized = 'A'.repeat(PASSWORD_VERIFY_MAX_LENGTH + 1);
+  assert.throws(() => hashPassword(oversized), /256/);
+  assert.throws(() => hashPassword(''), /256/);
+  assert.equal(verifyPassword(oversized, passwordHash), false);
+  assert.equal(verifyPassword('A'.repeat(PASSWORD_VERIFY_MAX_LENGTH), hashPassword('A'.repeat(PASSWORD_VERIFY_MAX_LENGTH))), true);
+});
+
+test('hashAccountOtp and verifyAccountOtp enforce domain separation across account OTP purposes', () => {
+  const key = crypto.randomBytes(32).toString('base64url');
+  const env = {
+    NODE_ENV: 'test',
+    SESSION_SECRET: crypto.randomBytes(32).toString('base64url'),
+    PGDESK_RESET_OTP_HMAC_KEY: key,
+  } as NodeJS.ProcessEnv;
+
+  const verifyHash = hashAccountOtp({ userId: 7, otp: '123456', purpose: ACCOUNT_OTP_VERIFY_PURPOSE }, env);
+  const emailHash = hashAccountOtp({ userId: 7, otp: '123456', purpose: EMAIL_CHANGE_OTP_PURPOSE }, env);
+  const phoneHash = hashAccountOtp({ userId: 7, otp: '123456', purpose: PHONE_CHANGE_OTP_PURPOSE }, env);
+
+  assert.notEqual(verifyHash, emailHash);
+  assert.notEqual(emailHash, phoneHash);
+  assert.equal(verifyAccountOtp({ userId: 7, otp: '123456', storedHash: verifyHash, purpose: ACCOUNT_OTP_VERIFY_PURPOSE }, env), true);
+  assert.equal(verifyAccountOtp({ userId: 7, otp: '123456', storedHash: verifyHash, purpose: EMAIL_CHANGE_OTP_PURPOSE }, env), false);
+  assert.equal(verifyAccountOtp({ userId: 7, otp: '123456', storedHash: emailHash, purpose: PHONE_CHANGE_OTP_PURPOSE }, env), false);
+  assert.equal(verifyAccountOtp({ userId: 7, otp: '123456', storedHash: phoneHash, purpose: PHONE_CHANGE_OTP_PURPOSE }, env), true);
+});
+
+test('revoked sessions and stale token versions remain inactive', () => {
+  assert.equal(isSessionRecordActive({ revokedAt: null }), true);
+  assert.equal(isSessionRecordActive({ revokedAt: new Date() }), false);
+  assert.equal(isSessionRecordActive(undefined), false);
+  assert.equal(isTokenVersionCurrent(4, 4), true);
+  assert.equal(isTokenVersionCurrent(3, 4), false);
+  assert.equal(isTokenVersionCurrent(undefined, 4), true);
+});
+
+test('sensitive rate-limit keys are keyed, scoped, deterministic, and do not contain identifiers', () => {
+  const email = 'owner@example.com';
+  const first = deriveRateLimitKey('forgot-password-account', email, STRONG_SECRET);
+
+  assert.equal(first, deriveRateLimitKey('forgot-password-account', email, STRONG_SECRET));
+  assert.notEqual(first, deriveRateLimitKey('reset-password-account', email, STRONG_SECRET));
+  assert.notEqual(first, deriveRateLimitKey('forgot-password-account', email, `${STRONG_SECRET}-other`));
+  assert.ok(!first.includes(email));
+});
+
+test('rate-limit timestamps stay UTC-naive under a non-UTC process timezone', () => {
+  const previousTimezone = process.env.TZ;
+  process.env.TZ = 'Asia/Kolkata';
+
+  try {
+    const timestamp = new Date('2026-11-25T13:14:00.000Z');
+    assert.equal(timestamp.getTimezoneOffset(), -330);
+    assert.equal(toUtcTimestampWithoutTimezone(timestamp), '2026-11-25T13:14:00.000');
+  } finally {
+    if (previousTimezone === undefined) delete process.env.TZ;
+    else process.env.TZ = previousTimezone;
+  }
+});
+
+test('generateSixDigitOtp produces full zero-padded 6-digit range 000000-999999', () => {
+  let sawLeadingZero = false;
+  for (let i = 0; i < 600; i += 1) {
+    const code = generateSixDigitOtp();
+    assert.match(code, /^\d{6}$/);
+    if (code.startsWith('0')) {
+      sawLeadingZero = true;
+    }
+  }
+  assert.equal(sawLeadingZero, true, 'Expected leading-zero 6-digit OTPs in full 000000-999999 range');
+});
+
+test('getResetOtpHmacKeyring fails closed on missing, weak, placeholder, and SESSION_SECRET-colliding keys', () => {
+  const sessionSecret = crypto.randomBytes(32).toString('base64url');
+  const resetKey = crypto.randomBytes(32).toString('base64url');
+
+  // Missing PGDESK_RESET_OTP_HMAC_KEY (never falls back to SESSION_SECRET)
+  assert.throws(
+    () => getResetOtpHmacKeyring({ NODE_ENV: 'development', SESSION_SECRET: sessionSecret } as NodeJS.ProcessEnv),
+    ResetOtpConfigError
+  );
+  assert.throws(
+    () => getResetOtpHmacKeyring({ NODE_ENV: 'production', SESSION_SECRET: sessionSecret } as NodeJS.ProcessEnv),
+    ResetOtpConfigError
+  );
+
+  // Weak / low-diversity / placeholder keys
+  for (const badKey of [
+    '',
+    'short-key',
+    'a'.repeat(40),
+    'replace-with-32-char-reset-otp-hmac-key',
+    'REPLACE_WITH_32_BYTE_BASE64URL_RESET_OTP_HMAC_KEY',
+    'change_me_to_something_longer_than_32',
+  ]) {
+    assert.throws(
+      () =>
+        getResetOtpHmacKeyring({
+          NODE_ENV: 'test',
+          SESSION_SECRET: sessionSecret,
+          PGDESK_RESET_OTP_HMAC_KEY: badKey,
+        } as NodeJS.ProcessEnv),
+      ResetOtpConfigError
+    );
+  }
+
+  // Collision with SESSION_SECRET
+  assert.throws(
+    () =>
+      getResetOtpHmacKeyring({
+        NODE_ENV: 'test',
+        SESSION_SECRET: sessionSecret,
+        PGDESK_RESET_OTP_HMAC_KEY: sessionSecret,
+      } as NodeJS.ProcessEnv),
+    /distinct from SESSION_SECRET/i
+  );
+
+  // Collision inside PGDESK_RESET_OTP_HMAC_KEYS
+  assert.throws(
+    () =>
+      getResetOtpHmacKeyring({
+        NODE_ENV: 'test',
+        SESSION_SECRET: sessionSecret,
+        PGDESK_RESET_OTP_HMAC_KEY: resetKey,
+        PGDESK_RESET_OTP_HMAC_KEY_ID: 'k2',
+        PGDESK_RESET_OTP_HMAC_KEYS: JSON.stringify({ k1: sessionSecret }),
+      } as NodeJS.ProcessEnv),
+    /distinct from SESSION_SECRET/i
+  );
+
+  // Active key mismatch between PGDESK_RESET_OTP_HMAC_KEY and PGDESK_RESET_OTP_HMAC_KEYS
+  assert.throws(
+    () =>
+      getResetOtpHmacKeyring({
+        NODE_ENV: 'test',
+        PGDESK_RESET_OTP_HMAC_KEY: resetKey,
+        PGDESK_RESET_OTP_HMAC_KEY_ID: 'k1',
+        PGDESK_RESET_OTP_HMAC_KEYS: JSON.stringify({ k1: crypto.randomBytes(32).toString('base64url') }),
+      } as NodeJS.ProcessEnv),
+    /does not match/i
+  );
+});
+
+test('hashPasswordResetOtp and verifyPasswordResetOtp enforce domain separation, strict format, and key rotation', () => {
+  const key1 = crypto.randomBytes(32).toString('base64url');
+  const key2 = crypto.randomBytes(32).toString('base64url');
+  const sessionSecret = crypto.randomBytes(32).toString('base64url');
+  const envV1 = {
+    NODE_ENV: 'test',
+    SESSION_SECRET: sessionSecret,
+    PGDESK_RESET_OTP_HMAC_KEY: key1,
+    PGDESK_RESET_OTP_HMAC_KEY_ID: 'k1',
+  } as NodeJS.ProcessEnv;
+
+  const otp = '042199';
+  const digest = hashPasswordResetOtp({ userId: 42, otp }, envV1);
+  assert.match(digest, /^hmac-sha256:v1:k1:[0-9a-f]{64}$/);
+  assert.ok(!digest.includes(otp));
+
+  // Correct OTP (including whitespace trimming)
+  assert.equal(verifyPasswordResetOtp({ userId: 42, otp, storedHash: digest }, envV1), true);
+  assert.equal(verifyPasswordResetOtp({ userId: 42, otp: ` ${otp} `, storedHash: digest }, envV1), true);
+
+  // Incorrect OTP
+  assert.equal(verifyPasswordResetOtp({ userId: 42, otp: '042198', storedHash: digest }, envV1), false);
+
+  // Wrong userId
+  assert.equal(verifyPasswordResetOtp({ userId: 43, otp, storedHash: digest }, envV1), false);
+
+  // Wrong purpose
+  assert.equal(
+    verifyPasswordResetOtp(
+      { userId: 42, otp, storedHash: digest, purpose: 'email_change' },
+      envV1
+    ),
+    false
+  );
+  const otherPurposeDigest = hashPasswordResetOtp(
+    { userId: 42, otp, purpose: 'email_change' },
+    envV1
+  );
+  assert.notEqual(otherPurposeDigest, digest);
+  assert.equal(
+    verifyPasswordResetOtp(
+      { userId: 42, otp, storedHash: otherPurposeDigest, purpose: PASSWORD_RESET_OTP_PURPOSE },
+      envV1
+    ),
+    false
+  );
+
+  // Legacy 64-hex SHA-256 and malformed digests must be rejected (no legacy SHA fallback)
+  const legacySha = hashToken(otp);
+  assert.equal(verifyPasswordResetOtp({ userId: 42, otp, storedHash: legacySha }, envV1), false);
+  for (const malformed of [
+    null,
+    undefined,
+    '',
+    'v1:k1:abcd',
+    'hmac-sha256:v2:k1:' + 'a'.repeat(64),
+    'hmac-sha256:v1:k1:' + 'a'.repeat(63),
+    'hmac-sha256:v1:k1:' + 'z'.repeat(64),
+    'hmac-sha256:v1:unknown:' + 'a'.repeat(64),
+    `${digest}:extra`,
+  ]) {
+    assert.equal(verifyPasswordResetOtp({ userId: 42, otp, storedHash: malformed }, envV1), false);
+  }
+
+  // Key rotation: k2 becomes active while k1 remains in PGDESK_RESET_OTP_HMAC_KEYS
+  const envRotated = {
+    NODE_ENV: 'test',
+    SESSION_SECRET: sessionSecret,
+    PGDESK_RESET_OTP_HMAC_KEY: key2,
+    PGDESK_RESET_OTP_HMAC_KEY_ID: 'k2',
+    PGDESK_RESET_OTP_HMAC_KEYS: JSON.stringify({ k1: key1 }),
+  } as NodeJS.ProcessEnv;
+
+  assert.equal(verifyPasswordResetOtp({ userId: 42, otp, storedHash: digest }, envRotated), true);
+  const digestV2 = hashPasswordResetOtp({ userId: 42, otp }, envRotated);
+  assert.match(digestV2, /^hmac-sha256:v1:k2:[0-9a-f]{64}$/);
+  assert.equal(verifyPasswordResetOtp({ userId: 42, otp, storedHash: digestV2 }, envRotated), true);
+  // Unknown keyId in envV1 rejects digestV2
+  assert.equal(verifyPasswordResetOtp({ userId: 42, otp, storedHash: digestV2 }, envV1), false);
+
+  // Once rotation window ends (k1 removed), old k1 digest is rejected
+  const envPostRotation = {
+    NODE_ENV: 'test',
+    SESSION_SECRET: sessionSecret,
+    PGDESK_RESET_OTP_HMAC_KEY: key2,
+    PGDESK_RESET_OTP_HMAC_KEY_ID: 'k2',
+  } as NodeJS.ProcessEnv;
+  assert.equal(verifyPasswordResetOtp({ userId: 42, otp, storedHash: digest }, envPostRotation), false);
+  assert.equal(verifyPasswordResetOtp({ userId: 42, otp, storedHash: digestV2 }, envPostRotation), true);
 });

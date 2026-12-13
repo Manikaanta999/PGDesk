@@ -3,10 +3,23 @@ import { NextFunction, Request, Response } from 'express';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { db, schema } from '../db/index.ts';
 import { isEmailVerificationEnabled } from '../lib/authPolicy.ts';
-import { AppUserRole, computeSessionCookiePolicy, isEmbeddedAuthRequest } from '../lib/authRoles.ts';
+import {
+  AppUserRole,
+  AuthenticatedRole,
+  computeSessionCookiePolicy,
+  isEmbeddedAuthRequest,
+  SESSION_COOKIE_NAME,
+} from '../lib/authRoles.ts';
+import { PLATFORM_ORG_SLUG } from '../lib/platformAuth.ts';
 import { adminAuth } from '../lib/firebase-admin.ts';
-import { signSessionToken, verifySessionToken } from '../lib/security.ts';
+import {
+  isSessionRecordActive as isActiveSessionRecord,
+  isTokenVersionCurrent,
+  signSessionToken,
+  verifySessionToken,
+} from '../lib/security.ts';
 import { resolveFirebaseAccount } from './firebaseAuth.ts';
+import { logServerError } from '../server/safeLogger.ts';
 
 export { canAccessProperty, getAllowedPropertyIds } from './propertyAccess.ts';
 
@@ -17,7 +30,7 @@ export interface AuthUser {
   email: string;
   phone: string | null;
   photoUrl?: string | null;
-  role: AppUserRole;
+  role: AuthenticatedRole;
   assignedPropertyIds: number[];
   organizationPropertyIds?: number[];
   tokenVersion?: number;
@@ -29,7 +42,7 @@ export interface AuthRequest extends Request {
   authMethod?: 'SESSION' | 'GOOGLE';
 }
 
-export const SESSION_COOKIE_NAME = 'pgdesk_session';
+export { SESSION_COOKIE_NAME };
 export const GOOGLE_DEMO_ACCESS_REQUIRED_CODE = 'GOOGLE_DEMO_ACCESS_REQUIRED';
 export const GOOGLE_DEMO_ACCESS_REQUIRED_MESSAGE =
   'PGDesk is not yet publicly released. Please contact the administrator to request demo access.';
@@ -96,8 +109,9 @@ export function setSessionCookie(req: Request, res: Response, token: string) {
 export async function issueUserSession(
   req: Request,
   res: Response,
-  user: { id: number; organizationId: number; role: AppUserRole; tokenVersion?: number },
-  existingSessionId?: string
+  user: { id: number; organizationId: number; role: AuthenticatedRole; tokenVersion?: number },
+  existingSessionId?: string,
+  authMethod: 'SESSION' | 'GOOGLE' = 'SESSION'
 ): Promise<{ token: string; cookieOnly: boolean; sessionId: string }> {
   const sessionId = existingSessionId || crypto.randomUUID();
   const ua = String(req.headers['user-agent'] || 'Web Browser').slice(0, 220);
@@ -123,6 +137,7 @@ export async function issueUserSession(
     role: user.role,
     tv: user.tokenVersion ?? 1,
     sid: sessionId,
+    am: authMethod,
   });
   setSessionCookie(req, res, token);
   const cookieOnly = shouldUseCookieOnlyAuth(req);
@@ -137,9 +152,22 @@ async function loadUserById(userId: number, expectedTokenVersion?: number): Prom
     .limit(1);
   const u = rows[0];
   if (!u || !u.isActive) return null;
-  if (u.role !== 'OWNER' && u.role !== 'MANAGER' && u.role !== 'TENANT') return null;
+  if (u.role !== 'OWNER' && u.role !== 'MANAGER' && u.role !== 'TENANT' && u.role !== 'ADMIN') return null;
+  if (u.role === 'ADMIN') {
+    const [organization] = await db
+      .select({ slug: schema.organizations.slug })
+      .from(schema.organizations)
+      .where(eq(schema.organizations.id, u.organizationId))
+      .limit(1);
+    if (organization?.slug !== PLATFORM_ORG_SLUG) return null;
+  }
   if (isEmailVerificationEnabled() && u.role === 'TENANT' && u.emailVerified === false) return null;
-  if (expectedTokenVersion !== undefined && expectedTokenVersion !== (u.tokenVersion ?? 1)) {
+  const currentTokenVersion = u.tokenVersion;
+  if (
+    !Number.isSafeInteger(currentTokenVersion) ||
+    currentTokenVersion < 1 ||
+    !isTokenVersionCurrent(expectedTokenVersion, currentTokenVersion)
+  ) {
     return null;
   }
   return {
@@ -151,7 +179,7 @@ async function loadUserById(userId: number, expectedTokenVersion?: number): Prom
     photoUrl: u.photoUrl,
     role: u.role,
     assignedPropertyIds: Array.isArray(u.assignedPropertyIds) ? u.assignedPropertyIds : [],
-    tokenVersion: u.tokenVersion ?? 1,
+    tokenVersion: currentTokenVersion,
   };
 }
 
@@ -162,7 +190,7 @@ async function isSessionRecordActive(userId: number, sessionId: string): Promise
     .where(and(eq(schema.userSessions.userId, userId), eq(schema.userSessions.sessionId, sessionId)))
     .limit(1);
 
-  if (!rows[0] || rows[0].revokedAt) return false;
+  if (!isActiveSessionRecord(rows[0])) return false;
 
   // Throttle lastSeenAt updates to every 5 minutes
   if (Date.now() - rows[0].lastSeenAt.getTime() > 5 * 60 * 1000) {
@@ -174,138 +202,171 @@ async function isSessionRecordActive(userId: number, sessionId: string): Promise
   return true;
 }
 
+export interface ResolveAuthUserDeps {
+  loadUser?: (userId: number, expectedTokenVersion?: number) => Promise<AuthUser | null>;
+  isSessionActive?: (userId: number, sessionId: string) => Promise<boolean>;
+}
+
 export async function resolveAuthUser(
-  req: Request
+  req: Request,
+  deps: ResolveAuthUserDeps = {}
 ): Promise<
   { user: AuthUser; sessionId?: string; authMethod: 'SESSION' | 'GOOGLE' } | AuthResolutionError | null
 > {
+  const loadUser = deps.loadUser ?? loadUserById;
+  const checkSessionActive = deps.isSessionActive ?? isSessionRecordActive;
+
   // 1. Check Authorization: Bearer <token> (works across iframes & blocked 3P cookies)
+  // If an Authorization: Bearer header is present, never fall back to the session cookie.
   const authHeader = req.headers.authorization;
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    const bearerToken = authHeader.slice(7).trim();
-    if (bearerToken) {
-      const hmacSession = verifySessionToken(bearerToken);
-      if (hmacSession) {
-        const user = await loadUserById(hmacSession.userId, hmacSession.tv);
-        if (user && (await isSessionRecordActive(user.id, hmacSession.sid))) {
-          return { user, sessionId: hmacSession.sid, authMethod: 'SESSION' };
-        }
-      }
+  if (typeof authHeader === 'string' && /^Bearer(?:\s|$)/i.test(authHeader)) {
+    const bearerToken = authHeader.replace(/^Bearer\s*/i, '').trim();
+    if (!bearerToken) {
+      return null;
     }
+    const hmacSession = verifySessionToken(bearerToken);
+    if (!hmacSession) {
+      return null;
+    }
+    const user = await loadUser(hmacSession.userId, hmacSession.tv);
+    if (
+      !user ||
+      !Number.isSafeInteger(user.tokenVersion) ||
+      user.tokenVersion !== hmacSession.tv ||
+      !(await checkSessionActive(user.id, hmacSession.sid))
+    ) {
+      return null;
+    }
+    return {
+      user,
+      sessionId: hmacSession.sid,
+      authMethod: hmacSession.am === 'GOOGLE' ? 'GOOGLE' : 'SESSION',
+    };
   }
 
   // 2. Check signed HttpOnly session cookie (Email/Phone + Password or Demo login)
   const cookieToken = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
   const session = verifySessionToken(cookieToken);
   if (session) {
-    const user = await loadUserById(session.userId, session.tv);
-    if (user && (await isSessionRecordActive(user.id, session.sid))) {
-      return { user, sessionId: session.sid, authMethod: 'SESSION' };
-    }
-  }
-
-  // 3. Check Firebase ID Token via Bearer Authorization header (Google Sign-In)
-  if (authHeader && authHeader.startsWith('Bearer ') && adminAuth) {
-    const idToken = authHeader.slice(7).trim();
-    if (!idToken) return null;
-    try {
-      const decoded = await adminAuth.verifyIdToken(idToken);
-      const firebaseAccount = await resolveFirebaseAccount(
-        {
-          uid: decoded.uid,
-          email: decoded.email,
-          emailVerified: decoded.email_verified,
-        },
-        {
-          async findByUid(uid) {
-            const [user] = await db.select().from(schema.users).where(eq(schema.users.uid, uid)).limit(1);
-            return user ?? null;
-          },
-          async findByEmail(email) {
-            const [user] = await db.select().from(schema.users).where(eq(schema.users.email, email)).limit(1);
-            return user ?? null;
-          },
-          async linkUnlinkedAccount(userId, email, uid) {
-            const [user] = await db
-              .update(schema.users)
-              .set({ uid, updatedAt: new Date() })
-              .where(
-                and(
-                  eq(schema.users.id, userId),
-                  eq(schema.users.email, email),
-                  isNull(schema.users.uid),
-                  eq(schema.users.isActive, true),
-                  inArray(schema.users.role, ['OWNER', 'MANAGER', 'TENANT'])
-                )
-              )
-              .returning();
-            return user ?? null;
-          },
-        }
-      );
-
-      if (firebaseAccount.kind === 'REJECTED') return googleDemoAccessRequired();
-
-      const u = firebaseAccount.account;
+    const user = await loadUser(session.userId, session.tv);
+    if (
+      user &&
+      Number.isSafeInteger(user.tokenVersion) &&
+      user.tokenVersion === session.tv &&
+      (await checkSessionActive(user.id, session.sid))
+    ) {
       return {
-        authMethod: 'GOOGLE',
-        user: {
-          id: u.id,
-          organizationId: u.organizationId,
-          name: u.name,
-          email: u.email,
-          phone: u.phone,
-          photoUrl: u.photoUrl,
-          role: u.role,
-          assignedPropertyIds: Array.isArray(u.assignedPropertyIds) ? u.assignedPropertyIds : [],
-          tokenVersion: u.tokenVersion ?? 1,
-        },
+        user,
+        sessionId: session.sid,
+        authMethod: session.am === 'GOOGLE' ? 'GOOGLE' : 'SESSION',
       };
-    } catch (err) {
-      console.error('Firebase ID token verification failed:', err);
-      return null;
     }
   }
 
   return null;
 }
 
-export async function requireAuth(req: AuthRequest, res: Response, next: NextFunction) {
+export async function resolveFirebaseSessionUser(
+  idToken: string
+): Promise<{ user: AuthUser } | AuthResolutionError | null> {
+  if (!adminAuth || !idToken) return null;
+
   try {
-    const resolved = await resolveAuthUser(req);
-    if (!resolved) {
-      return res.status(401).json({ error: 'Authentication required' });
-    }
-    if ('authError' in resolved) {
-      return res.status(403).json({
-        code: resolved.authError.code,
-        error: resolved.authError.message,
-      });
-    }
-    const organizationPropertyIds =
-      resolved.user.role === 'OWNER' || resolved.user.role === 'MANAGER'
-        ? await db
-            .select({ id: schema.properties.id })
-            .from(schema.properties)
+    const decoded = await adminAuth.verifyIdToken(idToken, true);
+    const firebaseAccount = await resolveFirebaseAccount(
+      {
+        uid: decoded.uid,
+        email: decoded.email,
+        emailVerified: decoded.email_verified,
+      },
+      {
+        async findByUid(uid) {
+          const [user] = await db.select().from(schema.users).where(eq(schema.users.uid, uid)).limit(1);
+          return user ?? null;
+        },
+        async findByEmail(email) {
+          const [user] = await db.select().from(schema.users).where(eq(schema.users.email, email)).limit(1);
+          return user ?? null;
+        },
+        async linkUnlinkedAccount(userId, email, uid) {
+          const [user] = await db
+            .update(schema.users)
+            .set({ uid, updatedAt: new Date() })
             .where(
               and(
-                eq(schema.properties.organizationId, resolved.user.organizationId),
-                isNull(schema.properties.deletedAt)
+                eq(schema.users.id, userId),
+                eq(schema.users.email, email),
+                isNull(schema.users.uid),
+                eq(schema.users.isActive, true),
+                inArray(schema.users.role, ['OWNER', 'MANAGER', 'TENANT'])
               )
             )
-            .then((properties) => properties.map((property) => property.id))
-        : [];
-    req.user = { ...resolved.user, organizationPropertyIds };
-    req.sessionId = resolved.sessionId;
-    req.authMethod = resolved.authMethod;
-    next();
+            .returning();
+          return user ?? null;
+        },
+      }
+    );
+
+    if (firebaseAccount.kind === 'REJECTED') return googleDemoAccessRequired();
+
+    const user = await loadUserById(
+      firebaseAccount.account.id,
+      firebaseAccount.account.tokenVersion ?? 1
+    );
+    return user ? { user } : googleDemoAccessRequired();
   } catch (err) {
-    console.error('Auth middleware error:', err);
-    return res.status(500).json({ error: 'Authentication check failed' });
+    logServerError('auth.firebase_token_verification_failed', err);
+    return null;
   }
 }
 
-export function requireRole(...allowedRoles: AppUserRole[]) {
+export function createRequireAuth(resolveUser = resolveAuthUser) {
+  return async function requireAuthMiddleware(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const resolved = await resolveUser(req);
+      if (!resolved) {
+        return res.status(401).json({ error: 'Authentication required' });
+      }
+      if ('authError' in resolved) {
+        return res.status(403).json({
+          code: resolved.authError.code,
+          error: resolved.authError.message,
+        });
+      }
+      if (
+        resolved.user.role === 'ADMIN' &&
+        req.baseUrl !== '/api/platform' &&
+        req.baseUrl !== '/api/account'
+      ) {
+        return res.status(403).json({ error: 'Insufficient permissions for this action' });
+      }
+      const organizationPropertyIds =
+        resolved.user.role === 'OWNER' || resolved.user.role === 'MANAGER'
+          ? await db
+              .select({ id: schema.properties.id })
+              .from(schema.properties)
+              .where(
+                and(
+                  eq(schema.properties.organizationId, resolved.user.organizationId),
+                  isNull(schema.properties.deletedAt)
+                )
+              )
+              .then((properties) => properties.map((property) => property.id))
+          : [];
+      req.user = { ...resolved.user, organizationPropertyIds };
+      req.sessionId = resolved.sessionId;
+      req.authMethod = resolved.authMethod;
+      next();
+    } catch (err) {
+      logServerError('auth.require_auth_failed', err, { req, res });
+      return res.status(500).json({ error: 'Authentication check failed' });
+    }
+  };
+}
+
+export const requireAuth = createRequireAuth();
+
+export function requireRole(...allowedRoles: AuthenticatedRole[]) {
   return (req: AuthRequest, res: Response, next: NextFunction) => {
     if (!req.user) {
       return res.status(401).json({ error: 'Authentication required' });
@@ -316,3 +377,42 @@ export function requireRole(...allowedRoles: AppUserRole[]) {
     next();
   };
 }
+
+export function createRequirePlatformAdmin(
+  getOrganizationSlug: (organizationId: number) => Promise<string | null> = async (organizationId) => {
+    const [organization] = await db
+      .select({ slug: schema.organizations.slug })
+      .from(schema.organizations)
+      .where(eq(schema.organizations.id, organizationId))
+      .limit(1);
+    return organization?.slug ?? null;
+  }
+) {
+  return function requirePlatformAdminMiddleware(req: AuthRequest, res: Response, next: NextFunction) {
+    if (!req.user) {
+      return res.status(401).json({ error: 'Authentication required' });
+    }
+    if (req.user.role !== 'ADMIN') {
+      return res.status(403).json({ error: 'Insufficient permissions for this action' });
+    }
+
+    getOrganizationSlug(req.user.organizationId)
+      .then((organizationSlug) => {
+        if (organizationSlug !== PLATFORM_ORG_SLUG) {
+          return res.status(403).json({ error: 'Insufficient permissions for this action' });
+        }
+        next();
+      })
+      .catch((err) => {
+        logServerError('auth.require_platform_admin_failed', err, {
+          req,
+          res,
+          actorId: req.user?.id,
+          organizationId: req.user?.organizationId,
+        });
+        res.status(500).json({ error: 'Authorization check failed' });
+      });
+  };
+}
+
+export const requirePlatformAdmin = createRequirePlatformAdmin();

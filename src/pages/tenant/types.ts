@@ -27,6 +27,7 @@ export interface TenantPaymentRow {
   id: number;
   invoiceId: number;
   amount: number;
+  source?: 'NORMAL' | 'HISTORICAL_IMPORT' | 'REVERSAL';
   method: string;
   reference: string;
   screenshotUrl?: string | null;
@@ -102,17 +103,6 @@ export interface TenantOverviewResponse {
     phone: string;
     photoUrl?: string | null;
   };
-  pendingLinkRequests?: Array<{
-    id: number;
-    propertyName: string;
-    requestedAt: string | null;
-  }>;
-  availableHostels?: Array<{
-    id: number;
-    name: string;
-    locality: string;
-    city: string;
-  }>;
   tenant: {
     id: number;
     name: string;

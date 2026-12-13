@@ -1,5 +1,6 @@
-import { Router } from 'express';
-import { and, desc, eq, inArray, isNull, ne, or } from 'drizzle-orm';
+import { type Request, type RequestHandler, type Response, Router } from 'express';
+import { and, count, desc, eq, gte, inArray, isNull, lte, ne, or, sql } from 'drizzle-orm';
+import { z } from 'zod';
 import { db, schema } from '../../db/index.ts';
 import {
   getAuthTestingPolicy,
@@ -7,13 +8,18 @@ import {
   isSmsOtpEnabled,
   shouldRequireCurrentPasswordOnUpdate,
 } from '../../lib/authPolicy.ts';
+import { computeNextOtpFailure, DEFAULT_MAX_OTP_ATTEMPTS, evaluateAccountLockout } from '../../lib/otpPolicy.ts';
 import {
   checkRateLimit,
+  EMAIL_CHANGE_OTP_PURPOSE,
   generateSixDigitOtp,
+  getResetOtpHmacKeyring,
+  hashAccountOtp,
   hashPassword,
-  hashToken,
+  PHONE_CHANGE_OTP_PURPOSE,
+  type ResetOtpHmacKeyring,
+  verifyAccountOtp,
   verifyPassword,
-  verifyTokenHash,
 } from '../../lib/security.ts';
 import { sanitizeNotificationPrefs } from '../../lib/studentPortalHelpers.ts';
 import {
@@ -24,11 +30,44 @@ import {
   setOrResetPasswordSchema,
   updateAccountProfileSchema,
   updateNotificationPrefsSchema,
+  updateRentReminderConsentSchema,
 } from '../../lib/validation.ts';
-import { AuthRequest, issueUserSession, requireAuth } from '../../middleware/auth.ts';
-import { logAudit } from '../audit.ts';
+import { revokeFirebaseRefreshTokens } from '../../lib/firebase-admin.ts';
+import {
+  AuthRequest,
+  getCookieOptions,
+  issueUserSession,
+  requireAuth,
+  SESSION_COOKIE_NAME,
+} from '../../middleware/auth.ts';
+import { logAudit, recordAuditTx } from '../audit.ts';
+import { isEmailDeliveryConfigured, sendTransactionalEmail } from '../mailer.ts';
+import { logServerError } from '../safeLogger.ts';
+import { estimateNotificationCampaign, getCandidatePricingCategories, resolveNotificationPricing, subscriptionAllowsPaidNotificationCharge, type NotificationPricingCandidate } from '../notificationCommercePolicy.ts';
+import { createDbOtpGuardStore, formatLockoutResponse, type OtpGuardStore } from '../otpGuard.ts';
+import {
+  canAttachUploadedFileReference,
+  isUploadedFileReference,
+  parseUploadedFileId,
+} from './authorization.ts';
 
-export const accountRouter = Router();
+export interface AccountRouterDeps {
+  otpGuard?: OtpGuardStore;
+  now?: () => Date;
+  env?: NodeJS.ProcessEnv;
+  authMiddleware?: RequestHandler;
+  sendEmail?: typeof sendTransactionalEmail;
+  isEmailConfigured?: (env?: NodeJS.ProcessEnv) => boolean;
+  sendSmsOtp?: (params: { phone: string; code: string }) => Promise<{ sent: boolean }>;
+  revokeFirebaseTokens?: typeof revokeFirebaseRefreshTokens;
+  revokeAllUserSessions?: (userId: number, now: Date) => Promise<void>;
+  issueSession?: typeof issueUserSession;
+  checkEmailConflict?: (email: string, excludeUserId: number) => Promise<boolean>;
+  syncTenantContact?: (params: { userId: number; email?: string; phone?: string; now: Date }) => Promise<void>;
+  verifyUploadedFile?: (fileId: number, user: NonNullable<AuthRequest['user']>) => Promise<boolean>;
+  recordAudit?: typeof logAudit;
+  database?: typeof db;
+}
 
 const SECURITY_LOG_ACTIONS = [
   'PASSWORD_SET',
@@ -38,10 +77,12 @@ const SECURITY_LOG_ACTIONS = [
   'EMAIL_CHANGED',
   'PHONE_CHANGED',
   'OTHER_SESSIONS_REVOKED',
+  'ALL_SESSIONS_REVOKED',
   'ACCOUNT_PROFILE_UPDATED',
   'OWNER_REGISTERED',
   'TENANT_OTP_VERIFIED',
   'NOTIFICATION_PREFS_UPDATED',
+  'RENT_REMINDER_CONSENT_UPDATED',
   'STUDENT_MOVE_OUT_REQUESTED',
 ];
 
@@ -51,604 +92,1484 @@ function normalizePhone10(raw: string): string {
   return digits.slice(-10);
 }
 
-accountRouter.get('/', requireAuth, async (req: AuthRequest, res) => {
-  try {
-    const authUser = req.user!;
-    const [dbUser] = await db
-      .select()
-      .from(schema.users)
-      .where(eq(schema.users.id, authUser.id))
-      .limit(1);
-
-    if (!dbUser) {
-      return res.status(404).json({ error: 'Account not found' });
-    }
-
-    const [sessions, securityLogs] = await Promise.all([
-      db
-        .select()
-        .from(schema.userSessions)
-        .where(and(eq(schema.userSessions.userId, dbUser.id), isNull(schema.userSessions.revokedAt)))
-        .orderBy(desc(schema.userSessions.lastSeenAt))
-        .limit(15),
-      db
-        .select()
-        .from(schema.auditLogs)
-        .where(
-          and(
-            eq(schema.auditLogs.organizationId, dbUser.organizationId),
-            inArray(schema.auditLogs.action, SECURITY_LOG_ACTIONS),
-            or(
-              eq(schema.auditLogs.actorUserId, dbUser.id),
-              and(eq(schema.auditLogs.entityType, 'USER'), eq(schema.auditLogs.entityId, String(dbUser.id)))
-            )
-          )
-        )
-        .orderBy(desc(schema.auditLogs.createdAt))
-        .limit(15),
-    ]);
-
-    return res.json({
-      profile: {
-        id: dbUser.id,
-        name: dbUser.name,
-        email: dbUser.email,
-        phone: dbUser.phone || '',
-        photoUrl: dbUser.photoUrl || null,
-        role: dbUser.role,
-        emailVerified: dbUser.emailVerified,
-        lastLoginAt: dbUser.lastLoginAt,
-        notificationPrefs: sanitizeNotificationPrefs(dbUser.notificationPrefs),
-        pendingEmail: dbUser.pendingEmail || null,
-        pendingPhone: dbUser.pendingPhone || null,
-        hasPassword: Boolean(dbUser.passwordHash),
-        hasGoogleAuth: Boolean(dbUser.uid),
-        signedInWithGoogle: req.authMethod === 'GOOGLE',
-        canResetWithoutCurrentPassword: !shouldRequireCurrentPasswordOnUpdate({
-          hasPassword: Boolean(dbUser.passwordHash),
-          authMethod: req.authMethod,
-        }),
-      },
-      authPolicy: getAuthTestingPolicy(),
-      sessions: sessions.map((s) => ({
-        id: s.id,
-        sessionId: s.sessionId,
-        userAgent: s.userAgent,
-        ipAddress: s.ipAddress,
-        createdAt: s.createdAt,
-        lastSeenAt: s.lastSeenAt,
-        isCurrent: Boolean(req.sessionId && s.sessionId === req.sessionId),
-      })),
-      securityLogs: securityLogs.map((l) => ({
-        id: l.id,
-        action: l.action,
-        entityType: l.entityType,
-        createdAt: l.createdAt,
-      })),
+export function createAccountRouter(deps: AccountRouterDeps = {}) {
+  const router = Router();
+  const database = deps.database ?? db;
+  const otpGuard = deps.otpGuard ?? createDbOtpGuardStore();
+  const getNow = deps.now ?? (() => new Date());
+  const getEnv = () => deps.env ?? process.env;
+  const authMiddleware = deps.authMiddleware ?? requireAuth;
+  const sendEmail = deps.sendEmail ?? sendTransactionalEmail;
+  const checkEmailConfigured = deps.isEmailConfigured ?? isEmailDeliveryConfigured;
+  const revokeFirebaseTokens = deps.revokeFirebaseTokens ?? revokeFirebaseRefreshTokens;
+  const revokeAllUserSessions =
+    deps.revokeAllUserSessions ??
+    (async (userId: number, now: Date) => {
+      await db
+        .update(schema.userSessions)
+        .set({ revokedAt: now })
+        .where(and(eq(schema.userSessions.userId, userId), isNull(schema.userSessions.revokedAt)));
     });
-  } catch (err) {
-    console.error('GET /api/account error:', err);
-    return res.status(500).json({ error: 'Failed to load account settings' });
-  }
-});
-
-accountRouter.patch('/profile', requireAuth, async (req: AuthRequest, res) => {
-  try {
-    const authUser = req.user!;
-    const parsed = updateAccountProfileSchema.safeParse(req.body);
-    if (!parsed.success) {
-      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid profile data' });
-    }
-
-    const [updated] = await db
-      .update(schema.users)
-      .set({
-        name: parsed.data.name,
-        ...(parsed.data.photoUrl !== undefined ? { photoUrl: parsed.data.photoUrl || null } : {}),
-        updatedAt: new Date(),
-      })
-      .where(eq(schema.users.id, authUser.id))
-      .returning();
-
-    if (authUser.role === 'TENANT') {
+  const issueSession = deps.issueSession ?? issueUserSession;
+  const checkEmailConflict =
+    deps.checkEmailConflict ??
+    (async (email: string, excludeUserId: number) => {
+      const [conflict] = await db
+        .select({ id: schema.users.id })
+        .from(schema.users)
+        .where(and(eq(schema.users.email, email), ne(schema.users.id, excludeUserId)))
+        .limit(1);
+      return Boolean(conflict);
+    });
+  const syncTenantContact =
+    deps.syncTenantContact ??
+    (async ({ userId, email, phone, now }) => {
       await db
         .update(schema.tenants)
         .set({
-          name: parsed.data.name,
-          ...(parsed.data.photoUrl !== undefined ? { photoUrl: parsed.data.photoUrl || null } : {}),
-          updatedAt: new Date(),
+          ...(email !== undefined ? { email } : {}),
+          ...(phone !== undefined ? { phone } : {}),
+          updatedAt: now,
         })
-        .where(and(eq(schema.tenants.userId, authUser.id), isNull(schema.tenants.deletedAt)));
-    }
-
-    await logAudit({
-      user: authUser,
-      action: 'ACCOUNT_PROFILE_UPDATED',
-      entityType: 'USER',
-      entityId: authUser.id,
+        .where(and(eq(schema.tenants.userId, userId), isNull(schema.tenants.deletedAt)));
     });
-
-    return res.json({
-      profile: {
-        id: updated.id,
-        name: updated.name,
-        email: updated.email,
-        phone: updated.phone || '',
-        photoUrl: updated.photoUrl || null,
-        role: updated.role,
-      },
+  const verifyUploadedFile =
+    deps.verifyUploadedFile ??
+    (async (fileId: number, user: NonNullable<AuthRequest['user']>) => {
+      const [file] = await db
+        .select({
+          organizationId: schema.uploadedFiles.organizationId,
+          ownerUserId: schema.uploadedFiles.ownerUserId,
+          isPrivate: schema.uploadedFiles.isPrivate,
+          status: schema.uploadedFiles.status,
+          tenantId: schema.uploadedFiles.tenantId,
+        })
+        .from(schema.uploadedFiles)
+        .where(eq(schema.uploadedFiles.id, fileId))
+        .limit(1);
+      return Boolean(file && canAttachUploadedFileReference(user, file));
     });
-  } catch (err) {
-    console.error('PATCH /api/account/profile error:', err);
-    return res.status(500).json({ error: 'Failed to update personal profile' });
-  }
-});
+  const recordAudit = deps.recordAudit ?? logAudit;
 
-accountRouter.post('/change-password', requireAuth, async (req: AuthRequest, res) => {
-  try {
-    const authUser = req.user!;
-    if (!checkRateLimit(`chg-pwd:${authUser.id}`, 10, 15 * 60 * 1000)) {
-      return res.status(429).json({ error: 'Too many password change attempts. Please wait a few minutes.' });
-    }
-
-    const [dbUser] = await db
-      .select()
-      .from(schema.users)
-      .where(eq(schema.users.id, authUser.id))
-      .limit(1);
-
-    if (!dbUser) {
-      return res.status(404).json({ error: 'Account not found' });
-    }
-
-    const requireCurrentPassword = shouldRequireCurrentPasswordOnUpdate({
-      hasPassword: Boolean(dbUser.passwordHash),
-      authMethod: req.authMethod,
+  const clearSessionCookie = (req: Request, res: Response) => {
+    const opts = getCookieOptions(req);
+    res.clearCookie(SESSION_COOKIE_NAME, {
+      httpOnly: opts.httpOnly,
+      sameSite: opts.sameSite,
+      secure: opts.secure,
+      path: '/',
     });
-    const parsed = requireCurrentPassword
-      ? changePasswordSchema.safeParse(req.body)
-      : setOrResetPasswordSchema.safeParse(req.body);
-    if (!parsed.success) {
-      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid password input' });
-    }
+  };
 
-    if (requireCurrentPassword) {
-      if (!dbUser.passwordHash || !verifyPassword(parsed.data.currentPassword || '', dbUser.passwordHash)) {
-        return res.status(400).json({ error: 'Current password is incorrect' });
+  router.get('/', authMiddleware, async (req: AuthRequest, res) => {
+    try {
+      const authUser = req.user!;
+      const [dbUser] = await db
+        .select()
+        .from(schema.users)
+        .where(eq(schema.users.id, authUser.id))
+        .limit(1);
+
+      if (!dbUser) {
+        return res.status(404).json({ error: 'Account not found' });
       }
-    }
 
-    const hadPassword = Boolean(dbUser.passwordHash);
-    const nextVersion = (dbUser.tokenVersion ?? 1) + 1;
-    const [updatedUser] = await db
-      .update(schema.users)
-      .set({
-        passwordHash: hashPassword(parsed.data.newPassword),
-        emailVerified: true,
-        resetTokenHash: null,
-        resetTokenExpiresAt: null,
-        tokenVersion: nextVersion,
-        updatedAt: new Date(),
-      })
-      .where(eq(schema.users.id, dbUser.id))
-      .returning();
-
-    // Revoke all other active sessions while keeping the current session signed in
-    if (req.sessionId) {
-      await db
-        .update(schema.userSessions)
-        .set({ revokedAt: new Date() })
-        .where(
-          and(
-            eq(schema.userSessions.userId, dbUser.id),
-            ne(schema.userSessions.sessionId, req.sessionId),
-            isNull(schema.userSessions.revokedAt)
+      const [sessions, securityLogs, reminderConsentRows] = await Promise.all([
+        db
+          .select()
+          .from(schema.userSessions)
+          .where(and(eq(schema.userSessions.userId, dbUser.id), isNull(schema.userSessions.revokedAt)))
+          .orderBy(desc(schema.userSessions.lastSeenAt))
+          .limit(15),
+        db
+          .select()
+          .from(schema.auditLogs)
+          .where(
+            and(
+              eq(schema.auditLogs.organizationId, dbUser.organizationId),
+              inArray(schema.auditLogs.action, SECURITY_LOG_ACTIONS),
+              or(
+                eq(schema.auditLogs.actorUserId, dbUser.id),
+                and(eq(schema.auditLogs.entityType, 'USER'), eq(schema.auditLogs.entityId, String(dbUser.id)))
+              )
+            )
           )
-        );
-    } else {
-      await db
-        .update(schema.userSessions)
-        .set({ revokedAt: new Date() })
-        .where(and(eq(schema.userSessions.userId, dbUser.id), isNull(schema.userSessions.revokedAt)));
+          .orderBy(desc(schema.auditLogs.createdAt))
+          .limit(15),
+        dbUser.role === 'TENANT'
+          ? db
+              .select({
+                email: schema.tenants.emailNotificationConsent,
+                whatsapp: schema.tenants.whatsappNotificationConsent,
+              })
+              .from(schema.tenants)
+              .where(
+                and(
+                  eq(schema.tenants.userId, dbUser.id),
+                  eq(schema.tenants.organizationId, dbUser.organizationId),
+                  inArray(schema.tenants.status, ['ACTIVE', 'NOTICE']),
+                  isNull(schema.tenants.deletedAt)
+                )
+              )
+              .orderBy(desc(schema.tenants.updatedAt))
+              .limit(1)
+          : Promise.resolve([]),
+      ]);
+
+      return res.json({
+        profile: {
+          id: dbUser.id,
+          name: dbUser.name,
+          email: dbUser.email,
+          phone: dbUser.phone || '',
+          photoUrl: dbUser.photoUrl || null,
+          role: dbUser.role,
+          emailVerified: dbUser.emailVerified,
+          lastLoginAt: dbUser.lastLoginAt,
+          notificationPrefs: sanitizeNotificationPrefs(dbUser.notificationPrefs),
+          rentReminderConsent:
+            reminderConsentRows.length > 0
+              ? reminderConsentRows[0]
+              : { email: false, whatsapp: false },
+          pendingEmail: dbUser.pendingEmail || null,
+          pendingPhone: dbUser.pendingPhone || null,
+          hasPassword: Boolean(dbUser.passwordHash),
+          hasGoogleAuth: Boolean(dbUser.uid),
+          signedInWithGoogle: req.authMethod === 'GOOGLE',
+          canResetWithoutCurrentPassword: !shouldRequireCurrentPasswordOnUpdate({
+            hasPassword: Boolean(dbUser.passwordHash),
+            authMethod: req.authMethod,
+          }),
+        },
+        authPolicy: getAuthTestingPolicy(getEnv()),
+        sessions: sessions.map((s) => ({
+          id: s.id,
+          sessionId: s.sessionId,
+          userAgent: s.userAgent,
+          ipAddress: s.ipAddress,
+          createdAt: s.createdAt,
+          lastSeenAt: s.lastSeenAt,
+          isCurrent: Boolean(req.sessionId && s.sessionId === req.sessionId),
+        })),
+        securityLogs: securityLogs.map((l) => ({
+          id: l.id,
+          action: l.action,
+          entityType: l.entityType,
+          createdAt: l.createdAt,
+        })),
+      });
+    } catch (err) {
+      logServerError('account.get_failed', err, {
+        req,
+        res,
+        actorId: req.user?.id,
+        organizationId: req.user?.organizationId,
+      });
+      return res.status(500).json({ error: 'Failed to load account settings' });
     }
+  });
 
-    const sessionResult = await issueUserSession(
-      req,
-      res,
-      {
-        id: updatedUser.id,
-        organizationId: updatedUser.organizationId,
-        role: authUser.role,
-        tokenVersion: updatedUser.tokenVersion ?? 1,
-      },
-      req.sessionId
-    );
+  router.patch('/profile', authMiddleware, async (req: AuthRequest, res) => {
+    try {
+      const authUser = req.user!;
+      const parsed = updateAccountProfileSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid profile data' });
+      }
 
-    await logAudit({
-      user: authUser,
-      action: !hadPassword ? 'PASSWORD_SET' : req.authMethod === 'GOOGLE' ? 'PASSWORD_RESET' : 'PASSWORD_CHANGED',
-      entityType: 'USER',
-      entityId: dbUser.id,
-    });
+      let photoFileId: number | null = null;
+      if (isUploadedFileReference(parsed.data.photoUrl)) {
+        photoFileId = parseUploadedFileId(parsed.data.photoUrl);
+        if (photoFileId === null) {
+          return res.status(400).json({ error: 'Invalid profile photo file URL' });
+        }
+        if (deps.verifyUploadedFile) {
+          const allowed = await verifyUploadedFile(photoFileId, authUser);
+          if (!allowed) {
+            return res.status(403).json({ error: 'You can only assign your own ready uploaded profile photos' });
+          }
+        }
+      }
 
-    return res.json({
-      ok: true,
-      message: !hadPassword
-        ? 'Account password created. You can now sign in with Google or your password.'
-        : 'Password updated and other devices have been logged out.',
-      token: sessionResult.cookieOnly ? undefined : sessionResult.token,
-      cookieOnly: sessionResult.cookieOnly,
-    });
-  } catch (err) {
-    console.error('POST /api/account/change-password error:', err);
-    return res.status(500).json({ error: 'Failed to change password' });
-  }
-});
+      const txResult = await database.transaction(async (tx) => {
+        if (photoFileId !== null && !deps.verifyUploadedFile) {
+          const [photoFile] = await tx
+            .select()
+            .from(schema.uploadedFiles)
+            .where(eq(schema.uploadedFiles.id, photoFileId))
+            .for('update')
+            .limit(1);
+          if (!photoFile || !canAttachUploadedFileReference(authUser, photoFile)) {
+            return { denied: true as const };
+          }
+        }
 
-accountRouter.post('/email-change/request', requireAuth, async (req: AuthRequest, res) => {
-  try {
-    const authUser = req.user!;
-    if (!checkRateLimit(`chg-email:${authUser.id}`, 8, 15 * 60 * 1000)) {
-      return res.status(429).json({ error: 'Too many email change requests. Try again shortly.' });
+        const [updated] = await tx
+          .update(schema.users)
+          .set({
+            name: parsed.data.name,
+            ...(parsed.data.photoUrl !== undefined ? { photoUrl: parsed.data.photoUrl || null } : {}),
+            updatedAt: getNow(),
+          })
+          .where(eq(schema.users.id, authUser.id))
+          .returning();
+
+        if (!updated) {
+          return { notFound: true as const };
+        }
+
+        if (authUser.role === 'TENANT') {
+          await tx
+            .update(schema.tenants)
+            .set({
+              name: parsed.data.name,
+              ...(parsed.data.photoUrl !== undefined ? { photoUrl: parsed.data.photoUrl || null } : {}),
+              updatedAt: getNow(),
+            })
+            .where(and(eq(schema.tenants.userId, authUser.id), isNull(schema.tenants.deletedAt)));
+        }
+
+        if (deps.recordAudit) {
+          await recordAudit({
+            user: authUser,
+            action: 'ACCOUNT_PROFILE_UPDATED',
+            entityType: 'USER',
+            entityId: authUser.id,
+          });
+        } else {
+          await recordAuditTx(tx, {
+            organizationId: authUser.organizationId,
+            actorUserId: authUser.id,
+            actorName: authUser.name,
+            actorRole: authUser.role,
+            action: 'ACCOUNT_PROFILE_UPDATED',
+            entityType: 'USER',
+            entityId: authUser.id,
+          });
+        }
+
+        return { updated };
+      });
+
+      if ('denied' in txResult && txResult.denied) {
+        return res.status(403).json({ error: 'You can only assign your own ready uploaded profile photos' });
+      }
+      if ('notFound' in txResult && txResult.notFound) {
+        return res.status(404).json({ error: 'Account not found' });
+      }
+      const { updated } = txResult;
+
+      return res.json({
+        profile: {
+          id: updated.id,
+          name: updated.name,
+          email: updated.email,
+          phone: updated.phone || '',
+          photoUrl: updated.photoUrl || null,
+          role: updated.role,
+        },
+      });
+    } catch (err) {
+      logServerError('account.profile_update_failed', err, {
+        req,
+        res,
+        actorId: req.user?.id,
+        organizationId: req.user?.organizationId,
+      });
+      return res.status(500).json({ error: 'Failed to update personal profile' });
     }
+  });
 
-    const parsed = requestEmailChangeSchema.safeParse(req.body);
-    if (!parsed.success) {
-      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid email request' });
-    }
+  router.post('/change-password', authMiddleware, async (req: AuthRequest, res) => {
+    try {
+      const authUser = req.user!;
+      if (!(await checkRateLimit(`chg-pwd:${authUser.id}`, 10, 15 * 60 * 1000))) {
+        return res.status(429).json({ error: 'Too many password change attempts. Please wait a few minutes.' });
+      }
 
-    const nextEmail = parsed.data.newEmail.trim().toLowerCase();
-    const [dbUser] = await db.select().from(schema.users).where(eq(schema.users.id, authUser.id)).limit(1);
-    if (!dbUser) return res.status(404).json({ error: 'Account not found' });
+      const [dbUser] = await db
+        .select()
+        .from(schema.users)
+        .where(eq(schema.users.id, authUser.id))
+        .limit(1);
 
-    if (dbUser.passwordHash && !verifyPassword(parsed.data.currentPassword || '', dbUser.passwordHash)) {
-      return res.status(400).json({ error: 'Current password is incorrect' });
-    }
-    if (nextEmail === dbUser.email.toLowerCase()) {
-      return res.status(400).json({ error: 'New email is the same as your current email' });
-    }
+      if (!dbUser) {
+        return res.status(404).json({ error: 'Account not found' });
+      }
 
-    const [conflict] = await db
-      .select({ id: schema.users.id })
-      .from(schema.users)
-      .where(and(eq(schema.users.email, nextEmail), ne(schema.users.id, dbUser.id)))
-      .limit(1);
-    if (conflict) {
-      return res.status(409).json({ error: 'That email address is already registered to another account' });
-    }
+      const requireCurrentPassword = shouldRequireCurrentPasswordOnUpdate({
+        hasPassword: Boolean(dbUser.passwordHash),
+        authMethod: req.authMethod,
+      });
+      const parsed = requireCurrentPassword
+        ? changePasswordSchema.safeParse(req.body)
+        : setOrResetPasswordSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid password input' });
+      }
 
-    if (!isEmailVerificationEnabled()) {
-      await db
+      if (requireCurrentPassword) {
+        if (!dbUser.passwordHash || !verifyPassword(parsed.data.currentPassword || '', dbUser.passwordHash)) {
+          return res.status(400).json({ error: 'Current password is incorrect' });
+        }
+      }
+
+      const hadPassword = Boolean(dbUser.passwordHash);
+      if (dbUser.uid) {
+        const firebaseRevocation = await revokeFirebaseTokens(dbUser.uid);
+        if (!firebaseRevocation.ok) {
+          return res.status(503).json({
+            code: 'FIREBASE_REVOCATION_FAILED',
+            error: 'Could not revoke Firebase credentials. The password was not changed.',
+          });
+        }
+      }
+
+      const nextVersion = (dbUser.tokenVersion ?? 1) + 1;
+      const [updatedUser] = await db
         .update(schema.users)
         .set({
+          passwordHash: hashPassword(parsed.data.newPassword),
+          emailVerified: true,
+          resetTokenHash: null,
+          resetTokenExpiresAt: null,
+          tokenVersion: nextVersion,
+          updatedAt: getNow(),
+        })
+        .where(eq(schema.users.id, dbUser.id))
+        .returning();
+
+      // Revoke all other active sessions while keeping the current session signed in
+      if (req.sessionId) {
+        await db
+          .update(schema.userSessions)
+          .set({ revokedAt: getNow() })
+          .where(
+            and(
+              eq(schema.userSessions.userId, dbUser.id),
+              ne(schema.userSessions.sessionId, req.sessionId),
+              isNull(schema.userSessions.revokedAt)
+            )
+          );
+      } else {
+        await revokeAllUserSessions(dbUser.id, getNow());
+      }
+
+      const sessionResult = await issueSession(
+        req,
+        res,
+        {
+          id: updatedUser.id,
+          organizationId: updatedUser.organizationId,
+          role: authUser.role,
+          tokenVersion: updatedUser.tokenVersion ?? 1,
+        },
+        req.sessionId,
+        req.authMethod
+      );
+
+      await recordAudit({
+        user: authUser,
+        action: !hadPassword ? 'PASSWORD_SET' : req.authMethod === 'GOOGLE' ? 'PASSWORD_RESET' : 'PASSWORD_CHANGED',
+        entityType: 'USER',
+        entityId: dbUser.id,
+      });
+
+      return res.json({
+        ok: true,
+        message: !hadPassword
+          ? 'Account password created. You can now sign in with Google or your password.'
+          : 'Password updated and other devices have been logged out.',
+        token: sessionResult.cookieOnly ? undefined : sessionResult.token,
+        cookieOnly: sessionResult.cookieOnly,
+      });
+    } catch (err) {
+      logServerError('account.change_password_failed', err, {
+        req,
+        res,
+        actorId: req.user?.id,
+        organizationId: req.user?.organizationId,
+      });
+      return res.status(500).json({ error: 'Failed to change password' });
+    }
+  });
+
+  router.post('/email-change/request', authMiddleware, async (req: AuthRequest, res) => {
+    try {
+      const authUser = req.user!;
+      if (!(await otpGuard.checkRateLimit(`chg-email:${authUser.id}`, 8, 15 * 60 * 1000))) {
+        res.setHeader('Retry-After', '900');
+        return res.status(429).json({
+          code: 'RATE_LIMITED',
+          error: 'Too many email change requests. Try again shortly.',
+          retryAfterSeconds: 900,
+        });
+      }
+
+      const parsed = requestEmailChangeSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid email request' });
+      }
+
+      const nextEmail = parsed.data.newEmail.trim().toLowerCase();
+      const env = getEnv();
+      const emailVerificationEnabled = isEmailVerificationEnabled(env);
+      const shouldSendEmail = Boolean(
+        deps.sendEmail || checkEmailConfigured(env) || env.NODE_ENV === 'production'
+      );
+      let otpKeyring: ResetOtpHmacKeyring | undefined;
+      if (emailVerificationEnabled) {
+        try {
+          otpKeyring = getResetOtpHmacKeyring(env);
+        } catch (err) {
+          logServerError('account.email_change_otp_config_invalid', err, {
+            req,
+            res,
+            actorId: authUser.id,
+            organizationId: authUser.organizationId,
+          });
+          return res.status(503).json({ error: 'Email verification is temporarily unavailable. Please contact support.' });
+        }
+        if (env.NODE_ENV === 'production' && !deps.sendEmail && !checkEmailConfigured(env)) {
+          return res.status(503).json({ error: 'Verification email delivery is unavailable. Please contact support.' });
+        }
+      }
+      const currentNow = getNow();
+      const conflictExists = await checkEmailConflict(nextEmail, authUser.id);
+
+      const outcome = await otpGuard.withLockedUser({ kind: 'id', userId: authUser.id }, async (dbUser, updateUser) => {
+        if (!dbUser) return { kind: 'NOT_FOUND' as const };
+
+        if (dbUser.passwordHash && !verifyPassword(parsed.data.currentPassword || '', dbUser.passwordHash)) {
+          return { kind: 'BAD_PASSWORD' as const };
+        }
+        if (nextEmail === dbUser.email.toLowerCase()) {
+          return { kind: 'SAME_EMAIL' as const };
+        }
+        if (conflictExists) {
+          return { kind: 'CONFLICT' as const };
+        }
+
+        if (!emailVerificationEnabled) {
+          await updateUser({
+            email: nextEmail,
+            emailVerified: true,
+            pendingEmail: null,
+            pendingEmailCodeHash: null,
+            pendingEmailExpiresAt: null,
+            pendingEmailFailedAttempts: 0,
+            pendingEmailLockedUntil: null,
+          });
+          return { kind: 'DIRECT_UPDATED' as const, role: dbUser.role, userId: dbUser.id };
+        }
+
+        const lockout = evaluateAccountLockout({
+          failedAttempts: dbUser.pendingEmailFailedAttempts,
+          lockedUntil: dbUser.pendingEmailLockedUntil,
+          now: currentNow,
+        });
+        if (lockout.locked) {
+          return { kind: 'LOCKED' as const, retryAfterSeconds: lockout.retryAfterSeconds };
+        }
+
+        const code = generateSixDigitOtp();
+        const codeHash = hashAccountOtp(
+          { userId: dbUser.id, otp: code, purpose: EMAIL_CHANGE_OTP_PURPOSE },
+          otpKeyring!
+        );
+        await updateUser({
+          pendingEmail: nextEmail,
+          pendingEmailCodeHash: codeHash,
+          pendingEmailExpiresAt: new Date(currentNow.getTime() + 15 * 60 * 1000),
+          pendingEmailFailedAttempts: 0,
+          pendingEmailLockedUntil: null,
+        });
+        return { kind: 'PENDING_SENT' as const, userId: dbUser.id, code, codeHash };
+      });
+
+      if (outcome.kind === 'NOT_FOUND') return res.status(404).json({ error: 'Account not found' });
+      if (outcome.kind === 'BAD_PASSWORD') return res.status(400).json({ error: 'Current password is incorrect' });
+      if (outcome.kind === 'SAME_EMAIL') return res.status(400).json({ error: 'New email is the same as your current email' });
+      if (outcome.kind === 'CONFLICT') {
+        return res.status(409).json({ error: 'That email address is already registered to another account' });
+      }
+      if (outcome.kind === 'LOCKED') {
+        return formatLockoutResponse(
+          res,
+          outcome.retryAfterSeconds,
+          'Too many failed email verification attempts. Please wait before requesting a new code.'
+        );
+      }
+
+      if (outcome.kind === 'DIRECT_UPDATED') {
+        if (outcome.role === 'TENANT') {
+          await syncTenantContact({ userId: outcome.userId, email: nextEmail, now: currentNow });
+        }
+        await recordAudit({
+          user: authUser,
+          action: 'EMAIL_CHANGED',
+          entityType: 'USER',
+          entityId: outcome.userId,
+          metadata: { method: 'direct' },
+        });
+        return res.json({
+          ok: true,
+          directUpdate: true,
           email: nextEmail,
+          message: 'Email address updated.',
+        });
+      }
+
+      if (shouldSendEmail) {
+        const delivery = await sendEmail({
+          to: nextEmail,
+          subject: 'Confirm your new PGDesk email address',
+          text: `Your email change verification code is ${outcome.code}. It expires in 15 minutes.`,
+          html: `<p>Your PGDesk email change verification code is <strong>${outcome.code}</strong>.</p><p>It expires in 15 minutes.</p>`,
+        });
+        if (!delivery.sent) {
+          await otpGuard.withLockedUser({ kind: 'id', userId: outcome.userId }, async (u, updateUser) => {
+            if (u && u.pendingEmailCodeHash === outcome.codeHash) {
+              await updateUser({
+                pendingEmail: null,
+                pendingEmailCodeHash: null,
+                pendingEmailExpiresAt: null,
+              });
+            }
+          });
+          logServerError('account.email_change_delivery_failed', undefined, {
+            req,
+            res,
+            actorId: authUser.id,
+            organizationId: authUser.organizationId,
+          });
+          return res.status(503).json({
+            error: 'Verification email could not be delivered right now. Please try again later.',
+          });
+        }
+      }
+
+      return res.json({
+        ok: true,
+        pendingEmail: nextEmail,
+        message: `A 6-digit verification code has been sent to ${nextEmail}. Enter it below to confirm your new email.`,
+      });
+    } catch (err) {
+      logServerError('account.email_change_request_failed', err, {
+        req,
+        res,
+        actorId: req.user?.id,
+        organizationId: req.user?.organizationId,
+      });
+      return res.status(500).json({ error: 'Failed to update email address' });
+    }
+  });
+
+  router.post('/email-change/confirm', authMiddleware, async (req: AuthRequest, res) => {
+    try {
+      const env = getEnv();
+      if (!isEmailVerificationEnabled(env)) {
+        return res.status(410).json({ error: 'Email verification is disabled during testing.' });
+      }
+      const authUser = req.user!;
+      let otpKeyring: ResetOtpHmacKeyring;
+      try {
+        otpKeyring = getResetOtpHmacKeyring(env);
+      } catch (err) {
+        logServerError('account.email_change_confirm_otp_config_invalid', err, {
+          req,
+          res,
+          actorId: authUser.id,
+          organizationId: authUser.organizationId,
+        });
+        return res.status(503).json({ error: 'Email verification is temporarily unavailable. Please contact support.' });
+      }
+      if (!(await otpGuard.checkRateLimit(`confirm-email-acct:${authUser.id}`, 10, 15 * 60 * 1000))) {
+        return formatLockoutResponse(
+          res,
+          900,
+          'Too many email verification attempts. Please wait before trying again.'
+        );
+      }
+
+      const parsed = confirmCodeSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Enter the 6-digit code' });
+      }
+
+      const currentNow = getNow();
+      const outcome = await otpGuard.withLockedUser({ kind: 'id', userId: authUser.id }, async (dbUser, updateUser) => {
+        if (!dbUser) {
+          return { kind: 'INVALID' as const };
+        }
+
+        const lockout = evaluateAccountLockout({
+          failedAttempts: dbUser.pendingEmailFailedAttempts,
+          lockedUntil: dbUser.pendingEmailLockedUntil,
+          now: currentNow,
+        });
+        if (lockout.locked) {
+          return { kind: 'LOCKED' as const, retryAfterSeconds: lockout.retryAfterSeconds };
+        }
+
+        if (
+          (!dbUser.pendingEmailCodeHash || !dbUser.pendingEmail) &&
+          (dbUser.pendingEmailFailedAttempts ?? 0) >= DEFAULT_MAX_OTP_ATTEMPTS
+        ) {
+          return { kind: 'INVALID' as const };
+        }
+
+        const isCodeValid = Boolean(
+          dbUser.pendingEmail &&
+            dbUser.pendingEmailCodeHash &&
+            dbUser.pendingEmailExpiresAt &&
+            dbUser.pendingEmailExpiresAt.getTime() >= currentNow.getTime() &&
+            verifyAccountOtp(
+              {
+                userId: dbUser.id,
+                otp: parsed.data.code,
+                storedHash: dbUser.pendingEmailCodeHash,
+                purpose: EMAIL_CHANGE_OTP_PURPOSE,
+              },
+              otpKeyring
+            )
+        );
+        if (!isCodeValid) {
+          const failure = computeNextOtpFailure({
+            failedAttempts: dbUser.pendingEmailFailedAttempts,
+            now: currentNow,
+          });
+          await updateUser({
+            pendingEmailFailedAttempts: failure.failedAttempts,
+            pendingEmailLockedUntil: failure.lockedUntil,
+            ...(failure.invalidateCode
+              ? { pendingEmail: null, pendingEmailCodeHash: null, pendingEmailExpiresAt: null }
+              : {}),
+          });
+          if (failure.retryAfterSeconds > 0) {
+            return { kind: 'LOCKED' as const, retryAfterSeconds: failure.retryAfterSeconds };
+          }
+          return { kind: 'INVALID' as const };
+        }
+
+        const newEmail = dbUser.pendingEmail!;
+        await updateUser({
+          email: newEmail,
           emailVerified: true,
           pendingEmail: null,
           pendingEmailCodeHash: null,
           pendingEmailExpiresAt: null,
-          updatedAt: new Date(),
-        })
-        .where(eq(schema.users.id, dbUser.id));
+          pendingEmailFailedAttempts: 0,
+          pendingEmailLockedUntil: null,
+        });
+        return { kind: 'SUCCESS' as const, newEmail, role: dbUser.role, userId: dbUser.id };
+      });
 
-      if (dbUser.role === 'TENANT') {
-        await db
-          .update(schema.tenants)
-          .set({ email: nextEmail, updatedAt: new Date() })
-          .where(and(eq(schema.tenants.userId, dbUser.id), isNull(schema.tenants.deletedAt)));
+      if (outcome.kind === 'LOCKED') {
+        return formatLockoutResponse(
+          res,
+          outcome.retryAfterSeconds,
+          'Too many incorrect verification attempts. Please wait before trying again.'
+        );
+      }
+      if (outcome.kind === 'INVALID') {
+        return res.status(400).json({ error: 'Invalid or expired verification code' });
       }
 
-      await logAudit({
+      if (outcome.role === 'TENANT') {
+        await syncTenantContact({ userId: outcome.userId, email: outcome.newEmail, now: currentNow });
+      }
+
+      await recordAudit({
         user: authUser,
         action: 'EMAIL_CHANGED',
         entityType: 'USER',
-        entityId: dbUser.id,
-        metadata: { newEmail: nextEmail },
+        entityId: outcome.userId,
+        metadata: { method: 'otp' },
       });
+
+      return res.json({ ok: true, email: outcome.newEmail, message: 'Email address verified and updated.' });
+    } catch (err) {
+      logServerError('account.email_change_confirm_failed', err, {
+        req,
+        res,
+        actorId: req.user?.id,
+        organizationId: req.user?.organizationId,
+      });
+      return res.status(500).json({ error: 'Failed to verify new email address' });
+    }
+  });
+
+  router.post('/phone-change/request', authMiddleware, async (req: AuthRequest, res) => {
+    try {
+      const authUser = req.user!;
+      if (!(await otpGuard.checkRateLimit(`chg-phone:${authUser.id}`, 8, 15 * 60 * 1000))) {
+        res.setHeader('Retry-After', '900');
+        return res.status(429).json({
+          code: 'RATE_LIMITED',
+          error: 'Too many mobile change requests. Try again shortly.',
+          retryAfterSeconds: 900,
+        });
+      }
+
+      const parsed = requestPhoneChangeSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid mobile number' });
+      }
+
+      const nextPhone = normalizePhone10(parsed.data.newPhone);
+      const env = getEnv();
+      const smsOtpEnabled = isSmsOtpEnabled(env);
+      let otpKeyring: ResetOtpHmacKeyring | undefined;
+      if (smsOtpEnabled) {
+        try {
+          otpKeyring = getResetOtpHmacKeyring(env);
+        } catch (err) {
+          logServerError('account.phone_change_otp_config_invalid', err, {
+            req,
+            res,
+            actorId: authUser.id,
+            organizationId: authUser.organizationId,
+          });
+          return res.status(503).json({ error: 'SMS OTP verification is temporarily unavailable. Please contact support.' });
+        }
+        if (env.NODE_ENV === 'production' && !deps.sendSmsOtp) {
+          return res.status(503).json({
+            error: 'SMS OTP verification delivery is not configured. Please contact support.',
+          });
+        }
+      }
+      const currentNow = getNow();
+
+      const outcome = await otpGuard.withLockedUser({ kind: 'id', userId: authUser.id }, async (dbUser, updateUser) => {
+        if (!dbUser) return { kind: 'NOT_FOUND' as const };
+
+        if (dbUser.passwordHash && !verifyPassword(parsed.data.currentPassword || '', dbUser.passwordHash)) {
+          return { kind: 'BAD_PASSWORD' as const };
+        }
+        if (nextPhone === normalizePhone10(dbUser.phone || '')) {
+          return { kind: 'SAME_PHONE' as const };
+        }
+
+        if (!smsOtpEnabled) {
+          await updateUser({
+            phone: nextPhone,
+            pendingPhone: null,
+            pendingPhoneCodeHash: null,
+            pendingPhoneExpiresAt: null,
+            pendingPhoneFailedAttempts: 0,
+            pendingPhoneLockedUntil: null,
+          });
+          return { kind: 'DIRECT_UPDATED' as const, role: dbUser.role, userId: dbUser.id };
+        }
+
+        const lockout = evaluateAccountLockout({
+          failedAttempts: dbUser.pendingPhoneFailedAttempts,
+          lockedUntil: dbUser.pendingPhoneLockedUntil,
+          now: currentNow,
+        });
+        if (lockout.locked) {
+          return { kind: 'LOCKED' as const, retryAfterSeconds: lockout.retryAfterSeconds };
+        }
+
+        const code = generateSixDigitOtp();
+        const codeHash = hashAccountOtp(
+          { userId: dbUser.id, otp: code, purpose: PHONE_CHANGE_OTP_PURPOSE },
+          otpKeyring!
+        );
+        await updateUser({
+          pendingPhone: nextPhone,
+          pendingPhoneCodeHash: codeHash,
+          pendingPhoneExpiresAt: new Date(currentNow.getTime() + 15 * 60 * 1000),
+          pendingPhoneFailedAttempts: 0,
+          pendingPhoneLockedUntil: null,
+        });
+        return { kind: 'PENDING_SENT' as const, userId: dbUser.id, code, codeHash };
+      });
+
+      if (outcome.kind === 'NOT_FOUND') return res.status(404).json({ error: 'Account not found' });
+      if (outcome.kind === 'BAD_PASSWORD') return res.status(400).json({ error: 'Current password is incorrect' });
+      if (outcome.kind === 'SAME_PHONE') {
+        return res.status(400).json({ error: 'New mobile number is the same as your current number' });
+      }
+      if (outcome.kind === 'LOCKED') {
+        return formatLockoutResponse(
+          res,
+          outcome.retryAfterSeconds,
+          'Too many failed SMS verification attempts. Please wait before requesting a new code.'
+        );
+      }
+
+      if (outcome.kind === 'DIRECT_UPDATED') {
+        if (outcome.role === 'TENANT') {
+          await syncTenantContact({ userId: outcome.userId, phone: nextPhone, now: currentNow });
+        }
+        await recordAudit({
+          user: authUser,
+          action: 'PHONE_CHANGED',
+          entityType: 'USER',
+          entityId: outcome.userId,
+          metadata: { method: 'direct' },
+        });
+        return res.json({
+          ok: true,
+          directUpdate: true,
+          phone: nextPhone,
+          message: 'Mobile number updated.',
+        });
+      }
+
+      if (deps.sendSmsOtp || env.NODE_ENV === 'production') {
+        const delivery = deps.sendSmsOtp
+          ? await deps.sendSmsOtp({ phone: nextPhone, code: outcome.code })
+          : { sent: false };
+        if (!delivery.sent) {
+          await otpGuard.withLockedUser({ kind: 'id', userId: outcome.userId }, async (u, updateUser) => {
+            if (u && u.pendingPhoneCodeHash === outcome.codeHash) {
+              await updateUser({
+                pendingPhone: null,
+                pendingPhoneCodeHash: null,
+                pendingPhoneExpiresAt: null,
+              });
+            }
+          });
+          return res.status(503).json({
+            error: 'SMS verification code could not be delivered right now. Please try again later.',
+          });
+        }
+      }
 
       return res.json({
         ok: true,
-        directUpdate: true,
-        email: nextEmail,
-        message: 'Email address updated.',
+        pendingPhone: nextPhone,
+        message: `A 6-digit verification code has been sent to +91 ${nextPhone}. Enter it below to confirm your new number.`,
       });
+    } catch (err) {
+      logServerError('account.phone_change_request_failed', err, {
+        req,
+        res,
+        actorId: req.user?.id,
+        organizationId: req.user?.organizationId,
+      });
+      return res.status(500).json({ error: 'Failed to update mobile number' });
     }
+  });
 
-    const code = generateSixDigitOtp();
-    await db
-      .update(schema.users)
-      .set({
-        pendingEmail: nextEmail,
-        pendingEmailCodeHash: hashToken(code),
-        pendingEmailExpiresAt: new Date(Date.now() + 15 * 60 * 1000),
-        updatedAt: new Date(),
-      })
-      .where(eq(schema.users.id, dbUser.id));
+  router.post('/phone-change/confirm', authMiddleware, async (req: AuthRequest, res) => {
+    try {
+      const env = getEnv();
+      if (!isSmsOtpEnabled(env)) {
+        return res.status(410).json({ error: 'SMS OTP verification is disabled during testing.' });
+      }
+      const authUser = req.user!;
+      let otpKeyring: ResetOtpHmacKeyring;
+      try {
+        otpKeyring = getResetOtpHmacKeyring(env);
+      } catch (err) {
+        logServerError('account.phone_change_confirm_otp_config_invalid', err, {
+          req,
+          res,
+          actorId: authUser.id,
+          organizationId: authUser.organizationId,
+        });
+        return res.status(503).json({ error: 'SMS OTP verification is temporarily unavailable. Please contact support.' });
+      }
+      if (!(await otpGuard.checkRateLimit(`confirm-phone-acct:${authUser.id}`, 10, 15 * 60 * 1000))) {
+        return formatLockoutResponse(
+          res,
+          900,
+          'Too many SMS verification attempts. Please wait before trying again.'
+        );
+      }
 
-    return res.json({
-      ok: true,
-      pendingEmail: nextEmail,
-      message: `A 6-digit verification code has been sent to ${nextEmail}. Enter it below to confirm your new email.`,
-    });
-  } catch (err) {
-    console.error('POST /api/account/email-change/request error:', err);
-    return res.status(500).json({ error: 'Failed to update email address' });
-  }
-});
+      const parsed = confirmCodeSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Enter the 6-digit code' });
+      }
 
-accountRouter.post('/email-change/confirm', requireAuth, async (req: AuthRequest, res) => {
-  try {
-    if (!isEmailVerificationEnabled()) {
-      return res.status(410).json({ error: 'Email verification is disabled during testing.' });
-    }
-    const authUser = req.user!;
-    const parsed = confirmCodeSchema.safeParse(req.body);
-    if (!parsed.success) {
-      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Enter the 6-digit code' });
-    }
+      const currentNow = getNow();
+      const outcome = await otpGuard.withLockedUser({ kind: 'id', userId: authUser.id }, async (dbUser, updateUser) => {
+        if (!dbUser) {
+          return { kind: 'INVALID' as const };
+        }
 
-    const [dbUser] = await db.select().from(schema.users).where(eq(schema.users.id, authUser.id)).limit(1);
-    if (
-      !dbUser ||
-      !dbUser.pendingEmail ||
-      !dbUser.pendingEmailCodeHash ||
-      !dbUser.pendingEmailExpiresAt ||
-      dbUser.pendingEmailExpiresAt.getTime() < Date.now() ||
-      !verifyTokenHash(parsed.data.code, dbUser.pendingEmailCodeHash)
-    ) {
-      return res.status(400).json({ error: 'Invalid or expired verification code' });
-    }
+        const lockout = evaluateAccountLockout({
+          failedAttempts: dbUser.pendingPhoneFailedAttempts,
+          lockedUntil: dbUser.pendingPhoneLockedUntil,
+          now: currentNow,
+        });
+        if (lockout.locked) {
+          return { kind: 'LOCKED' as const, retryAfterSeconds: lockout.retryAfterSeconds };
+        }
 
-    const newEmail = dbUser.pendingEmail;
-    await db
-      .update(schema.users)
-      .set({
-        email: newEmail,
-        emailVerified: true,
-        pendingEmail: null,
-        pendingEmailCodeHash: null,
-        pendingEmailExpiresAt: null,
-        updatedAt: new Date(),
-      })
-      .where(eq(schema.users.id, dbUser.id));
+        if (
+          (!dbUser.pendingPhoneCodeHash || !dbUser.pendingPhone) &&
+          (dbUser.pendingPhoneFailedAttempts ?? 0) >= DEFAULT_MAX_OTP_ATTEMPTS
+        ) {
+          return { kind: 'INVALID' as const };
+        }
 
-    if (dbUser.role === 'TENANT') {
-      await db
-        .update(schema.tenants)
-        .set({ email: newEmail, updatedAt: new Date() })
-        .where(and(eq(schema.tenants.userId, dbUser.id), isNull(schema.tenants.deletedAt)));
-    }
+        const isCodeValid = Boolean(
+          dbUser.pendingPhone &&
+            dbUser.pendingPhoneCodeHash &&
+            dbUser.pendingPhoneExpiresAt &&
+            dbUser.pendingPhoneExpiresAt.getTime() >= currentNow.getTime() &&
+            verifyAccountOtp(
+              {
+                userId: dbUser.id,
+                otp: parsed.data.code,
+                storedHash: dbUser.pendingPhoneCodeHash,
+                purpose: PHONE_CHANGE_OTP_PURPOSE,
+              },
+              otpKeyring
+            )
+        );
+        if (!isCodeValid) {
+          const failure = computeNextOtpFailure({
+            failedAttempts: dbUser.pendingPhoneFailedAttempts,
+            now: currentNow,
+          });
+          await updateUser({
+            pendingPhoneFailedAttempts: failure.failedAttempts,
+            pendingPhoneLockedUntil: failure.lockedUntil,
+            ...(failure.invalidateCode
+              ? { pendingPhone: null, pendingPhoneCodeHash: null, pendingPhoneExpiresAt: null }
+              : {}),
+          });
+          if (failure.retryAfterSeconds > 0) {
+            return { kind: 'LOCKED' as const, retryAfterSeconds: failure.retryAfterSeconds };
+          }
+          return { kind: 'INVALID' as const };
+        }
 
-    await logAudit({
-      user: authUser,
-      action: 'EMAIL_CHANGED',
-      entityType: 'USER',
-      entityId: dbUser.id,
-      metadata: { newEmail },
-    });
-
-    return res.json({ ok: true, email: newEmail, message: 'Email address verified and updated.' });
-  } catch (err) {
-    console.error('POST /api/account/email-change/confirm error:', err);
-    return res.status(500).json({ error: 'Failed to verify new email address' });
-  }
-});
-
-accountRouter.post('/phone-change/request', requireAuth, async (req: AuthRequest, res) => {
-  try {
-    const authUser = req.user!;
-    if (!checkRateLimit(`chg-phone:${authUser.id}`, 8, 15 * 60 * 1000)) {
-      return res.status(429).json({ error: 'Too many mobile change requests. Try again shortly.' });
-    }
-
-    const parsed = requestPhoneChangeSchema.safeParse(req.body);
-    if (!parsed.success) {
-      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid mobile number' });
-    }
-
-    const nextPhone = normalizePhone10(parsed.data.newPhone);
-    const [dbUser] = await db.select().from(schema.users).where(eq(schema.users.id, authUser.id)).limit(1);
-    if (!dbUser) return res.status(404).json({ error: 'Account not found' });
-
-    if (dbUser.passwordHash && !verifyPassword(parsed.data.currentPassword || '', dbUser.passwordHash)) {
-      return res.status(400).json({ error: 'Current password is incorrect' });
-    }
-    if (nextPhone === normalizePhone10(dbUser.phone || '')) {
-      return res.status(400).json({ error: 'New mobile number is the same as your current number' });
-    }
-
-    if (!isSmsOtpEnabled()) {
-      await db
-        .update(schema.users)
-        .set({
-          phone: nextPhone,
+        const newPhone = dbUser.pendingPhone!;
+        await updateUser({
+          phone: newPhone,
           pendingPhone: null,
           pendingPhoneCodeHash: null,
           pendingPhoneExpiresAt: null,
-          updatedAt: new Date(),
-        })
-        .where(eq(schema.users.id, dbUser.id));
+          pendingPhoneFailedAttempts: 0,
+          pendingPhoneLockedUntil: null,
+        });
+        return { kind: 'SUCCESS' as const, newPhone, role: dbUser.role, userId: dbUser.id };
+      });
 
-      if (dbUser.role === 'TENANT') {
-        await db
-          .update(schema.tenants)
-          .set({ phone: nextPhone, updatedAt: new Date() })
-          .where(and(eq(schema.tenants.userId, dbUser.id), isNull(schema.tenants.deletedAt)));
+      if (outcome.kind === 'LOCKED') {
+        return formatLockoutResponse(
+          res,
+          outcome.retryAfterSeconds,
+          'Too many incorrect verification attempts. Please wait before trying again.'
+        );
+      }
+      if (outcome.kind === 'INVALID') {
+        return res.status(400).json({ error: 'Invalid or expired verification code' });
       }
 
-      await logAudit({
+      if (outcome.role === 'TENANT') {
+        await syncTenantContact({ userId: outcome.userId, phone: outcome.newPhone, now: currentNow });
+      }
+
+      await recordAudit({
         user: authUser,
         action: 'PHONE_CHANGED',
         entityType: 'USER',
+        entityId: outcome.userId,
+        metadata: { method: 'otp' },
+      });
+
+      return res.json({ ok: true, phone: outcome.newPhone, message: 'Mobile number verified and updated.' });
+    } catch (err) {
+      logServerError('account.phone_change_confirm_failed', err, {
+        req,
+        res,
+        actorId: req.user?.id,
+        organizationId: req.user?.organizationId,
+      });
+      return res.status(500).json({ error: 'Failed to verify new mobile number' });
+    }
+  });
+
+  router.get('/notification-commerce', authMiddleware, async (req: AuthRequest, res) => {
+    const authUser = req.user!;
+    if (authUser.role !== 'OWNER') {
+      return res.status(403).json({ error: 'Notification billing is available to organization owners only.' });
+    }
+    try {
+      const [wallet] = await database
+        .select({
+          id: schema.ownerWallets.id,
+          balancePaise: schema.ownerWallets.balancePaise,
+          reservedBalancePaise: schema.ownerWallets.reservedBalancePaise,
+          lowBalanceThresholdPaise: schema.ownerWallets.lowBalanceThresholdPaise,
+          status: schema.ownerWallets.status,
+          currency: schema.ownerWallets.currency,
+        })
+        .from(schema.ownerWallets)
+        .where(eq(schema.ownerWallets.organizationId, authUser.organizationId))
+        .limit(1);
+      const [usage, transactions, recentDeliveries] = await Promise.all([
+        database
+          .select({
+            id: schema.notificationUsageLedger.id,
+            outboxId: schema.notificationUsageLedger.outboxId,
+            channel: schema.notificationUsageLedger.channel,
+            provider: schema.notificationUsageLedger.provider,
+            messageCategory: schema.notificationUsageLedger.messageCategory,
+            fundingSource: schema.notificationUsageLedger.fundingSource,
+            providerCostPaise: schema.notificationUsageLedger.providerCostPaise,
+            customerChargePaise: schema.notificationUsageLedger.customerChargePaise,
+            deliveryState: schema.notificationUsageLedger.deliveryState,
+            billingStatus: schema.notificationUsageLedger.billingStatus,
+            retryCount: schema.notificationUsageLedger.retryCount,
+            pricingRuleId: schema.notificationUsageLedger.pricingRuleId,
+            recordedAt: schema.notificationUsageLedger.recordedAt,
+            outboxStatus: schema.notificationOutbox.status,
+            lastError: schema.notificationOutbox.lastError,
+          })
+          .from(schema.notificationUsageLedger)
+          .leftJoin(
+            schema.notificationOutbox,
+            eq(schema.notificationUsageLedger.outboxId, schema.notificationOutbox.id)
+          )
+          .where(eq(schema.notificationUsageLedger.organizationId, authUser.organizationId))
+          .orderBy(desc(schema.notificationUsageLedger.recordedAt))
+          .limit(100),
+        database
+          .select({
+            id: schema.walletTransactions.id,
+            transactionType: schema.walletTransactions.transactionType,
+            direction: schema.walletTransactions.direction,
+            amountPaise: schema.walletTransactions.amountPaise,
+            balanceAfterPaise: schema.walletTransactions.balanceAfterPaise,
+            reason: schema.walletTransactions.reason,
+            usageLedgerId: schema.walletTransactions.usageLedgerId,
+            createdAt: schema.walletTransactions.createdAt,
+          })
+          .from(schema.walletTransactions)
+          .where(eq(schema.walletTransactions.organizationId, authUser.organizationId))
+          .orderBy(desc(schema.walletTransactions.createdAt))
+          .limit(100),
+        database
+          .select({
+            id: schema.notificationOutbox.id,
+            channel: schema.notificationOutbox.channel,
+            notificationType: schema.notificationOutbox.notificationType,
+            status: schema.notificationOutbox.status,
+            attemptCount: schema.notificationOutbox.attemptCount,
+            tenantId: schema.notificationOutbox.tenantId,
+            tenantName: schema.tenants.name,
+            invoiceId: schema.notificationOutbox.invoiceId,
+            invoiceNumber: schema.invoices.invoiceNumber,
+            deliveredAt: schema.notificationOutbox.deliveredAt,
+            readAt: schema.notificationOutbox.readAt,
+            lastError: schema.notificationOutbox.lastError,
+            createdAt: schema.notificationOutbox.createdAt,
+            updatedAt: schema.notificationOutbox.updatedAt,
+          })
+          .from(schema.notificationOutbox)
+          .leftJoin(schema.tenants, eq(schema.notificationOutbox.tenantId, schema.tenants.id))
+          .leftJoin(schema.invoices, eq(schema.notificationOutbox.invoiceId, schema.invoices.id))
+          .where(eq(schema.notificationOutbox.organizationId, authUser.organizationId))
+          .orderBy(desc(schema.notificationOutbox.updatedAt))
+          .limit(50),
+      ]);
+      const balance = wallet?.balancePaise ?? 0n;
+      const reserved = wallet?.reservedBalancePaise ?? 0n;
+      const available = balance - reserved;
+      const threshold = wallet?.lowBalanceThresholdPaise ?? 10000n;
+      return res.json({
+        wallet: {
+          currency: wallet?.currency ?? 'INR',
+          balancePaise: String(balance),
+          reservedBalancePaise: String(reserved),
+          availableBalancePaise: String(available),
+          lowBalanceThresholdPaise: String(threshold),
+          isLowBalance: available <= threshold,
+          status: wallet?.status ?? 'ACTIVE',
+        },
+        usage: usage.map((row) => ({
+          ...row,
+          providerCostPaise: String(row.providerCostPaise),
+          customerChargePaise: String(row.customerChargePaise),
+          outboxStatus: row.outboxStatus ?? null,
+          lastError: row.lastError ?? null,
+        })),
+        transactions: transactions.map((row) => ({
+          ...row,
+          amountPaise: String(row.amountPaise),
+          balanceAfterPaise: String(row.balanceAfterPaise),
+        })),
+        recentDeliveries: recentDeliveries.map((row) => ({
+          id: row.id,
+          channel: row.channel,
+          notificationType: row.notificationType,
+          status: row.status,
+          attemptCount: row.attemptCount,
+          tenantId: row.tenantId ?? null,
+          tenantName: row.tenantName ?? null,
+          invoiceId: row.invoiceId ?? null,
+          invoiceNumber: row.invoiceNumber ?? null,
+          deliveredAt: row.deliveredAt ?? null,
+          readAt: row.readAt ?? null,
+          skipReason: row.status === 'SKIPPED' ? (row.lastError ?? 'Skipped before dispatch') : null,
+          lastError: row.lastError ?? null,
+          createdAt: row.createdAt,
+          updatedAt: row.updatedAt,
+        })),
+      });
+    } catch (error) {
+      logServerError('account.notification_commerce_failed', error, {
+        req,
+        res,
+        actorId: authUser.id,
+        organizationId: authUser.organizationId,
+      });
+      return res.status(500).json({ error: 'Notification billing details are unavailable.' });
+    }
+  });
+
+  router.post('/notification-commerce/estimate', authMiddleware, async (req: AuthRequest, res) => {
+    const owner = req.user!;
+    if (owner.role !== 'OWNER') return res.status(403).json({ error: 'Notification estimates are available to organization owners only.' });
+    const parsed = z.object({
+      channel: z.enum(['EMAIL', 'WHATSAPP']),
+      messageCategory: z.enum([
+        'RENT_REMINDER',
+        'RENT_DUE_REMINDER',
+        'RENT_OVERDUE_REMINDER',
+        'AUTH_OTP',
+        'PAYMENT_CONFIRMATION',
+        'PAYMENT_STATUS',
+        'COMPLAINT_STATUS',
+        'TENANT_ADMISSION',
+        'INFORMATIONAL',
+        'SEASONAL',
+      ]),
+      quantity: z.number().int().min(1).max(10_000),
+    }).strict().safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Choose email or WhatsApp notification category and a quantity from 1 to 10000.' });
+    const at = getNow();
+    const provider = parsed.data.channel === 'EMAIL' ? 'RESEND' : 'META_WHATSAPP';
+    const monthStart = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), 1));
+    const candidateCategories = getCandidatePricingCategories(parsed.data.messageCategory);
+    const usageCategories = parsed.data.messageCategory === 'RENT_REMINDER'
+      ? ['RENT_DUE_REMINDER', 'RENT_OVERDUE_REMINDER', 'RENT_REMINDER']
+      : candidateCategories;
+    try {
+      const [walletRows, rules, usageRows, reservationRows, bedRows, organizationRows] = await Promise.all([
+        db.select({ balancePaise: schema.ownerWallets.balancePaise, reservedBalancePaise: schema.ownerWallets.reservedBalancePaise, status: schema.ownerWallets.status })
+          .from(schema.ownerWallets).where(eq(schema.ownerWallets.organizationId, owner.organizationId)).limit(1),
+        db.select().from(schema.notificationPricingRules).where(and(
+          eq(schema.notificationPricingRules.provider, provider),
+          eq(schema.notificationPricingRules.channel, parsed.data.channel),
+          inArray(schema.notificationPricingRules.messageCategory, candidateCategories),
+          eq(schema.notificationPricingRules.isActive, true),
+          lte(schema.notificationPricingRules.effectiveFrom, at),
+          or(eq(schema.notificationPricingRules.organizationId, owner.organizationId), isNull(schema.notificationPricingRules.organizationId))
+        )),
+        db.select({ quantity: sql<number>`coalesce(sum(${schema.notificationUsageLedger.unitQuantity}),0)::int` })
+          .from(schema.notificationUsageLedger).where(and(
+            eq(schema.notificationUsageLedger.organizationId, owner.organizationId),
+            eq(schema.notificationUsageLedger.channel, parsed.data.channel),
+            inArray(schema.notificationUsageLedger.messageCategory, usageCategories),
+            gte(schema.notificationUsageLedger.recordedAt, monthStart),
+            sql`${schema.notificationUsageLedger.billingStatus} <> 'WAIVED'`
+          )),
+        db.select({ quantity: count() }).from(schema.notificationDeliveryReservations)
+          .innerJoin(schema.notificationOutbox, eq(schema.notificationDeliveryReservations.outboxId, schema.notificationOutbox.id))
+          .leftJoin(schema.notificationUsageLedger, eq(schema.notificationDeliveryReservations.outboxId, schema.notificationUsageLedger.outboxId))
+          .where(and(
+            eq(schema.notificationDeliveryReservations.organizationId, owner.organizationId),
+            eq(schema.notificationOutbox.channel, parsed.data.channel),
+            inArray(schema.notificationDeliveryReservations.status, ['RESERVED', 'UNKNOWN']),
+            gte(schema.notificationDeliveryReservations.createdAt, monthStart),
+            isNull(schema.notificationUsageLedger.id)
+          )),
+        db.select({ quantity: count() }).from(schema.beds).where(eq(schema.beds.organizationId, owner.organizationId)),
+        db.select({subscriptionStatus:schema.organizations.subscriptionStatus,trialStartedAt:schema.organizations.trialStartedAt,trialEndsAt:schema.organizations.trialEndsAt,pilotEntitlement:schema.organizations.pilotEntitlement,graceEndsAt:schema.organizations.graceEndsAt}).from(schema.organizations).where(eq(schema.organizations.id,owner.organizationId)).limit(1),
+      ]);
+      const resolution = resolveNotificationPricing({
+        rules: rules as NotificationPricingCandidate[],
+        organizationId: owner.organizationId,
+        provider,
+        channel: parsed.data.channel,
+        messageCategory: parsed.data.messageCategory,
+        at,
+      });
+      const wallet = walletRows[0];
+      const availablePaise = wallet ? wallet.balancePaise - wallet.reservedBalancePaise : 0n;
+      const estimate = estimateNotificationCampaign({
+        resolution,
+        channel: parsed.data.channel,
+        messageCategory: parsed.data.messageCategory,
+        quantity: parsed.data.quantity,
+        usedThisMonth: Number(usageRows[0]?.quantity ?? 0) + Number(reservationRows[0]?.quantity ?? 0),
+        bedCount: Number(bedRows[0]?.quantity ?? 0),
+        availablePaise,
+      });
+      if (estimate.kind === 'BLOCKED') return res.status(409).json({ code: estimate.reason, error: 'A confirmed price is not available for this reminder channel.' });
+      const subscriptionAccessAllowed = subscriptionAllowsPaidNotificationCharge(estimate.estimatedWalletDeductionPaise,organizationRows[0]??null,at);
+      const canProceed = estimate.canProceed && (!wallet || wallet.status === 'ACTIVE') && subscriptionAccessAllowed;
+      return res.json({
+        messageCategory: parsed.data.messageCategory,
+        channel: parsed.data.channel,
+        quantity: parsed.data.quantity,
+        estimatedWalletDeductionPaise: String(estimate.estimatedWalletDeductionPaise),
+        availableBalancePaise: String(availablePaise),
+        remainingAfterPaise: String(estimate.remainingAfterPaise),
+        includedQuantity: estimate.includedQuantity,
+        canProceed,
+        subscriptionAccessAllowed,
+        walletStatus: wallet?.status ?? 'ACTIVE',
+        previewOnly: true,
+      });
+    } catch (error) {
+      logServerError('account.notification_campaign_estimate_failed', error, {
+        req,
+        res,
+        actorId: owner.id,
+        organizationId: owner.organizationId,
+      });
+      return res.status(500).json({ error: 'Notification estimate is temporarily unavailable.' });
+    }
+  });
+
+  router.get('/notifications/inbox',authMiddleware,async(req:AuthRequest,res)=>{
+    const user=req.user!;if(user.role!=='OWNER'&&user.role!=='MANAGER')return res.status(403).json({error:'This inbox is available to organization staff.'});
+    try{const rows=await db.select({id:schema.inAppNotifications.id,type:schema.inAppNotifications.type,title:schema.inAppNotifications.title,body:schema.inAppNotifications.body,status:schema.inAppNotifications.status,linkUrl:schema.inAppNotifications.linkUrl,createdAt:schema.inAppNotifications.createdAt,readAt:schema.inAppNotifications.readAt}).from(schema.inAppNotifications).where(and(eq(schema.inAppNotifications.organizationId,user.organizationId),eq(schema.inAppNotifications.userId,user.id),isNull(schema.inAppNotifications.tenantId))).orderBy(desc(schema.inAppNotifications.createdAt)).limit(100);return res.json({notifications:rows,unreadCount:rows.filter(r=>r.status==='UNREAD').length});}catch(error){logServerError('account.notifications_inbox_read_failed',error,{req,res,actorId:user.id,organizationId:user.organizationId});return res.status(500).json({error:'Inbox is unavailable.'});}
+  });
+  router.patch('/notifications/inbox/:id/read',authMiddleware,async(req:AuthRequest,res)=>{
+    const user=req.user!;if(user.role!=='OWNER'&&user.role!=='MANAGER')return res.status(403).json({error:'This inbox is available to organization staff.'});const id=Number(req.params.id);if(!Number.isSafeInteger(id)||id<1)return res.status(400).json({error:'Invalid notification reference.'});
+    try{const [row]=await db.update(schema.inAppNotifications).set({status:'READ',readAt:new Date()}).where(and(eq(schema.inAppNotifications.id,id),eq(schema.inAppNotifications.organizationId,user.organizationId),eq(schema.inAppNotifications.userId,user.id),isNull(schema.inAppNotifications.tenantId))).returning({id:schema.inAppNotifications.id});if(!row)return res.status(404).json({error:'Inbox notification not found.'});return res.json({ok:true});}catch(error){logServerError('account.notifications_inbox_mark_read_failed',error,{req,res,actorId:user.id,organizationId:user.organizationId});return res.status(500).json({error:'Notification could not be marked read.'});}
+  });
+
+  router.patch('/notifications', authMiddleware, async (req: AuthRequest, res) => {
+    try {
+      const authUser = req.user!;
+      const parsed = updateNotificationPrefsSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: 'Invalid notification preferences' });
+      }
+
+      const sanitized = sanitizeNotificationPrefs(parsed.data);
+      await db
+        .update(schema.users)
+        .set({ notificationPrefs: sanitized, updatedAt: getNow() })
+        .where(eq(schema.users.id, authUser.id));
+
+      return res.json({ notificationPrefs: sanitized });
+    } catch (err) {
+      logServerError('account.notifications_update_failed', err, {
+        req,
+        res,
+        actorId: req.user?.id,
+        organizationId: req.user?.organizationId,
+      });
+      return res.status(500).json({ error: 'Failed to update notification preferences' });
+    }
+  });
+
+  router.patch('/rent-reminder-consent', authMiddleware, async (req: AuthRequest, res) => {
+    const authUser = req.user!;
+    if (authUser.role !== 'TENANT') {
+      return res.status(403).json({ error: 'Only residents can manage rent reminder consent.' });
+    }
+    const parsed = updateRentReminderConsentSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Choose valid email and WhatsApp consent settings.' });
+    }
+
+    try {
+      const now = getNow();
+      const updated = await db.transaction(async (tx) => {
+        const activeTenants = await tx
+          .select({ id: schema.tenants.id })
+          .from(schema.tenants)
+          .where(
+            and(
+              eq(schema.tenants.userId, authUser.id),
+              eq(schema.tenants.organizationId, authUser.organizationId),
+              inArray(schema.tenants.status, ['ACTIVE', 'NOTICE']),
+              isNull(schema.tenants.deletedAt)
+            )
+          );
+        if (!activeTenants.length) return [];
+
+        const tenantIds = activeTenants.map((tenant) => tenant.id);
+        await tx
+          .update(schema.tenants)
+          .set({
+            emailNotificationConsent: parsed.data.email,
+            emailNotificationConsentAt: parsed.data.email ? now : null,
+            emailNotificationOptOutAt: parsed.data.email ? null : now,
+            whatsappNotificationConsent: parsed.data.whatsapp,
+            whatsappNotificationConsentAt: parsed.data.whatsapp ? now : null,
+            whatsappNotificationOptOutAt: parsed.data.whatsapp ? null : now,
+            updatedAt: now,
+          })
+          .where(inArray(schema.tenants.id, tenantIds));
+
+        for (const tenantId of tenantIds) {
+          await recordAuditTx(tx, {
+            organizationId: authUser.organizationId,
+            actorUserId: authUser.id,
+            actorName: authUser.name,
+            actorRole: authUser.role,
+            action: 'RENT_REMINDER_CONSENT_UPDATED',
+            entityType: 'TENANT',
+            entityId: tenantId,
+            metadata: {
+              email: parsed.data.email,
+              whatsapp: parsed.data.whatsapp,
+            },
+          });
+        }
+        return tenantIds;
+      });
+
+      if (!updated.length) return res.status(404).json({ error: 'No active resident stay was found.' });
+      return res.json({ rentReminderConsent: parsed.data });
+    } catch (err) {
+      logServerError('account.rent_reminder_consent_failed', err, {
+        req,
+        res,
+        actorId: authUser.id,
+        organizationId: authUser.organizationId,
+      });
+      return res.status(500).json({ error: 'Could not update rent reminder consent.' });
+    }
+  });
+
+  router.post('/sessions/revoke-others', authMiddleware, async (req: AuthRequest, res) => {
+    try {
+      const authUser = req.user!;
+      const [dbUser] = await db.select().from(schema.users).where(eq(schema.users.id, authUser.id)).limit(1);
+      if (!dbUser) return res.status(404).json({ error: 'Account not found' });
+
+      if (dbUser.uid) {
+        const firebaseRevocation = await revokeFirebaseTokens(dbUser.uid);
+        if (!firebaseRevocation.ok) {
+          return res.status(503).json({
+            code: 'FIREBASE_REVOCATION_FAILED',
+            error: 'Could not revoke Firebase credentials. Other sessions were not revoked.',
+          });
+        }
+      }
+
+      const nextVersion = (dbUser.tokenVersion ?? 1) + 1;
+      const [updatedUser] = await db
+        .update(schema.users)
+        .set({ tokenVersion: nextVersion, updatedAt: getNow() })
+        .where(eq(schema.users.id, dbUser.id))
+        .returning();
+
+      if (req.sessionId) {
+        await db
+          .update(schema.userSessions)
+          .set({ revokedAt: getNow() })
+          .where(
+            and(
+              eq(schema.userSessions.userId, dbUser.id),
+              ne(schema.userSessions.sessionId, req.sessionId),
+              isNull(schema.userSessions.revokedAt)
+            )
+          );
+      } else {
+        await revokeAllUserSessions(dbUser.id, getNow());
+      }
+
+      const sessionResult = await issueSession(
+        req,
+        res,
+        {
+          id: updatedUser.id,
+          organizationId: updatedUser.organizationId,
+          role: authUser.role,
+          tokenVersion: updatedUser.tokenVersion ?? 1,
+        },
+        req.sessionId,
+        req.authMethod
+      );
+
+      await recordAudit({
+        user: authUser,
+        action: 'OTHER_SESSIONS_REVOKED',
+        entityType: 'USER',
         entityId: dbUser.id,
-        metadata: { newPhone: nextPhone },
       });
 
       return res.json({
         ok: true,
-        directUpdate: true,
-        phone: nextPhone,
-        message: 'Mobile number updated.',
+        message: 'All other active sessions have been logged out.',
+        token: sessionResult.cookieOnly ? undefined : sessionResult.token,
+        cookieOnly: sessionResult.cookieOnly,
       });
+    } catch (err) {
+      logServerError('account.sessions_revoke_others_failed', err, {
+        req,
+        res,
+        actorId: req.user?.id,
+        organizationId: req.user?.organizationId,
+      });
+      return res.status(500).json({ error: 'Failed to revoke other sessions' });
     }
+  });
 
-    const code = generateSixDigitOtp();
-    await db
-      .update(schema.users)
-      .set({
-        pendingPhone: nextPhone,
-        pendingPhoneCodeHash: hashToken(code),
-        pendingPhoneExpiresAt: new Date(Date.now() + 15 * 60 * 1000),
-        updatedAt: new Date(),
-      })
-      .where(eq(schema.users.id, dbUser.id));
+  router.post('/sessions/revoke-all', authMiddleware, async (req: AuthRequest, res) => {
+    try {
+      const authUser = req.user!;
+      const currentNow = getNow();
+      const outcome = await otpGuard.withLockedUser({ kind: 'id', userId: authUser.id }, async (dbUser, updateUser) => {
+        if (!dbUser) {
+          return { kind: 'NOT_FOUND' as const };
+        }
+        if (dbUser.uid) {
+          const firebaseRevocation = await revokeFirebaseTokens(dbUser.uid);
+          if (!firebaseRevocation.ok) {
+            return { kind: 'FIREBASE_FAILED' as const };
+          }
+        }
+        const nextVersion = (dbUser.tokenVersion ?? 1) + 1;
+        await updateUser({ tokenVersion: nextVersion });
+        return { kind: 'SUCCESS' as const, userId: dbUser.id };
+      });
 
-    return res.json({
-      ok: true,
-      pendingPhone: nextPhone,
-      message: `A 6-digit verification code has been sent to +91 ${nextPhone}. Enter it below to confirm your new number.`,
-    });
-  } catch (err) {
-    console.error('POST /api/account/phone-change/request error:', err);
-    return res.status(500).json({ error: 'Failed to update mobile number' });
-  }
-});
+      if (outcome.kind === 'NOT_FOUND') {
+        return res.status(404).json({ error: 'Account not found' });
+      }
+      if (outcome.kind === 'FIREBASE_FAILED') {
+        return res.status(503).json({
+          code: 'FIREBASE_REVOCATION_FAILED',
+          error: 'Could not revoke Firebase credentials. Sessions were not revoked.',
+        });
+      }
 
-accountRouter.post('/phone-change/confirm', requireAuth, async (req: AuthRequest, res) => {
-  try {
-    if (!isSmsOtpEnabled()) {
-      return res.status(410).json({ error: 'SMS OTP verification is disabled during testing.' });
+      await revokeAllUserSessions(outcome.userId, currentNow);
+      clearSessionCookie(req, res);
+
+      await recordAudit({
+        user: authUser,
+        action: 'ALL_SESSIONS_REVOKED',
+        entityType: 'USER',
+        entityId: outcome.userId,
+      });
+
+      return res.json({
+        ok: true,
+        message: 'All active sessions have been logged out.',
+      });
+    } catch (err) {
+      logServerError('account.sessions_revoke_all_failed', err, {
+        req,
+        res,
+        actorId: req.user?.id,
+        organizationId: req.user?.organizationId,
+      });
+      return res.status(500).json({ error: 'Failed to revoke all sessions' });
     }
-    const authUser = req.user!;
-    const parsed = confirmCodeSchema.safeParse(req.body);
-    if (!parsed.success) {
-      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Enter the 6-digit code' });
-    }
+  });
 
-    const [dbUser] = await db.select().from(schema.users).where(eq(schema.users.id, authUser.id)).limit(1);
-    if (
-      !dbUser ||
-      !dbUser.pendingPhone ||
-      !dbUser.pendingPhoneCodeHash ||
-      !dbUser.pendingPhoneExpiresAt ||
-      dbUser.pendingPhoneExpiresAt.getTime() < Date.now() ||
-      !verifyTokenHash(parsed.data.code, dbUser.pendingPhoneCodeHash)
-    ) {
-      return res.status(400).json({ error: 'Invalid or expired verification code' });
-    }
+  return router;
+}
 
-    const newPhone = dbUser.pendingPhone;
-    await db
-      .update(schema.users)
-      .set({
-        phone: newPhone,
-        pendingPhone: null,
-        pendingPhoneCodeHash: null,
-        pendingPhoneExpiresAt: null,
-        updatedAt: new Date(),
-      })
-      .where(eq(schema.users.id, dbUser.id));
-
-    if (dbUser.role === 'TENANT') {
-      await db
-        .update(schema.tenants)
-        .set({ phone: newPhone, updatedAt: new Date() })
-        .where(and(eq(schema.tenants.userId, dbUser.id), isNull(schema.tenants.deletedAt)));
-    }
-
-    await logAudit({
-      user: authUser,
-      action: 'PHONE_CHANGED',
-      entityType: 'USER',
-      entityId: dbUser.id,
-      metadata: { newPhone },
-    });
-
-    return res.json({ ok: true, phone: newPhone, message: 'Mobile number verified and updated.' });
-  } catch (err) {
-    console.error('POST /api/account/phone-change/confirm error:', err);
-    return res.status(500).json({ error: 'Failed to verify new mobile number' });
-  }
-});
-
-accountRouter.patch('/notifications', requireAuth, async (req: AuthRequest, res) => {
-  try {
-    const authUser = req.user!;
-    const parsed = updateNotificationPrefsSchema.safeParse(req.body);
-    if (!parsed.success) {
-      return res.status(400).json({ error: 'Invalid notification preferences' });
-    }
-
-    const sanitized = sanitizeNotificationPrefs(parsed.data);
-    await db
-      .update(schema.users)
-      .set({ notificationPrefs: sanitized, updatedAt: new Date() })
-      .where(eq(schema.users.id, authUser.id));
-
-    return res.json({ notificationPrefs: sanitized });
-  } catch (err) {
-    console.error('PATCH /api/account/notifications error:', err);
-    return res.status(500).json({ error: 'Failed to update notification preferences' });
-  }
-});
-
-accountRouter.post('/sessions/revoke-others', requireAuth, async (req: AuthRequest, res) => {
-  try {
-    const authUser = req.user!;
-    const [dbUser] = await db.select().from(schema.users).where(eq(schema.users.id, authUser.id)).limit(1);
-    if (!dbUser) return res.status(404).json({ error: 'Account not found' });
-
-    const nextVersion = (dbUser.tokenVersion ?? 1) + 1;
-    const [updatedUser] = await db
-      .update(schema.users)
-      .set({ tokenVersion: nextVersion, updatedAt: new Date() })
-      .where(eq(schema.users.id, dbUser.id))
-      .returning();
-
-    if (req.sessionId) {
-      await db
-        .update(schema.userSessions)
-        .set({ revokedAt: new Date() })
-        .where(
-          and(
-            eq(schema.userSessions.userId, dbUser.id),
-            ne(schema.userSessions.sessionId, req.sessionId),
-            isNull(schema.userSessions.revokedAt)
-          )
-        );
-    } else {
-      await db
-        .update(schema.userSessions)
-        .set({ revokedAt: new Date() })
-        .where(and(eq(schema.userSessions.userId, dbUser.id), isNull(schema.userSessions.revokedAt)));
-    }
-
-    const sessionResult = await issueUserSession(
-      req,
-      res,
-      {
-        id: updatedUser.id,
-        organizationId: updatedUser.organizationId,
-        role: authUser.role,
-        tokenVersion: updatedUser.tokenVersion ?? 1,
-      },
-      req.sessionId
-    );
-
-    await logAudit({
-      user: authUser,
-      action: 'OTHER_SESSIONS_REVOKED',
-      entityType: 'USER',
-      entityId: dbUser.id,
-    });
-
-    return res.json({
-      ok: true,
-      message: 'All other active sessions have been logged out.',
-      token: sessionResult.cookieOnly ? undefined : sessionResult.token,
-      cookieOnly: sessionResult.cookieOnly,
-    });
-  } catch (err) {
-    console.error('POST /api/account/sessions/revoke-others error:', err);
-    return res.status(500).json({ error: 'Failed to revoke other sessions' });
-  }
-});
+export const accountRouter = createAccountRouter();

@@ -1,5 +1,8 @@
-import React, { useState } from 'react';
-import { ImagePlus, MessageSquare, Plus, Send, X } from 'lucide-react';
+import { Select } from '../../components/ui/Select';
+import React, { useRef, useState } from 'react';
+import { MessageSquare, Plus, Send, X } from 'lucide-react';
+import { FileUploadField, type FileUploadFieldHandle } from '../../components/ui/FileUploadField';
+import { AccessibleModal } from '../../components/ui/AccessibleModal';
 import { AuthorizedImage } from '../../components/ui/AuthorizedImage';
 import { useLanguage } from '../../context/LanguageContext';
 import { useToast } from '../../context/ToastContext';
@@ -78,7 +81,7 @@ export function TenantComplaintsTab({ data, onRefresh, onOpenNewComplaint }: Ten
         <button
           type="button"
           onClick={onOpenNewComplaint}
-          className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800"
+          className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B]"
         >
           <Plus className="h-3.5 w-3.5" />
           <span>Raise Complaint</span>
@@ -129,7 +132,7 @@ export function TenantComplaintsTab({ data, onRefresh, onOpenNewComplaint }: Ten
               >
                 <div className="min-w-0 space-y-1">
                   <div className="flex flex-wrap items-center gap-2 text-xs">
-                    <span className="font-semibold text-teal-700 dark:text-teal-400">
+                    <span className="font-semibold text-[#065F46] dark:text-emerald-400">
                       {formatStudentComplaintCategory(c.category)}
                     </span>
                     <span className="text-slate-400">·</span>
@@ -175,15 +178,16 @@ export function TenantComplaintsTab({ data, onRefresh, onOpenNewComplaint }: Ten
 
       {/* Complaint Details Modal */}
       {activeComplaint && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
-          role="dialog"
-          aria-modal="true"
+        <AccessibleModal
+          open
+          busy={postingComment}
+          onClose={() => setSelectedComplaint(null)}
+          ariaLabel={activeComplaint.title}
         >
           <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
             <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-4 dark:border-slate-800">
               <div>
-                <p className="text-xs font-semibold text-teal-700 dark:text-teal-400">
+                <p className="text-xs font-semibold text-[#065F46] dark:text-emerald-400">
                   {formatStudentComplaintCategory(activeComplaint.category)} ·{' '}
                   {formatPriorityLabel(activeComplaint.priority)} ·{' '}
                   {getStudentComplaintStatusLabel(activeComplaint.status)}
@@ -260,12 +264,12 @@ export function TenantComplaintsTab({ data, onRefresh, onOpenNewComplaint }: Ten
                     value={commentBody}
                     onChange={(e) => setCommentBody(e.target.value)}
                     placeholder="Add a follow-up message..."
-                    className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                   />
                   <button
                     type="submit"
                     disabled={postingComment || commentBody.trim().length < 2}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#065F46] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
                   >
                     <Send className="h-3.5 w-3.5" />
                     <span>{postingComment ? 'Sending...' : 'Reply'}</span>
@@ -274,7 +278,7 @@ export function TenantComplaintsTab({ data, onRefresh, onOpenNewComplaint }: Ten
               )}
             </div>
           </div>
-        </div>
+        </AccessibleModal>
       )}
     </div>
   );
@@ -295,42 +299,21 @@ export function RaiseComplaintModal({ open, onClose, onSubmitted }: RaiseComplai
   const [photoUrl, setPhotoUrl] = useState('');
   const [uploading, setUploading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-
-  if (!open) return null;
+  const photoUploadRef = useRef<FileUploadFieldHandle | null>(null);
 
   const selectedCategoryObj =
     STUDENT_COMPLAINT_CATEGORIES.find((c) => c.label === selectedLabel) || STUDENT_COMPLAINT_CATEGORIES[0];
 
-  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setUploading(true);
-    try {
-      const base64Data = await new Promise<string>((resolve) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
-        reader.readAsDataURL(file);
-      });
-      const res = await apiFetch<{ file: { url: string } }>('/api/files/upload', {
-        method: 'POST',
-        body: JSON.stringify({
-          fileName: file.name,
-          mimeType: file.type || 'image/jpeg',
-          base64Data,
-          folder: 'complaints',
-        }),
-      });
-      setPhotoUrl(res.file.url);
-      showToast('Photo attached to complaint');
-    } catch (err: any) {
-      showToast(err.message || 'Could not upload photo', 'error');
-    } finally {
-      setUploading(false);
-    }
+  const handleClose = () => {
+    if (submitting) return;
+    photoUploadRef.current?.cancel();
+    setPhotoUrl('');
+    onClose();
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting || uploading) return;
     setSubmitting(true);
     try {
       await apiFetch('/api/tenant/complaints', {
@@ -343,6 +326,7 @@ export function RaiseComplaintModal({ open, onClose, onSubmitted }: RaiseComplai
           photoUrl: photoUrl || null,
         }),
       });
+      photoUploadRef.current?.markCommitted();
       showToast('Complaint submitted to hostel management');
       setTitle('');
       setDescription('');
@@ -357,13 +341,14 @@ export function RaiseComplaintModal({ open, onClose, onSubmitted }: RaiseComplai
   };
 
   const inputClass =
-    'mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100';
+    'mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100';
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
-      role="dialog"
-      aria-modal="true"
+    <AccessibleModal
+      open={open}
+      busy={submitting}
+      onClose={handleClose}
+      ariaLabel="Raise Maintenance Complaint"
     >
       <form
         onSubmit={handleSubmit}
@@ -371,7 +356,7 @@ export function RaiseComplaintModal({ open, onClose, onSubmitted }: RaiseComplai
       >
         <div className="flex items-center justify-between pb-4">
           <h3 className="font-display text-lg font-semibold">Raise Maintenance Complaint</h3>
-          <button type="button" onClick={onClose} aria-label="Close complaint modal">
+          <button type="button" onClick={handleClose} disabled={submitting} aria-label="Close complaint modal">
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -391,7 +376,7 @@ export function RaiseComplaintModal({ open, onClose, onSubmitted }: RaiseComplai
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-medium">Category</label>
-              <select
+              <Select
                 value={selectedLabel}
                 onChange={(e) => setSelectedLabel(e.target.value)}
                 className={inputClass}
@@ -401,12 +386,12 @@ export function RaiseComplaintModal({ open, onClose, onSubmitted }: RaiseComplai
                     {c.label}
                   </option>
                 ))}
-              </select>
+              </Select>
             </div>
 
             <div>
               <label className="block text-xs font-medium">Priority</label>
-              <select
+              <Select
                 value={priority}
                 onChange={(e) => setPriority(e.target.value)}
                 className={inputClass}
@@ -415,7 +400,7 @@ export function RaiseComplaintModal({ open, onClose, onSubmitted }: RaiseComplai
                 <option value="MEDIUM">Medium</option>
                 <option value="HIGH">High</option>
                 <option value="URGENT">Urgent</option>
-              </select>
+              </Select>
             </div>
           </div>
 
@@ -432,22 +417,27 @@ export function RaiseComplaintModal({ open, onClose, onSubmitted }: RaiseComplai
           </div>
 
           <div>
-            <label className="block text-xs font-medium">Attach Photo (Optional)</label>
-            <div className="mt-1 flex items-center gap-3">
-              <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800">
-                <ImagePlus className="h-3.5 w-3.5" />
-                <span>{uploading ? 'Uploading...' : photoUrl ? 'Change Photo' : 'Upload Image'}</span>
-                <input type="file" accept="image/*" className="hidden" onChange={handlePhotoUpload} />
-              </label>
-              {photoUrl && <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400">Attached</span>}
-            </div>
+            <FileUploadField
+              ref={photoUploadRef}
+              label="Attach Photo (Optional)"
+              category="COMPLAINT_PHOTO"
+              value={photoUrl || null}
+              onChange={(url) => {
+                setPhotoUrl(url || '');
+                if (url) showToast('Photo attached to complaint');
+              }}
+              onBusyChange={setUploading}
+              disabled={submitting}
+              allowRemove
+            />
           </div>
         </div>
 
         <div className="mt-6 flex justify-end gap-2">
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleClose}
+            disabled={submitting}
             className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium dark:border-slate-700"
           >
             Cancel
@@ -455,12 +445,12 @@ export function RaiseComplaintModal({ open, onClose, onSubmitted }: RaiseComplai
           <button
             type="submit"
             disabled={submitting || uploading}
-            className="rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
+            className="rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
           >
             {submitting ? 'Submitting...' : 'Submit Complaint'}
           </button>
         </div>
       </form>
-    </div>
+    </AccessibleModal>
   );
 }

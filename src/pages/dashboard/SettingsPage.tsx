@@ -1,14 +1,19 @@
+import { Select } from '../../components/ui/Select';
 import React, { useCallback, useEffect, useState } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
-import { Building2, HelpCircle, KeyRound, Plus, ShieldCheck, X } from 'lucide-react';
+import { Building2, Copy, HelpCircle, KeyRound, Plus, ShieldCheck, X } from 'lucide-react';
 import { AccountSettingsPanel } from '../../components/account/AccountSettingsPanel';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
+import { WhatsAppIntegrationCard } from '../../components/settings/WhatsAppIntegrationCard';
+import { AccessibleModal } from '../../components/ui/AccessibleModal';
+import { ErrorRetryCard } from '../../components/ui/ErrorRetryCard';
 import { LanguageSwitcher } from '../../components/ui/LanguageSwitcher';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { useToast } from '../../context/ToastContext';
 import { apiFetch } from '../../lib/api';
 import { formatDateIN } from '../../lib/format';
+import { PASSWORD_MIN_LENGTH, validateNewPassword } from '../../lib/passwordPolicy';
 
 export function SettingsPage() {
   const { user, refreshSession } = useAuth();
@@ -16,6 +21,7 @@ export function SettingsPage() {
   const { showToast } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
 
+  const isOwner = user?.role === 'OWNER';
   const tabParam = searchParams.get('tab');
   const activeTab: 'hostel' | 'account' | 'security' | 'help' =
     tabParam === 'account'
@@ -24,7 +30,9 @@ export function SettingsPage() {
         ? 'security'
         : tabParam === 'help'
           ? 'help'
-          : 'hostel';
+          : isOwner
+            ? 'hostel'
+            : 'account';
 
   const setActiveTab = (tab: 'hostel' | 'account' | 'security' | 'help') => {
     const next = new URLSearchParams(searchParams);
@@ -39,10 +47,9 @@ export function SettingsPage() {
     upiPayeeName: '',
     gstin: '',
     gstRatePct: 0,
-    planTier: 'GROWTH' as 'STARTER' | 'GROWTH' | 'ENTERPRISE',
     billingDayDefault: 1,
     dueDaysAfterInvoice: 5,
-    lateFeePerDay: 100,
+    lateFeePerDay: 0,
     graceDays: 3,
     noticePeriodDays: 30,
     phone: '',
@@ -56,10 +63,16 @@ export function SettingsPage() {
     bedsCount: number;
     limits: { label: string; maxProperties: number | null; maxBeds: number | null };
   } | null>(null);
+  const [subscription, setSubscription] = useState<{
+    status: string;
+    accessAllowed: boolean;
+    trialEndsAt: string | null;
+  } | null>(null);
   const [staff, setStaff] = useState<Array<{ id: number; name: string; email: string; phone: string | null; role: string }>>([]);
   const [adminUsers, setAdminUsers] = useState<
     Array<{ id: number; name: string; email: string; phone: string | null; role: 'MANAGER' | 'TENANT'; hasPassword: boolean }>
   >([]);
+  const [managerProperties, setManagerProperties] = useState<Array<{ id: number; name: string }>>([]);
   const [adminUserSearch, setAdminUserSearch] = useState('');
   const [resetTarget, setResetTarget] = useState<{
     id: number;
@@ -78,14 +91,18 @@ export function SettingsPage() {
   const [inviteForm, setInviteForm] = useState({
     name: '',
     email: '',
-    phone: '',
-    password: '',
-    role: 'MANAGER' as 'OWNER' | 'MANAGER',
+    assignedPropertyIds: [] as number[],
   });
+  const [invitationUrl, setInvitationUrl] = useState<string | null>(null);
 
-  const isOwner = user?.role === 'OWNER';
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const loadSettings = useCallback(async () => {
+    if (!isOwner) {
+      setLoadError(null);
+      return;
+    }
+    setLoadError(null);
     try {
       const res = await apiFetch<any>('/api/settings');
       if (res.organization) {
@@ -96,10 +113,9 @@ export function SettingsPage() {
           upiPayeeName: res.organization.upiPayeeName || '',
           gstin: res.organization.gstin || '',
           gstRatePct: res.organization.gstRatePct ?? 0,
-          planTier: (res.organization.planTier || 'GROWTH') as 'STARTER' | 'GROWTH' | 'ENTERPRISE',
           billingDayDefault: res.organization.billingDayDefault ?? 1,
           dueDaysAfterInvoice: res.organization.dueDaysAfterInvoice ?? 5,
-          lateFeePerDay: res.organization.lateFeePerDay ?? 100,
+          lateFeePerDay: res.organization.lateFeePerDay ?? 0,
           graceDays: res.organization.graceDays ?? 3,
           noticePeriodDays: res.organization.noticePeriodDays ?? 30,
           phone: res.organization.phone || '',
@@ -112,7 +128,9 @@ export function SettingsPage() {
       if (res.quota) {
         setQuota(res.quota);
       }
+      setSubscription(res.subscription || null);
       setStaff(res.staff || []);
+      setManagerProperties(res.properties || []);
       setAuditLogs(res.auditLogs || []);
       if (isOwner) {
         const adminRes = await apiFetch<{
@@ -128,7 +146,9 @@ export function SettingsPage() {
         setAdminUsers(adminRes.users || []);
       }
     } catch (err: any) {
-      showToast(err.message || 'Failed to load settings', 'error');
+      const msg = err.message || 'Failed to load settings';
+      setLoadError(msg);
+      showToast(msg, 'error');
     }
   }, [isOwner, showToast]);
 
@@ -157,13 +177,14 @@ export function SettingsPage() {
   const handleInviteStaff = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await apiFetch('/api/staff', {
+      const result = await apiFetch<{ message: string; invitationUrl?: string }>('/api/staff', {
         method: 'POST',
-        body: JSON.stringify({ ...inviteForm, assignedPropertyIds: [] }),
+        body: JSON.stringify(inviteForm),
       });
-      showToast(`${inviteForm.name} added as ${inviteForm.role}`);
-      setShowInvite(false);
-      setInviteForm({ name: '', email: '', phone: '', password: '', role: 'MANAGER' });
+      showToast(result.message);
+      setInvitationUrl(result.invitationUrl ?? null);
+      if (!result.invitationUrl) setShowInvite(false);
+      setInviteForm({ name: '', email: '', assignedPropertyIds: [] });
       await loadSettings();
     } catch (err: any) {
       showToast(err.message || 'Staff invite failed', 'error');
@@ -173,8 +194,16 @@ export function SettingsPage() {
   const handleAdminResetPassword = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!resetTarget) return;
-    if (adminNewPassword.length < 6) {
-      showToast('Temporary password must be at least 6 characters', 'error');
+    const passwordCheck = validateNewPassword(
+      adminNewPassword,
+      { email: resetTarget.email, name: resetTarget.name },
+      'Temporary password'
+    );
+    if (!passwordCheck.valid) {
+      showToast(
+        passwordCheck.message || `Temporary password must be at least ${PASSWORD_MIN_LENGTH} characters`,
+        'error'
+      );
       return;
     }
     if (adminNewPassword !== adminConfirmPassword) {
@@ -211,7 +240,7 @@ export function SettingsPage() {
   });
 
   const inputClass =
-    'mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:outline-none disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100';
+    'mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100';
 
   return (
     <DashboardLayout
@@ -229,26 +258,35 @@ export function SettingsPage() {
       }
     >
       <div className="space-y-6">
+        {loadError && (
+          <ErrorRetryCard
+            title="Could not load settings"
+            message={loadError}
+            onRetry={() => void loadSettings()}
+          />
+        )}
         {/* Top Settings View Tabs */}
         <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3 dark:border-slate-800">
-          <button
-            type="button"
-            onClick={() => setActiveTab('hostel')}
-            className={`inline-flex min-h-[44px] items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors ${
-              activeTab === 'hostel'
-                ? 'bg-teal-700 text-white'
-                : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
-            }`}
-          >
-            <Building2 className="h-3.5 w-3.5" />
-            <span>Hostel &amp; Rent Settings</span>
-          </button>
+          {isOwner && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('hostel')}
+              className={`inline-flex min-h-[44px] items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors ${
+                activeTab === 'hostel'
+                  ? 'bg-[#065F46] text-white'
+                  : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Building2 className="h-3.5 w-3.5" />
+              <span>Hostel &amp; Rent Settings</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setActiveTab('account')}
             className={`inline-flex min-h-[44px] items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors ${
               activeTab === 'account' || activeTab === 'security'
-                ? 'bg-teal-700 text-white'
+                ? 'bg-[#065F46] text-white'
                 : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
             }`}
           >
@@ -260,7 +298,7 @@ export function SettingsPage() {
             onClick={() => setActiveTab('help')}
             className={`inline-flex min-h-[44px] items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors ${
               activeTab === 'help'
-                ? 'bg-teal-700 text-white'
+                ? 'bg-[#065F46] text-white'
                 : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
             }`}
           >
@@ -268,6 +306,28 @@ export function SettingsPage() {
             <span>Help</span>
           </button>
         </div>
+
+        {activeTab === 'hostel' && isOwner && subscription && (
+          <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+            <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-white">
+              Subscription status
+            </h2>
+            <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
+              <span className="font-semibold">{subscription.status.replace(/_/g, ' ')}</span>
+              {subscription.status === 'TRIALING' && subscription.trialEndsAt && (
+                <span className="text-slate-500 dark:text-slate-400">
+                  Trial ends {formatDateIN(subscription.trialEndsAt)}
+                </span>
+              )}
+              {subscription.status === 'PILOT' && <span className="text-slate-500 dark:text-slate-400">Pilot access</span>}
+            </div>
+            <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+              {subscription.accessAllowed
+                ? 'Your organization currently has access. Online subscription payments are not enabled.'
+                : 'The trial has ended. Contact PGMantra support or open Subscription Billing to restore access.'}
+            </p>
+          </section>
+        )}
 
         {activeTab === 'help' ? (
           <div className="grid gap-4 md:grid-cols-2">
@@ -282,13 +342,13 @@ export function SettingsPage() {
               <div className="mt-4 flex flex-wrap gap-2">
                 <Link
                   to="/dashboard/properties?tab=rooms"
-                  className="inline-flex min-h-[40px] items-center rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-teal-700 hover:bg-slate-50 dark:border-slate-700 dark:text-teal-400"
+                  className="inline-flex min-h-[40px] items-center rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-[#065F46] hover:bg-slate-50 dark:border-slate-700 dark:text-emerald-400"
                 >
                   Open Rooms &amp; Beds
                 </Link>
                 <Link
                   to="/dashboard/tenants?new=1"
-                  className="inline-flex min-h-[40px] items-center rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800"
+                  className="inline-flex min-h-[40px] items-center rounded-lg bg-[#065F46] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#064E3B]"
                 >
                   Add Student
                 </Link>
@@ -306,7 +366,7 @@ export function SettingsPage() {
               <div className="mt-4">
                 <Link
                   to="/dashboard/billing"
-                  className="inline-flex min-h-[40px] items-center rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-teal-700 hover:bg-slate-50 dark:border-slate-700 dark:text-teal-400"
+                  className="inline-flex min-h-[40px] items-center rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-[#065F46] hover:bg-slate-50 dark:border-slate-700 dark:text-emerald-400"
                 >
                   Open Rent &amp; Payments
                 </Link>
@@ -319,12 +379,12 @@ export function SettingsPage() {
               </h2>
               <p className="mt-2 text-sm leading-relaxed text-slate-600 dark:text-slate-400">
                 When a student leaves, open their profile under <strong>Students</strong> and complete move-out
-                settlement. PGDesk automatically frees the bed while keeping all past rent invoices and receipts saved.
+                settlement. PGMantra automatically frees the bed while keeping all past rent invoices and receipts saved.
               </p>
               <div className="mt-4">
                 <Link
                   to="/dashboard/tenants"
-                  className="inline-flex min-h-[40px] items-center rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-teal-700 hover:bg-slate-50 dark:border-slate-700 dark:text-teal-400"
+                  className="inline-flex min-h-[40px] items-center rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-[#065F46] hover:bg-slate-50 dark:border-slate-700 dark:text-emerald-400"
                 >
                   Open Students
                 </Link>
@@ -342,13 +402,13 @@ export function SettingsPage() {
               <div className="mt-4 flex flex-wrap gap-2">
                 <Link
                   to="/dashboard/complaints"
-                  className="inline-flex min-h-[40px] items-center rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-teal-700 hover:bg-slate-50 dark:border-slate-700 dark:text-teal-400"
+                  className="inline-flex min-h-[40px] items-center rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-[#065F46] hover:bg-slate-50 dark:border-slate-700 dark:text-emerald-400"
                 >
                   Open Complaints
                 </Link>
                 <Link
                   to="/dashboard/expenses"
-                  className="inline-flex min-h-[40px] items-center rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-teal-700 hover:bg-slate-50 dark:border-slate-700 dark:text-teal-400"
+                  className="inline-flex min-h-[40px] items-center rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-[#065F46] hover:bg-slate-50 dark:border-slate-700 dark:text-emerald-400"
                 >
                   Open Expenses &amp; Reports
                 </Link>
@@ -386,7 +446,7 @@ export function SettingsPage() {
                   <button
                     type="submit"
                     disabled={saving}
-                    className="rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
+                    className="rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
                   >
                     {saving ? 'Saving...' : 'Save Hostel Settings'}
                   </button>
@@ -502,7 +562,7 @@ export function SettingsPage() {
                 </div>
                 <div>
                   <label className="block text-xs font-medium">GST Rate on Rent (%)</label>
-                  <select
+                  <Select
                     disabled={!isOwner}
                     value={orgForm.gstRatePct}
                     onChange={(e) => setOrgForm({ ...orgForm, gstRatePct: Number(e.target.value) })}
@@ -512,7 +572,7 @@ export function SettingsPage() {
                     <option value={5}>5% (2.5% CGST + 2.5% SGST)</option>
                     <option value={12}>12% (6% CGST + 6% SGST)</option>
                     <option value={18}>18% (9% CGST + 9% SGST)</option>
-                  </select>
+                  </Select>
                 </div>
                 <div>
                   <label className="block text-xs font-medium">Accent Color Hex</label>
@@ -558,7 +618,12 @@ export function SettingsPage() {
               {quota && (
                 <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-xs dark:border-slate-800 dark:bg-slate-950">
                   <span className="font-medium text-slate-700 dark:text-slate-300">
-                    Account Access: <strong>Free to use currently</strong> (no subscription payment needed)
+                    Subscription Status:{' '}
+                    <strong>{subscription?.status ?? 'ACTIVE'}</strong>
+                    {' · '}
+                    <Link to="/dashboard/subscription-billing" className="text-[#065F46] hover:underline dark:text-emerald-400">
+                      Manage Billing
+                    </Link>
                   </span>
                   <span className="font-mono text-slate-600 tabular-nums dark:text-slate-400">
                     Hostels: {quota.propertiesCount} · Total Beds: {quota.bedsCount}
@@ -569,14 +634,18 @@ export function SettingsPage() {
 
             {isOwner && (
               <>
+                <WhatsAppIntegrationCard />
                 <div className="grid gap-6 lg:grid-cols-2">
                   <div className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
                     <div className="flex items-center justify-between pb-4">
                       <h2 className="font-display text-base font-semibold">Staff &amp; Hostel Managers</h2>
                       <button
                         type="button"
-                        onClick={() => setShowInvite(true)}
-                        className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white dark:bg-teal-700"
+                        onClick={() => {
+                          setInvitationUrl(null);
+                          setShowInvite(true);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white dark:bg-[#065F46]"
                       >
                         <Plus className="h-3.5 w-3.5" />
                         <span>Add Staff</span>
@@ -591,7 +660,7 @@ export function SettingsPage() {
                               {s.email} {s.phone ? `· ${s.phone}` : ''}
                             </p>
                           </div>
-                          <span className="font-mono font-semibold text-teal-700 dark:text-teal-400">{s.role}</span>
+                          <span className="font-mono font-semibold text-[#065F46] dark:text-emerald-400">{s.role}</span>
                         </div>
                       ))}
                     </div>
@@ -620,7 +689,7 @@ export function SettingsPage() {
                   <div className="flex flex-col justify-between gap-3 border-b border-slate-200 pb-4 sm:flex-row sm:items-center dark:border-slate-800">
                     <div>
                       <div className="flex items-center gap-2">
-                        <KeyRound className="h-4 w-4 text-teal-700 dark:text-teal-400" />
+                        <KeyRound className="h-4 w-4 text-[#065F46] dark:text-emerald-400" />
                         <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
                           Administrator Password Support (Testing)
                         </h2>
@@ -636,7 +705,7 @@ export function SettingsPage() {
                       value={adminUserSearch}
                       onChange={(e) => setAdminUserSearch(e.target.value)}
                       placeholder="Search by name, email, or phone"
-                      className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:outline-none sm:w-64 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                      className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none sm:w-64 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                     />
                   </div>
 
@@ -683,13 +752,20 @@ export function SettingsPage() {
       </div>
 
       {showInvite && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4" role="dialog" aria-modal="true">
+        <AccessibleModal
+          open
+          onClose={() => {
+            setShowInvite(false);
+            setInvitationUrl(null);
+          }}
+          ariaLabel="Invite Manager"
+        >
           <form
             onSubmit={handleInviteStaff}
             className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900"
           >
             <div className="flex items-center justify-between pb-4">
-              <h3 className="font-display text-lg font-semibold">Add Manager / Staff</h3>
+              <h3 className="font-display text-lg font-semibold">              Invite Manager</h3>
               <button type="button" onClick={() => setShowInvite(false)} aria-label="Close modal">
                 <X className="h-4 w-4" />
               </button>
@@ -715,51 +791,78 @@ export function SettingsPage() {
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium">Mobile Number</label>
-                <input
-                  required
-                  value={inviteForm.phone}
-                  onChange={(e) => setInviteForm({ ...inviteForm, phone: e.target.value })}
-                  className={inputClass}
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium">Initial Password</label>
-                <input
-                  type="password"
-                  required
-                  minLength={6}
-                  value={inviteForm.password}
-                  onChange={(e) => setInviteForm({ ...inviteForm, password: e.target.value })}
-                  className={inputClass}
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium">Role</label>
-                <select
-                  value={inviteForm.role}
-                  onChange={(e) => setInviteForm({ ...inviteForm, role: e.target.value as any })}
-                  className={inputClass}
+                <label htmlFor="manager-properties" className="block text-xs font-medium">Property access</label>
+                <Select
+                  id="manager-properties"
+                  multiple
+                  value={inviteForm.assignedPropertyIds.map(String)}
+                  onChange={(event) =>
+                    setInviteForm({
+                      ...inviteForm,
+                      assignedPropertyIds: Array.from(
+                        event.currentTarget.selectedOptions,
+                        (option) => Number(option.value)
+                      ),
+                    })
+                  }
+                  className={`${inputClass} min-h-24`}
                 >
-                  <option value="MANAGER">Property Manager</option>
-                  <option value="OWNER">Co-Owner</option>
-                </select>
+                  {managerProperties.map((property) => (
+                    <option key={property.id} value={property.id}>
+                      {property.name}
+                    </option>
+                  ))}
+                </Select>
+                <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                  Hold Ctrl (Windows) or Command (Mac) to choose more than one.
+                </p>
               </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                The invited manager will set their password from a single-use link sent to this email.
+              </p>
+              {invitationUrl && (
+                <div className="rounded-lg border border-teal-200 bg-emerald-50 p-3 dark:border-teal-900/60 dark:bg-teal-950/30">
+                  <p className="text-xs font-semibold">Invitation link (email delivery is not configured)</p>
+                  <div className="mt-2 flex gap-2">
+                    <input readOnly value={invitationUrl} className={inputClass} aria-label="Invitation link" />
+                    <button
+                      type="button"
+                      aria-label="Copy invitation link"
+                      onClick={() => void navigator.clipboard.writeText(invitationUrl)}
+                      className="rounded-lg border border-slate-200 px-3 dark:border-slate-700"
+                    >
+                      <Copy className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
             <div className="mt-6 flex justify-end gap-2">
-              <button type="button" onClick={() => setShowInvite(false)} className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium dark:border-slate-700">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowInvite(false);
+                  setInvitationUrl(null);
+                }}
+                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium dark:border-slate-700"
+              >
                 Cancel
               </button>
-              <button type="submit" className="rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white">
-                Create Account
+              <button type="submit" disabled={Boolean(invitationUrl)} className="rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">
+                Send Invitation
               </button>
             </div>
           </form>
-        </div>
+        </AccessibleModal>
       )}
 
       {resetTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4" role="dialog" aria-modal="true">
+        <AccessibleModal
+          open
+          busy={adminResetBusy}
+          onClose={() => setResetTarget(null)}
+          ariaLabel="Set Temporary Password"
+        >
           <form
             onSubmit={handleAdminResetPassword}
             className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900"
@@ -780,13 +883,14 @@ export function SettingsPage() {
             <div className="mt-4 space-y-3">
               <div>
                 <label htmlFor="admin-reset-new-pwd" className="block text-xs font-medium">
-                  New Temporary Password (min 6 characters)
+                  New Temporary Password (min 12 characters)
                 </label>
                 <input
                   id="admin-reset-new-pwd"
                   type="password"
                   required
-                  minLength={6}
+                  minLength={12}
+                  maxLength={100}
                   value={adminNewPassword}
                   onChange={(e) => setAdminNewPassword(e.target.value)}
                   placeholder="Enter temporary password"
@@ -801,7 +905,8 @@ export function SettingsPage() {
                   id="admin-reset-confirm-pwd"
                   type="password"
                   required
-                  minLength={6}
+                  minLength={12}
+                  maxLength={100}
                   value={adminConfirmPassword}
                   onChange={(e) => setAdminConfirmPassword(e.target.value)}
                   placeholder="Re-enter temporary password"
@@ -823,13 +928,13 @@ export function SettingsPage() {
               <button
                 type="submit"
                 disabled={adminResetBusy}
-                className="rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
+                className="rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
               >
                 {adminResetBusy ? 'Updating...' : 'Set Temporary Password'}
               </button>
             </div>
           </form>
-        </div>
+        </AccessibleModal>
       )}
     </DashboardLayout>
   );

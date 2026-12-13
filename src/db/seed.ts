@@ -1,6 +1,8 @@
 import { count, eq } from 'drizzle-orm';
 import { db, schema } from './index.ts';
 import { hashPassword, isDemoModeEnabled } from '../lib/security.ts';
+import { recordAuditTx } from '../server/audit.ts';
+import { logServerInfo } from '../server/safeLogger.ts';
 
 const PHOTO_HERO = '/src/assets/images/hero_pg_coliving_1794584162558.jpg';
 const PHOTO_SINGLE = '/src/assets/images/pg_single_room_1794584163204.jpg';
@@ -48,7 +50,7 @@ export async function ensureSeeded(): Promise<void> {
   if (!isDemoModeEnabled()) {
     if (!loggedSkipOnce) {
       loggedSkipOnce = true;
-      console.log('ENABLE_DEMO_MODE is disabled; skipping automatic demo data seeding.');
+      logServerInfo('seed.skipped_demo_disabled');
     }
     return;
   }
@@ -67,13 +69,14 @@ async function runSeedIfEmpty(): Promise<void> {
     return;
   }
 
-  console.log('Seeding PGDesk Cloud SQL database with realistic Indian PG demo data...');
+  logServerInfo('seed.started');
 
   const [org] = await db
     .insert(schema.organizations)
     .values({
       name: 'Sharma Residency Group',
       slug: 'sharma-residency',
+      commercialClassification: 'DEMO',
       brandColor: '#0F766E',
       upiId: 'sharmaresidences@okicici',
       upiPayeeName: 'Sharma Residency Group',
@@ -137,6 +140,7 @@ async function runSeedIfEmpty(): Promise<void> {
       isPublic: true,
       billingMode: 'FIXED_1ST',
       billingDay: 1,
+      automationEnabled: false,
     })
     .returning();
 
@@ -171,6 +175,7 @@ async function runSeedIfEmpty(): Promise<void> {
       isPublic: true,
       billingMode: 'JOIN_DATE',
       billingDay: 1,
+      automationEnabled: false,
     })
     .returning();
 
@@ -740,17 +745,17 @@ async function runSeedIfEmpty(): Promise<void> {
   ]);
 
   if (aaravPendingInvId) {
-    await db.insert(schema.auditLogs).values({
+    await recordAuditTx(db, {
       organizationId: org.id,
-      actorUserId: ownerUser.id,
-      actorName: 'Rajesh Sharma',
-      actorRole: 'OWNER',
+      actorUserId: null,
+      actorName: 'System Seed',
+      actorRole: 'SYSTEM',
       action: 'SEED_INITIALIZED',
       entityType: 'ORGANIZATION',
-      entityId: String(org.id),
+      entityId: org.id,
       metadata: { propertiesCount: 2, tenantsCount: createdTenants.length, samplePendingInvoiceId: aaravPendingInvId },
     });
   }
 
-  console.log('PGDesk database seeded successfully.');
+  logServerInfo('seed.completed');
 }

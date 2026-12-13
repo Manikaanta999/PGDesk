@@ -3,41 +3,50 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { AlertCircle, ArrowLeft, Eye, EyeOff, LogOut, UserPlus } from 'lucide-react';
+import { AlertCircle, ArrowLeft, Eye, EyeOff, LogOut, Moon, Sun } from 'lucide-react';
 import { LanguageSwitcher } from '../components/ui/LanguageSwitcher';
+import { PgMantraaLogo } from '../components/brand/PgMantraaLogo';
+import { SeoHead } from '../components/seo/SeoHead';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
-import { classifyAuthError, getDashboardRouteForRole } from '../lib/authRoles';
-import { indianPhoneSchema, loginSchema } from '../lib/validation';
+import {
+  classifyAuthError,
+  getDashboardRouteForRole,
+  normalizeLoginIdentifier,
+} from '../lib/authRoles';
+import { formatTitleCase } from '../lib/format';
+import {
+  forgotPasswordSchema,
+  loginSchema,
+  resetPasswordSchema,
+  verifyOtpSchema,
+} from '../lib/validation';
 
 type LoginFormValues = z.infer<typeof loginSchema>;
+type ForgotFormValues = z.infer<typeof forgotPasswordSchema>;
+type ResetFormValues = z.infer<typeof resetPasswordSchema>;
+type VerifyOtpFormValues = z.infer<typeof verifyOtpSchema>;
+type LoginPageMode = 'login' | 'forgot' | 'reset' | 'otp';
 
-const signupFormSchema = z
-  .object({
-    accountType: z.enum(['OWNER', 'TENANT']),
-    name: z.string().trim().min(2, 'Full name is required').max(120),
-    organizationName: z.string().trim().max(120),
-    email: z.string().trim().email('Enter a valid email address'),
-    phone: indianPhoneSchema,
-    password: z.string().min(6, 'Password must be at least 6 characters').max(100),
-  })
-  .refine(
-    (val) => val.accountType !== 'OWNER' || val.organizationName.trim().length >= 2,
-    {
-      message: 'PG / Business name is required (min 2 characters)',
-      path: ['organizationName'],
-    }
-  );
-
-type SignupFormValues = z.infer<typeof signupFormSchema>;
+function resolveInitialMode(param: string | null): LoginPageMode {
+  if (param === 'forgot') return 'forgot';
+  if (param === 'reset') return 'reset';
+  if (param === 'otp') return 'otp';
+  return 'login';
+}
 
 export function LoginPage() {
   const {
     user,
+    darkMode,
+    toggleDarkMode,
     googleAuthEnabled,
     authPolicy,
     loginWithCredentials,
-    registerAccount,
+    requestAccountOtp,
+    verifyTenantOtp,
+    forgotPassword,
+    resetPassword,
     loginWithGoogle,
     logout,
   } = useAuth();
@@ -45,30 +54,26 @@ export function LoginPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const initialModeParam = searchParams.get('mode');
-  const [mode, setMode] = useState<'login' | 'register' | 'forgot'>(
-    initialModeParam === 'register'
-      ? 'register'
-      : initialModeParam === 'forgot' || initialModeParam === 'reset'
-        ? 'forgot'
-        : 'login'
-  );
+  const [mode, setMode] = useState<LoginPageMode>(resolveInitialMode(initialModeParam));
   const [googleBusy, setGoogleBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [infoMessage, setInfoMessage] = useState<string | null>(null);
+  const [otpSendBusy, setOtpSendBusy] = useState(false);
   const loginInFlightRef = useRef(false);
-  const signupInFlightRef = useRef(false);
 
   // Password visibility toggles
   const [showLoginPwd, setShowLoginPwd] = useState(false);
-  const [showSignupPwd, setShowSignupPwd] = useState(false);
+  const [showResetPwd, setShowResetPwd] = useState(false);
 
   useEffect(() => {
     const m = searchParams.get('mode');
-    if (m === 'register' || m === 'login') {
+    if (m === 'login' || m === 'register') {
+      setMode('login');
+    } else if (m === 'forgot' || m === 'reset' || m === 'otp') {
       setMode(m);
-    } else if (m === 'forgot' || m === 'reset') {
-      setMode('forgot');
     }
     setAuthError(null);
+    setInfoMessage(null);
   }, [searchParams]);
 
   const loginForm = useForm<LoginFormValues>({
@@ -76,64 +81,134 @@ export function LoginPage() {
     defaultValues: { identifier: '', password: '' },
   });
 
-  const signupForm = useForm<SignupFormValues>({
-    resolver: zodResolver(signupFormSchema),
-    defaultValues: {
-      accountType: searchParams.get('role') === 'tenant' ? 'TENANT' : 'OWNER',
-      name: '',
-      organizationName: '',
-      email: '',
-      phone: '',
-      password: '',
-    },
+  const forgotForm = useForm<ForgotFormValues>({
+    resolver: zodResolver(forgotPasswordSchema),
+    defaultValues: { identifier: '' },
   });
 
-  const accountType = signupForm.watch('accountType');
+  const resetForm = useForm<ResetFormValues>({
+    resolver: zodResolver(resetPasswordSchema),
+    defaultValues: { identifier: '', code: '', newPassword: '' },
+  });
+
+  const otpForm = useForm<VerifyOtpFormValues>({
+    resolver: zodResolver(verifyOtpSchema),
+    defaultValues: { email: '', otp: '' },
+  });
 
   const routeAfterLogin = (role: string) => {
     navigate(getDashboardRouteForRole(role), { replace: true });
+  };
+
+  const switchMode = (nextMode: LoginPageMode) => {
+    setAuthError(null);
+    setInfoMessage(null);
+    setMode(nextMode);
   };
 
   const onLoginSubmit = async (values: LoginFormValues) => {
     if (loginInFlightRef.current) return;
     loginInFlightRef.current = true;
     setAuthError(null);
+    setInfoMessage(null);
+    const { identifier, normalizedPhone } = normalizeLoginIdentifier(values.identifier);
+    const normalizedIdentifier = normalizedPhone || identifier;
     try {
-      const normalizedIdentifier = values.identifier.trim();
       const u = await loginWithCredentials(normalizedIdentifier, values.password);
-      showToast(`Welcome back, ${u.name}`);
+      showToast(`Welcome back, ${formatTitleCase(u.name)}`);
       routeAfterLogin(u.role);
     } catch (err: unknown) {
       const classified = classifyAuthError(err, 'Sign in failed');
-      setAuthError(classified.message);
-      showToast(classified.message, 'error');
+      if (
+        classified.requiresVerification &&
+        (authPolicy.emailVerificationEnabled || authPolicy.smsOtpEnabled)
+      ) {
+        const anyErr = err as { data?: { email?: string } } | null;
+        otpForm.setValue('email', anyErr?.data?.email || normalizedIdentifier);
+        setMode('otp');
+        setInfoMessage(classified.message);
+        showToast(classified.message, 'info');
+      } else {
+        const message =
+          classified.code === 'INVALID_CREDENTIALS'
+            ? 'Incorrect mobile number, email, or password. Please try again or tap "Forgot password?".'
+            : classified.message;
+        setAuthError(message);
+        showToast(message, 'error');
+      }
     } finally {
       loginInFlightRef.current = false;
     }
   };
 
-  const onSignupSubmit = async (values: SignupFormValues) => {
-    if (signupInFlightRef.current) return;
-    signupInFlightRef.current = true;
+  const onForgotSubmit = async (values: ForgotFormValues) => {
     setAuthError(null);
+    setInfoMessage(null);
     try {
-      const result = await registerAccount({
-        ...values,
-        name: values.name.trim(),
-        organizationName: values.organizationName.trim(),
-        email: values.email.trim(),
-        phone: values.phone.trim(),
-      });
-      if (result.user) {
-        showToast(`Account created! Welcome to PGDesk, ${result.user.name}`);
-        routeAfterLogin(result.user.role);
-      }
+      const identifier = values.identifier.trim();
+      const result = await forgotPassword(identifier);
+      resetForm.setValue('identifier', identifier);
+      setInfoMessage(result.message);
+      setMode('reset');
+      showToast(result.message);
     } catch (err: unknown) {
-      const classified = classifyAuthError(err, 'Could not create account');
+      const classified = classifyAuthError(err, 'Could not request password reset');
+      setAuthError(classified.message);
+      showToast(classified.message, 'error');
+    }
+  };
+
+  const onResetSubmit = async (values: ResetFormValues) => {
+    setAuthError(null);
+    setInfoMessage(null);
+    try {
+      const result = await resetPassword({
+        identifier: values.identifier.trim(),
+        code: values.code.trim(),
+        newPassword: values.newPassword,
+      });
+      resetForm.reset();
+      setMode('login');
+      setInfoMessage(result.message);
+      showToast(result.message);
+    } catch (err: unknown) {
+      const classified = classifyAuthError(err, 'Could not reset password');
+      setAuthError(classified.message);
+      showToast(classified.message, 'error');
+    }
+  };
+
+  const onOtpSubmit = async (values: VerifyOtpFormValues) => {
+    setAuthError(null);
+    setInfoMessage(null);
+    try {
+      const u = await verifyTenantOtp(values.email.trim(), values.otp.trim());
+      showToast(`Welcome, ${u.name}`);
+      routeAfterLogin(u.role);
+    } catch (err: unknown) {
+      const classified = classifyAuthError(err, 'OTP verification failed');
+      setAuthError(classified.message);
+      showToast(classified.message, 'error');
+    }
+  };
+
+  const handleRequestAccountOtp = async () => {
+    if (!requestAccountOtp) return;
+    const valid = await otpForm.trigger('email');
+    if (!valid) return;
+    setAuthError(null);
+    setInfoMessage(null);
+    setOtpSendBusy(true);
+    try {
+      const res = await requestAccountOtp(otpForm.getValues('email').trim());
+      setInfoMessage(res.message);
+      showToast(res.message);
+    } catch (err: unknown) {
+      const classified = classifyAuthError(err, 'Could not send verification code');
       setAuthError(classified.message);
       showToast(classified.message, 'error');
     } finally {
-      signupInFlightRef.current = false;
+      setOtpSendBusy(false);
     }
   };
 
@@ -167,10 +242,16 @@ export function LoginPage() {
   };
 
   const inputClass =
-    'mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:bg-slate-950';
+    'mt-1 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 dark:border-slate-700 dark:bg-[#09121B] dark:text-slate-100 dark:placeholder:text-slate-400 dark:focus:border-emerald-500 dark:focus:ring-emerald-500/20';
 
   return (
-    <div className="flex min-h-screen flex-col justify-center bg-slate-50 px-4 py-12 dark:bg-slate-950">
+    <div className="pg-canvas-grid flex min-h-screen flex-col justify-center bg-[#F8FAFC] px-4 py-12 dark:bg-[#07111A]">
+      <SeoHead
+        title="Sign In | PGMantra"
+        description="Sign in to your PGMantra owner, manager, or student resident account."
+        canonicalPath="/login"
+        robots="noindex,nofollow"
+      />
       <div className="mx-auto w-full max-w-md">
         <div className="flex items-center justify-between gap-2">
           <Link
@@ -178,18 +259,28 @@ export function LoginPage() {
             className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            <span>Back to PGDesk Home</span>
+            <span>Back to PGMantra Home</span>
           </Link>
-          <LanguageSwitcher compact />
+          <div className="flex items-center gap-2">
+            <LanguageSwitcher compact variant="segmented" />
+            <button
+              type="button"
+              onClick={toggleDarkMode}
+              aria-label={darkMode ? 'Switch to light theme' : 'Switch to dark theme'}
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-slate-200/90 bg-white/90 text-slate-600 transition-colors hover:border-emerald-500/40 hover:text-[#065F46] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:text-emerald-400"
+            >
+              {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            </button>
+          </div>
         </div>
 
         {user && (
-          <div className="mt-4 flex items-center justify-between gap-3 rounded-xl border border-teal-200 bg-teal-50/70 px-4 py-3 text-xs dark:border-teal-900 dark:bg-teal-950/40">
+          <div className="mt-4 flex items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/75 px-4 py-3 text-xs dark:border-emerald-900 dark:bg-emerald-950/40">
             <div className="min-w-0">
-              <p className="font-semibold text-teal-900 dark:text-teal-200">
+              <p className="font-semibold text-emerald-950 dark:text-emerald-200">
                 Signed in as {user.name}
               </p>
-              <p className="truncate text-teal-700 dark:text-teal-400">
+              <p className="truncate text-[#065F46] dark:text-emerald-400">
                 {user.role} · {user.email}
               </p>
             </div>
@@ -197,7 +288,7 @@ export function LoginPage() {
               <button
                 type="button"
                 onClick={() => routeAfterLogin(user.role)}
-                className="rounded-lg bg-teal-700 px-3 py-1.5 font-semibold text-white hover:bg-teal-800"
+                className="rounded-xl bg-[#065F46] px-3 py-1.5 font-semibold text-white hover:bg-[#064E3B]"
               >
                 Open
               </button>
@@ -213,58 +304,36 @@ export function LoginPage() {
           </div>
         )}
 
-        <div className="mt-4 rounded-2xl border border-slate-200 bg-white p-7 shadow-xs dark:border-slate-800 dark:bg-slate-900">
-          {(mode === 'login' || mode === 'register') && (
-            <div className="grid grid-cols-2 gap-1 rounded-xl border border-slate-200 bg-slate-100 p-1 dark:border-slate-800 dark:bg-slate-950">
-              <button
-                type="button"
-                onClick={() => {
-                  setMode('login');
-                  setAuthError(null);
-                }}
-                className={`rounded-lg py-2 text-xs font-semibold transition-colors ${
-                  mode === 'login'
-                    ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-white'
-                    : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
-                }`}
-              >
-                Sign In
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMode('register');
-                  setAuthError(null);
-                }}
-                className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition-colors ${
-                  mode === 'register'
-                    ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-white'
-                    : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
-                }`}
-              >
-                <UserPlus className="h-3.5 w-3.5" />
-                <span>Create Account</span>
-              </button>
-            </div>
-          )}
-
-          {authError && (mode === 'login' || mode === 'register') && (
+        <div className="pg-card-static mt-4 rounded-2xl border border-slate-200/90 bg-white p-7 shadow-[0_10px_30px_rgba(15,23,42,0.06)] sm:p-8 dark:border-slate-800 dark:bg-[#0E1A24] dark:shadow-2xl">
+          <div className="mb-4">
+            <PgMantraaLogo variant="full" size="lg" />
+          </div>
+          {authError && (
             <div
               role="alert"
-              className="mt-4 flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
+              className="mb-4 flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
             >
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
               <span>{authError}</span>
             </div>
           )}
 
+          {infoMessage && (
+            <div
+              role="status"
+              className="mb-4 rounded-lg border border-teal-200 bg-teal-50 px-3.5 py-2.5 text-xs font-medium text-teal-900 dark:border-teal-900/60 dark:bg-teal-950/40 dark:text-teal-200"
+            >
+              {infoMessage}
+            </div>
+          )}
+
           {mode === 'login' && (
             <>
               <h1 className="mt-5 font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
-                Sign in to PGDesk
+                Sign in to PGMantra
               </h1>
               <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400">
-                Open your Hostel Owner, Manager, or Student account.
+                Enter your mobile number or email to manage your hostel.
               </p>
 
               <form onSubmit={loginForm.handleSubmit(onLoginSubmit)} className="mt-6 space-y-4">
@@ -275,6 +344,7 @@ export function LoginPage() {
                   <input
                     id="login-identifier"
                     type="text"
+                    autoComplete="username"
                     placeholder="name@company.com or +91 98765 43210"
                     {...loginForm.register('identifier')}
                     className={inputClass}
@@ -291,8 +361,8 @@ export function LoginPage() {
                     </label>
                     <button
                       type="button"
-                      onClick={() => setMode('forgot')}
-                      className="text-xs font-medium text-teal-700 hover:underline dark:text-teal-400"
+                      onClick={() => switchMode('forgot')}
+                      className="text-xs font-medium text-emerald-700 hover:text-emerald-800 hover:underline dark:text-emerald-400 dark:hover:text-emerald-300"
                     >
                       Forgot password?
                     </button>
@@ -322,156 +392,9 @@ export function LoginPage() {
                 <button
                   type="submit"
                   disabled={loginForm.formState.isSubmitting}
-                  className="w-full rounded-lg bg-teal-700 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-teal-800 disabled:opacity-60"
+                  className="pg-btn-primary min-h-[44px] w-full rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700 dark:bg-emerald-500 dark:text-slate-950 dark:hover:bg-emerald-400"
                 >
                   {loginForm.formState.isSubmitting ? 'Signing in...' : 'Sign In'}
-                </button>
-              </form>
-            </>
-          )}
-
-          {mode === 'register' && (
-            <>
-              <h1 className="mt-5 font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
-                Start Using PGDesk
-              </h1>
-              <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400">
-                Create your free hostel register account or student login.
-              </p>
-
-              <form onSubmit={signupForm.handleSubmit(onSignupSubmit)} className="mt-5 space-y-3.5">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                    Account Type
-                  </label>
-                  <div className="mt-1 grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => signupForm.setValue('accountType', 'OWNER')}
-                      className={`rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
-                        accountType === 'OWNER'
-                          ? 'border-teal-700 bg-teal-50 text-teal-800 dark:border-teal-500 dark:bg-teal-950/60 dark:text-teal-300'
-                          : 'border-slate-200 text-slate-600 dark:border-slate-700 dark:text-slate-300'
-                      }`}
-                    >
-                      Hostel / PG Owner
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => signupForm.setValue('accountType', 'TENANT')}
-                      className={`rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
-                        accountType === 'TENANT'
-                          ? 'border-teal-700 bg-teal-50 text-teal-800 dark:border-teal-500 dark:bg-teal-950/60 dark:text-teal-300'
-                          : 'border-slate-200 text-slate-600 dark:border-slate-700 dark:text-slate-300'
-                      }`}
-                    >
-                      Student / Tenant
-                    </button>
-                  </div>
-                </div>
-
-                <div>
-                  <label htmlFor="reg-name" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                    Full Name
-                  </label>
-                  <input
-                    id="reg-name"
-                    type="text"
-                    placeholder="Enter your full name"
-                    {...signupForm.register('name')}
-                    className={inputClass}
-                  />
-                  {signupForm.formState.errors.name && (
-                    <p className="mt-1 text-xs text-red-600">{signupForm.formState.errors.name.message}</p>
-                  )}
-                </div>
-
-                {accountType === 'OWNER' && (
-                  <div>
-                    <label htmlFor="reg-org" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                      PG / Hostel Business Name
-                    </label>
-                    <input
-                      id="reg-org"
-                      type="text"
-                      placeholder="e.g., GreenPark Residences"
-                      {...signupForm.register('organizationName')}
-                      className={inputClass}
-                    />
-                    {signupForm.formState.errors.organizationName && (
-                      <p className="mt-1 text-xs text-red-600">
-                        {signupForm.formState.errors.organizationName.message}
-                      </p>
-                    )}
-                  </div>
-                )}
-
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div>
-                    <label htmlFor="reg-email" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                      Email Address
-                    </label>
-                    <input
-                      id="reg-email"
-                      type="email"
-                      placeholder="name@company.com"
-                      {...signupForm.register('email')}
-                      className={inputClass}
-                    />
-                    {signupForm.formState.errors.email && (
-                      <p className="mt-1 text-xs text-red-600">{signupForm.formState.errors.email.message}</p>
-                    )}
-                  </div>
-
-                  <div>
-                    <label htmlFor="reg-phone" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                      Mobile Number
-                    </label>
-                    <input
-                      id="reg-phone"
-                      type="tel"
-                      placeholder="+91 98765 43210"
-                      {...signupForm.register('phone')}
-                      className={inputClass}
-                    />
-                    {signupForm.formState.errors.phone && (
-                      <p className="mt-1 text-xs text-red-600">{signupForm.formState.errors.phone.message}</p>
-                    )}
-                  </div>
-                </div>
-
-                <div>
-                  <label htmlFor="reg-password" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                    Password (min 6 characters)
-                  </label>
-                  <div className="relative">
-                    <input
-                      id="reg-password"
-                      type={showSignupPwd ? 'text' : 'password'}
-                      placeholder="Create a strong password"
-                      {...signupForm.register('password')}
-                      className={`${inputClass} pr-10`}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowSignupPwd((v) => !v)}
-                      aria-label={showSignupPwd ? 'Hide password' : 'Show password'}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-                    >
-                      {showSignupPwd ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                    </button>
-                  </div>
-                  {signupForm.formState.errors.password && (
-                    <p className="mt-1 text-xs text-red-600">{signupForm.formState.errors.password.message}</p>
-                  )}
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={signupForm.formState.isSubmitting}
-                  className="w-full rounded-lg bg-teal-700 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-teal-800 disabled:opacity-60"
-                >
-                  {signupForm.formState.isSubmitting ? 'Creating account...' : 'Create Account & Continue'}
                 </button>
               </form>
             </>
@@ -482,26 +405,263 @@ export function LoginPage() {
               <h1 className="font-display text-xl font-bold text-slate-900 dark:text-white">
                 Forgot Password
               </h1>
-              <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
-                {authPolicy.forgotPasswordMessage}
-              </div>
-              {googleAuthEnabled && (
-                <p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
-                  Signed up with Google? Go back, click <strong>Continue with Google</strong>, and create or update your
-                  password anytime under <strong>Account &amp; Security</strong>.
-                </p>
+              {!authPolicy.passwordResetEmailEnabled ? (
+                <>
+                  <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
+                    {authPolicy.forgotPasswordMessage}
+                  </div>
+                  {googleAuthEnabled && (
+                    <p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
+                      Signed up with Google? Go back, click <strong>Continue with Google</strong>, and create or update your
+                      password anytime under <strong>Account &amp; Security</strong>.
+                    </p>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => switchMode('login')}
+                    className="w-full rounded-lg bg-teal-700 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-teal-800"
+                  >
+                    Back to Sign In
+                  </button>
+                </>
+              ) : (
+                <>
+                  <p className="text-sm text-slate-500 dark:text-slate-400">
+                    Enter your registered email or mobile number and we will send a 6-digit reset code.
+                  </p>
+                  <form onSubmit={forgotForm.handleSubmit(onForgotSubmit)} className="space-y-4">
+                    <div>
+                      <label htmlFor="forgot-identifier" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                        Email or Mobile Number
+                      </label>
+                      <input
+                        id="forgot-identifier"
+                        type="text"
+                        placeholder="name@company.com or +91 98765 43210"
+                        {...forgotForm.register('identifier')}
+                        className={inputClass}
+                      />
+                      {forgotForm.formState.errors.identifier && (
+                        <p className="mt-1 text-xs text-red-600">{forgotForm.formState.errors.identifier.message}</p>
+                      )}
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={forgotForm.formState.isSubmitting}
+                      className="w-full rounded-lg bg-teal-700 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-teal-800 disabled:opacity-60"
+                    >
+                      {forgotForm.formState.isSubmitting ? 'Sending code...' : 'Send Reset Code'}
+                    </button>
+                  </form>
+                  <div className="flex items-center justify-between text-xs">
+                    <button
+                      type="button"
+                      onClick={() => switchMode('reset')}
+                      className="font-medium text-teal-700 hover:underline dark:text-teal-400"
+                    >
+                      Already have a reset code?
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => switchMode('login')}
+                      className="font-medium text-slate-600 hover:underline dark:text-slate-400"
+                    >
+                      Back to Sign In
+                    </button>
+                  </div>
+                </>
               )}
-              <button
-                type="button"
-                onClick={() => setMode('login')}
-                className="w-full rounded-lg bg-teal-700 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-teal-800"
-              >
-                Back to Sign In
-              </button>
             </div>
           )}
 
-          {(mode === 'login' || mode === 'register') && googleAuthEnabled && (
+          {mode === 'reset' && (
+            <div className="space-y-4">
+              <h1 className="font-display text-xl font-bold text-slate-900 dark:text-white">
+                Reset Password
+              </h1>
+              {!authPolicy.passwordResetEmailEnabled ? (
+                <>
+                  <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
+                    {authPolicy.forgotPasswordMessage}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => switchMode('login')}
+                    className="w-full rounded-lg bg-teal-700 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-teal-800"
+                  >
+                    Back to Sign In
+                  </button>
+                </>
+              ) : (
+                <>
+                  <p className="text-sm text-slate-500 dark:text-slate-400">
+                    Enter the 6-digit code sent to your email along with your new password.
+                  </p>
+                  <form onSubmit={resetForm.handleSubmit(onResetSubmit)} className="space-y-4">
+                    <div>
+                      <label htmlFor="reset-identifier" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                        Email or Mobile Number
+                      </label>
+                      <input
+                        id="reset-identifier"
+                        type="text"
+                        placeholder="name@company.com"
+                        {...resetForm.register('identifier')}
+                        className={inputClass}
+                      />
+                      {resetForm.formState.errors.identifier && (
+                        <p className="mt-1 text-xs text-red-600">{resetForm.formState.errors.identifier.message}</p>
+                      )}
+                    </div>
+                    <div>
+                      <label htmlFor="reset-code" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                        6-Digit Reset Code
+                      </label>
+                      <input
+                        id="reset-code"
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={6}
+                        placeholder="123456"
+                        {...resetForm.register('code')}
+                        className={inputClass}
+                      />
+                      {resetForm.formState.errors.code && (
+                        <p className="mt-1 text-xs text-red-600">{resetForm.formState.errors.code.message}</p>
+                      )}
+                    </div>
+                    <div>
+                      <label htmlFor="reset-new-password" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                        New Password
+                      </label>
+                      <div className="relative">
+                        <input
+                          id="reset-new-password"
+                          type={showResetPwd ? 'text' : 'password'}
+                          placeholder="At least 12 characters"
+                          {...resetForm.register('newPassword')}
+                          className={`${inputClass} pr-10`}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowResetPwd((v) => !v)}
+                          aria-label={showResetPwd ? 'Hide password' : 'Show password'}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                        >
+                          {showResetPwd ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                        </button>
+                      </div>
+                      {resetForm.formState.errors.newPassword && (
+                        <p className="mt-1 text-xs text-red-600">{resetForm.formState.errors.newPassword.message}</p>
+                      )}
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={resetForm.formState.isSubmitting}
+                      className="w-full rounded-lg bg-teal-700 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-teal-800 disabled:opacity-60"
+                    >
+                      {resetForm.formState.isSubmitting ? 'Updating password...' : 'Update Password'}
+                    </button>
+                  </form>
+                  <button
+                    type="button"
+                    onClick={() => switchMode('login')}
+                    className="w-full rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                  >
+                    Back to Sign In
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+
+          {mode === 'otp' && (
+            <div className="space-y-4">
+              <h1 className="font-display text-xl font-bold text-slate-900 dark:text-white">
+                Verify Account Code
+              </h1>
+              {!authPolicy.emailVerificationEnabled && !authPolicy.smsOtpEnabled ? (
+                <>
+                  <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
+                    OTP verification is disabled during testing.
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => switchMode('login')}
+                    className="w-full rounded-lg bg-teal-700 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-teal-800"
+                  >
+                    Back to Sign In
+                  </button>
+                </>
+              ) : (
+                <>
+                  <p className="text-sm text-slate-500 dark:text-slate-400">
+                    Enter your email address and the 6-digit verification code to activate your session.
+                  </p>
+                  <form onSubmit={otpForm.handleSubmit(onOtpSubmit)} className="space-y-4">
+                    <div>
+                      <label htmlFor="otp-email" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                        Email Address
+                      </label>
+                      <input
+                        id="otp-email"
+                        type="email"
+                        placeholder="name@company.com"
+                        {...otpForm.register('email')}
+                        className={inputClass}
+                      />
+                      {otpForm.formState.errors.email && (
+                        <p className="mt-1 text-xs text-red-600">{otpForm.formState.errors.email.message}</p>
+                      )}
+                    </div>
+                    <div>
+                      <label htmlFor="otp-code" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                        6-Digit Verification Code
+                      </label>
+                      <input
+                        id="otp-code"
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={6}
+                        placeholder="123456"
+                        {...otpForm.register('otp')}
+                        className={inputClass}
+                      />
+                      {otpForm.formState.errors.otp && (
+                        <p className="mt-1 text-xs text-red-600">{otpForm.formState.errors.otp.message}</p>
+                      )}
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={otpForm.formState.isSubmitting}
+                      className="w-full rounded-lg bg-teal-700 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-teal-800 disabled:opacity-60"
+                    >
+                      {otpForm.formState.isSubmitting ? 'Verifying...' : 'Verify & Sign In'}
+                    </button>
+                    {authPolicy.emailVerificationEnabled && requestAccountOtp && (
+                      <button
+                        type="button"
+                        disabled={otpSendBusy}
+                        onClick={handleRequestAccountOtp}
+                        className="w-full rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-teal-700 hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:text-teal-400 dark:hover:bg-slate-800"
+                      >
+                        {otpSendBusy ? 'Sending verification code...' : 'Send / Resend Email Verification Code'}
+                      </button>
+                    )}
+                  </form>
+                  <button
+                    type="button"
+                    onClick={() => switchMode('login')}
+                    className="w-full rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                  >
+                    Back to Sign In
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+
+          {mode === 'login' && googleAuthEnabled && (
             <>
               <div className="my-5 flex items-center gap-3">
                 <div className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
@@ -513,11 +673,28 @@ export function LoginPage() {
                 type="button"
                 onClick={handleGoogle}
                 disabled={googleBusy}
-                className="flex w-full items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800"
+                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-100 dark:hover:bg-slate-800"
               >
+                <svg aria-hidden="true" className="h-5 w-5" viewBox="0 0 48 48">
+                  <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.91 2.38 30.47 0 24 0 14.62 0 6.51 5.38 3.44 13.22l7.98 6.19C13.34 13.72 18.21 9.5 24 9.5z" />
+                  <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.27 5.48-4.78 7.18l7.73 6C44.4 37.97 46.98 31.7 46.98 24.55z" />
+                  <path fill="#FBBC05" d="M11.42 28.59A14.4 14.4 0 0 1 10.65 24c0-1.59.28-3.12.77-4.59l-7.98-6.19A23.9 23.9 0 0 0 0 24c0 3.87.93 7.53 2.58 10.78l8.84-6.19z" />
+                  <path fill="#34A853" d="M24 48c6.47 0 11.91-2.13 15.89-5.8l-7.73-6c-2.14 1.44-4.88 2.3-8.16 2.3-5.79 0-10.66-4.22-12.58-9.91l-8.84 6.19C6.51 42.62 14.62 48 24 48z" />
+                </svg>
                 <span>{googleBusy ? 'Connecting Google...' : 'Continue with Google'}</span>
               </button>
             </>
+          )}
+          {mode === 'login' && (
+            <p className="mt-5 text-center text-sm text-slate-600 dark:text-slate-300">
+              New to PGMantra?{' '}
+              <Link
+                to="/#demo"
+                className="font-semibold text-emerald-600 hover:underline dark:text-emerald-400"
+              >
+                Start your 30-day free trial →
+              </Link>
+            </p>
           )}
         </div>
       </div>

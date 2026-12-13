@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 44" role="img" aria-labelledby="title">
+  <title id="title">PgMantraa hostel building</title>
+  <defs>
+    <linearGradient id="left" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#10B981" />
+      <stop offset="1" stop-color="#059669" />
+    </linearGradient>
+    <linearGradient id="right" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#10B981" />
+      <stop offset="1" stop-color="#059669" />
+    </linearGradient>
+  </defs>
+  <path d="M16 18V8.5L24 3.5L32 8.5V27L24 31.5L16 27Z" fill="#047857" />
+  <path d="M2 41V20L14 12L24 18.5V41H2Z" fill="url(#left)" />
+  <path d="M2 20L14 12V34L2 41Z" fill="#059669" />
+  <path d="M24 18.5L34 12L46 20V41H24Z" fill="url(#right)" />
+  <path d="M34 12L46 20V41L34 34Z" fill="#059669" />
+  <g fill="#F8FAFC">
+    <rect x="4.3" y="24.1" width="3.5" height="4.5" rx=".35" />
+    <rect x="9.1" y="21.4" width="3.5" height="4.5" rx=".35" />
+    <rect x="4.3" y="30.3" width="3.5" height="4.5" rx=".35" />
+    <rect x="9.1" y="27.6" width="3.5" height="4.5" rx=".35" />
+    <rect x="35.4" y="21.4" width="3.5" height="4.5" rx=".35" />
+    <rect x="40.2" y="24.1" width="3.5" height="4.5" rx=".35" />
+    <rect x="35.4" y="27.6" width="3.5" height="4.5" rx=".35" />
+    <rect x="40.2" y="30.3" width="3.5" height="4.5" rx=".35" />
+    <rect x="19.1" y="10.1" width="3.5" height="4" rx=".35" />
+    <rect x="24.4" y="10.1" width="3.5" height="4" rx=".35" />
+    <rect x="19.1" y="15.3" width="3.5" height="4" rx=".35" />
+  </g>
+  <rect x="24.4" y="15.3" width="3.5" height="4" rx=".35" fill="#F59E0B" />
+</svg>

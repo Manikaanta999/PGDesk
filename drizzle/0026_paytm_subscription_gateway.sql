@@ -1,0 +1,5 @@
+ALTER TABLE "payment_webhook_events" DROP CONSTRAINT "payment_webhook_events_provider_check";--> statement-breakpoint
+ALTER TABLE "subscription_payment_attempts" DROP CONSTRAINT "sub_payment_attempts_provider_check";--> statement-breakpoint
+ALTER TABLE "payment_webhook_events" ADD CONSTRAINT "payment_webhook_events_provider_check" CHECK ("payment_webhook_events"."provider" IN ('SANDBOX', 'RAZORPAY', 'PAYTM'));--> statement-breakpoint
+ALTER TABLE "subscription_payment_attempts" ADD CONSTRAINT "sub_payment_attempts_provider_check" CHECK ("subscription_payment_attempts"."provider" IN ('SANDBOX', 'RAZORPAY', 'PAYTM', 'MANUAL_ADMIN'));--> statement-breakpoint
+ALTER TABLE "subscription_refunds" ADD CONSTRAINT "subscription_refunds_provider_check" CHECK ("subscription_refunds"."provider" IN ('SANDBOX', 'RAZORPAY', 'PAYTM', 'MANUAL_ADMIN'));

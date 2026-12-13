@@ -1,0 +1,127 @@
+import { FormEvent, useState } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { AlertCircle, ArrowLeft } from 'lucide-react';
+import { SeoHead } from '../components/seo/SeoHead';
+import { useAuth } from '../context/AuthContext';
+import { useToast } from '../context/ToastContext';
+import { getDashboardRouteForRole } from '../lib/authRoles';
+import { PASSWORD_MIN_LENGTH, validateNewPassword } from '../lib/passwordPolicy';
+
+export function AcceptInvitationPage() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const { acceptInvitation } = useAuth();
+  const { showToast } = useToast();
+  const token = new URLSearchParams(location.hash.slice(1)).get('token') || '';
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  const handleSubmit = async (event: FormEvent) => {
+    event.preventDefault();
+    setError(null);
+    const passwordCheck = validateNewPassword(password, undefined, 'Password');
+    if (!passwordCheck.valid) {
+      setError(passwordCheck.message || `Password must be at least ${PASSWORD_MIN_LENGTH} characters.`);
+      return;
+    }
+    if (password !== confirmPassword) {
+      setError('Passwords do not match.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const user = await acceptInvitation(token, password);
+      showToast(`Welcome to PGMantra, ${user.name}`);
+      navigate(getDashboardRouteForRole(user.role), { replace: true });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Invitation is invalid or expired.';
+      setError(message);
+      showToast(message, 'error');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="pg-canvas-grid flex min-h-screen flex-col justify-center px-4 py-12">
+      <SeoHead
+        title="Accept Invitation | PGMantra"
+        description="Activate your PGMantra hostel owner, manager, or resident account."
+        canonicalPath="/accept-invitation"
+        robots="noindex,nofollow"
+      />
+      <div className="mx-auto w-full max-w-md">
+        <Link
+          to="/login"
+          className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" /> Back to sign in
+        </Link>
+        <div className="pg-card-static mt-4 p-7">
+          <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+            Accept your invitation
+          </h1>
+          <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">
+            Set a password to activate the account attached to this single-use invitation.
+          </p>
+          {!token ? (
+            <p className="mt-5 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+              This invitation link is invalid or incomplete.
+            </p>
+          ) : (
+            <form onSubmit={handleSubmit} className="mt-6 space-y-4">
+              {error && (
+                <div role="alert" className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{error}</span>
+                </div>
+              )}
+              <div>
+                <label htmlFor="invitation-password" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Password (minimum 12 characters)
+                </label>
+                <input
+                  id="invitation-password"
+                  type="password"
+                  autoComplete="new-password"
+                  minLength={12}
+                  maxLength={100}
+                  required
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                  className="mt-1 w-full rounded-xl border border-slate-200 bg-[#FAFCFB] px-3 py-2.5 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                />
+              </div>
+              <div>
+                <label htmlFor="invitation-confirm-password" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Confirm password
+                </label>
+                <input
+                  id="invitation-confirm-password"
+                  type="password"
+                  autoComplete="new-password"
+                  minLength={12}
+                  maxLength={100}
+                  required
+                  value={confirmPassword}
+                  onChange={(event) => setConfirmPassword(event.target.value)}
+                  className="mt-1 w-full rounded-xl border border-slate-200 bg-[#FAFCFB] px-3 py-2.5 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={submitting}
+                className="pg-btn-primary min-h-[44px] w-full px-4 py-2.5 text-sm"
+              >
+                {submitting ? 'Activating account...' : 'Accept invitation'}
+              </button>
+            </form>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

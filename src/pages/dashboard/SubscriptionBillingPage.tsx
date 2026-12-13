@@ -1,0 +1,220 @@
+import { Select } from '../../components/ui/Select';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { CreditCard, RefreshCw } from 'lucide-react';
+import { DashboardLayout } from '../../components/layout/DashboardLayout';
+import { AccessibleModal } from '../../components/ui/AccessibleModal';
+import { formatDateDDMMYYYY, formatDateTimeIST } from '../../lib/format';
+import { apiFetch } from '../../lib/api';
+import { registerRazorpayPaymentFailure } from '../../lib/razorpayCheckout.ts';
+
+type Invoice = { id: number; invoiceNumber: string; billingPeriod: string; status: string; currency: string; periodStart: string; periodEnd: string; dueDate: string; totalPaise: string; paidPaise: string; issuedAt: string; lineItems: Array<{ description: string; quantity: number; amountPaise: string }> };
+type Payment = { id: number; subscriptionInvoiceId: number; provider: string; providerOrderId: string | null; providerPaymentId: string | null; amountPaise: string; currency: string; status: string; attemptNumber: number; failureReason: string | null; createdAt: string; completedAt: string | null };
+type BillingData = { subscription: null | { status: string; billingPeriod: string; renewalAt: string | null; trialStartedAt: string | null; trialEndsAt: string | null; trialDaysRemaining: number | null }; invoices: Invoice[]; payments: Payment[]; refunds: Array<{ id: number; subscriptionInvoiceId: number; provider: string; providerRefundId: string | null; amountPaise: string; status: string; reason: string; createdAt: string; processedAt: string | null }> };
+type Quote = { plan: 'STANDARD'; pricingRule: { ruleId: string; name: string; revision: number; effectiveDate: string }; confirmationStatus: 'CONFIRMED' | 'AWAITING_CONFIRMATION'; billingPeriod: string; propertyCount: number; billableBedCount: number; activeTenantCount: number; lineItems: Array<{ type: string; description: string; quantity: number; unitAmountPaise: string; amountPaise: string }>; subtotalPaise: string; discountPaise: string; taxPaise: string; totalPaise: string };
+type RazorpayCheckout = { provider:'RAZORPAY';environment:'TEST'|'LIVE';feeBearerPolicy:'MERCHANT_BEARER'|'CUSTOMER_BEARER'|'DISABLED';keyId:string;orderId:string;amount:number;currency:'INR';checkoutScriptUrl:string };
+declare global { interface Window { Razorpay?: new (options:Record<string,unknown>)=>{open():void;on(event:'payment.failed',handler:(response:unknown)=>void):void} } }
+
+function formatPaise(value: string, currency = 'INR') {
+  const amount = Number(value) / 100;
+  return new Intl.NumberFormat('en-IN', { style: 'currency', currency }).format(amount);
+}
+
+function subscriptionStatusLabel(status: string | undefined): string {
+  const labels: Record<string, string> = {
+    PILOT: 'Pilot access', TRIALING: 'Free trial', ACTIVE: 'Active', PAST_DUE: 'Payment due',
+    SUSPENDED: 'Suspended', EXPIRED: 'Expired', CANCELLED: 'Cancelled',
+  };
+  return status ? labels[status] ?? 'Status under review' : 'No subscription record';
+}
+
+function paymentStatusLabel(status: string): string {
+  const labels: Record<string, string> = {
+    CREATED: 'Checkout started', PENDING: 'Payment confirmation pending', SUCCEEDED: 'Paid',
+    FAILED: 'Payment failed', CANCELLED: 'Checkout cancelled', REFUNDED: 'Refunded',
+  };
+  return labels[status] ?? 'Payment status under review';
+}
+
+export function SubscriptionBillingPage() {
+  const [data, setData] = useState<BillingData | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busyInvoice, setBusyInvoice] = useState<number | null>(null);
+  const [reconcilingAttempt, setReconcilingAttempt] = useState<number | null>(null);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [billingPeriod, setBillingPeriod] = useState('MONTHLY');
+  const [quote, setQuote] = useState<Quote | null>(null);
+  const [quoteLoading, setQuoteLoading] = useState(false);
+  const [creatingInvoice, setCreatingInvoice] = useState(false);
+  const [receiptInvoice, setReceiptInvoice] = useState<Invoice | null>(null);
+  const checkoutKeys = useRef(new Map<number, string>());
+
+  const refresh = useCallback(async () => {
+    try {
+      const result = await apiFetch<BillingData>('/api/subscription-billing');
+      setData(result);
+      for (const [invoiceId] of checkoutKeys.current) {
+        const latest = result.payments.filter(payment => payment.subscriptionInvoiceId === invoiceId)
+          .sort((left, right) => new Date(right.createdAt).getTime() - new Date(left.createdAt).getTime())[0];
+        if (latest && ['FAILED', 'SUCCEEDED', 'REFUNDED', 'CANCELLED'].includes(latest.status)) checkoutKeys.current.delete(invoiceId);
+      }
+      setError('');
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Subscription billing could not be loaded.');
+    } finally { setLoading(false); }
+  }, []);
+
+  useEffect(() => { void refresh(); }, [refresh]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setQuoteLoading(true);
+    apiFetch<Quote>(`/api/subscription-billing/quote?billingPeriod=${encodeURIComponent(billingPeriod)}`)
+      .then((result) => { if (!cancelled) { setQuote(result); setError(''); } })
+      .catch((caught) => { if (!cancelled) { setQuote(null); setError(caught instanceof Error ? caught.message : 'Subscription price could not be loaded.'); } })
+      .finally(() => { if (!cancelled) setQuoteLoading(false); });
+    return () => { cancelled = true; };
+  }, [billingPeriod]);
+
+  const createInvoice = async () => {
+    setCreatingInvoice(true);
+    setNotice('');
+    try {
+      const result = await apiFetch<{ invoice: { invoiceNumber: string }; idempotentReplay: boolean }>('/api/subscription-billing/invoices', {
+        method: 'POST', body: JSON.stringify({ billingPeriod }),
+      });
+      setNotice(result.idempotentReplay
+        ? `Invoice ${result.invoice.invoiceNumber} is ready. Review the saved invoice total below before paying.`
+        : `Invoice ${result.invoice.invoiceNumber} created. Review the saved invoice total below before paying.`);
+      await refresh();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Subscription invoice could not be created.');
+    } finally { setCreatingInvoice(false); }
+  };
+
+  const startCheckout = async (invoice: Invoice) => {
+    setBusyInvoice(invoice.id);
+    try {
+      const idempotencyKey = checkoutKeys.current.get(invoice.id) ?? crypto.randomUUID();
+      checkoutKeys.current.set(invoice.id, idempotencyKey);
+      const result = await apiFetch<{ attempt:{id:number}; checkout: RazorpayCheckout }>(`/api/subscription-billing/invoices/${invoice.id}/checkout`, {
+        method: 'POST', body: JSON.stringify({ idempotencyKey }),
+      });
+      const checkout = result.checkout;
+      const scriptUrl = new URL(checkout.checkoutScriptUrl);
+      const validMode=(checkout.environment==='TEST'&&checkout.keyId.startsWith('rzp_test_'))||(checkout.environment==='LIVE'&&checkout.keyId.startsWith('rzp_live_'));
+      if (checkout.provider!=='RAZORPAY'||!validMode || scriptUrl.protocol !== 'https:' || scriptUrl.hostname !== 'checkout.razorpay.com') {
+        throw new Error('Razorpay checkout configuration is invalid.');
+      }
+      await new Promise<void>((resolve, reject) => {
+        let script = document.querySelector<HTMLScriptElement>('script[data-pgmantra-razorpay]');
+        if (script && window.Razorpay) { resolve(); return; }
+        if (!script) {
+          script = document.createElement('script');
+          script.src = scriptUrl.href;
+          script.async = true;
+          script.dataset.pgmantraRazorpay = 'true';
+          script.onload = () => resolve();
+          script.onerror = () => reject(new Error('Razorpay checkout could not be loaded.'));
+          document.head.appendChild(script);
+        }
+      });
+      if (!window.Razorpay) throw new Error('Razorpay checkout is unavailable.');
+      let checkoutFinished=false;
+      const checkoutInstance=new window.Razorpay({key:checkout.keyId,order_id:checkout.orderId,amount:checkout.amount,currency:checkout.currency,name:'PGMantra',description:`Subscription invoice ${invoice.invoiceNumber}`,handler:async(response:Record<string,string>)=>{
+        checkoutFinished=true;
+        try{await apiFetch(`/api/subscription-billing/attempts/${result.attempt.id}/confirm`,{method:'POST',body:JSON.stringify(response)});setNotice('Payment received. PGMantra is verifying the provider status before updating your subscription.');await refresh();}
+        catch(caught){setError(caught instanceof Error?caught.message:'Payment remains pending server verification. Use Check payment status below.');await refresh();}
+      },modal:{ondismiss:()=>{if(!checkoutFinished)setError('Checkout was closed before confirmation. Check this payment attempt before starting another one.');void refresh();}}});
+      registerRazorpayPaymentFailure(checkoutInstance,()=>{checkoutFinished=true;setError('Razorpay reported that this payment did not complete. If you were charged, check payment status before retrying.');void refresh();});
+      checkoutInstance.open();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Checkout could not be started.');
+    } finally { setBusyInvoice(null); }
+  };
+
+  const reconcileAttempt = async (attemptId: number) => {
+    setReconcilingAttempt(attemptId);
+    try {
+      const result = await apiFetch<{ state: string; retryAt: string | null }>(`/api/subscription-billing/attempts/${attemptId}/reconcile`, { method: 'POST' });
+      await refresh();
+      if (result.state === 'UNKNOWN' || result.state === 'RETRY_BACKOFF' || result.state === 'RECONCILIATION_IN_PROGRESS') {
+        setError(result.retryAt ? `Payment status is still unresolved. Check again after ${formatDateTimeIST(result.retryAt)}.` : 'Payment status is still unresolved. Keep this order open and check again shortly.');
+      } else {
+        setError('');
+      }
+    } catch (caught) { setError(caught instanceof Error ? caught.message : 'Payment status could not be reconciled.'); }
+    finally { setReconcilingAttempt(null); }
+  };
+
+  const paymentsByInvoice = new Map<number, Payment[]>();
+  for (const payment of data?.payments ?? []) {
+    const list = paymentsByInvoice.get(payment.subscriptionInvoiceId) ?? [];
+    list.push(payment); paymentsByInvoice.set(payment.subscriptionInvoiceId, list);
+  }
+
+  return (
+    <DashboardLayout title="Subscription Billing" breadcrumb="Home / Subscription billing">
+      <div className="mx-auto max-w-5xl space-y-6">
+        {error && <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">{error}</div>}
+        {notice && <div role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">{notice}</div>}
+        <section className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex items-center justify-between gap-4">
+            <div><p className="text-sm text-slate-500">Current subscription</p><h2 className="mt-1 text-xl font-semibold text-slate-900 dark:text-white">{data?.subscription ? `Standard · ${data.subscription.billingPeriod}` : 'Standard subscription'}</h2><p className="mt-1 text-sm text-slate-600 dark:text-slate-300">Status: {subscriptionStatusLabel(data?.subscription?.status)}{data?.subscription?.renewalAt ? ` · Renews ${formatDateDDMMYYYY(data.subscription.renewalAt)}` : ''}</p>{data?.subscription?.status === 'TRIALING' && data.subscription.trialEndsAt && <p className={`mt-2 text-sm ${data.subscription.trialDaysRemaining !== null && data.subscription.trialDaysRemaining <= 7 ? 'font-medium text-amber-700' : 'text-slate-600 dark:text-slate-300'}`}>Free trial: {data.subscription.trialDaysRemaining} {data.subscription.trialDaysRemaining === 1 ? 'day' : 'days'} remaining · Ends {formatDateDDMMYYYY(data.subscription.trialEndsAt)}{data.subscription.trialDaysRemaining !== null && data.subscription.trialDaysRemaining <= 7 ? '. Create your subscription invoice before the trial ends.' : ''}</p>}<p className="mt-2 text-sm text-slate-500">{data?.subscription?.status === 'ACTIVE' ? 'Your paid subscription is active until its renewal date.' : data?.subscription?.status === 'PAST_DUE' ? 'Payment needs attention. Existing grace-period access follows your subscription terms.' : data?.subscription?.status === 'EXPIRED' || data?.subscription?.status === 'SUSPENDED' ? 'Paid access is not active. Complete a confirmed payment or contact your administrator to restore service.' : 'Payment status is confirmed by PGMantra after server-side provider verification.'}</p></div>
+            <button type="button" onClick={() => void refresh()} className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-slate-200 px-3 text-sm font-medium dark:border-slate-700" aria-label="Refresh subscription billing"><RefreshCw className="h-4 w-4" /> Refresh</button>
+          </div>
+        </section>
+
+        <section className="rounded-2xl border border-teal-200 bg-white p-5 dark:border-teal-900 dark:bg-slate-900" aria-labelledby="subscription-selection-title">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div><h2 id="subscription-selection-title" className="text-lg font-semibold text-slate-900 dark:text-white">Choose billing period</h2><p className="mt-1 text-sm text-slate-600 dark:text-slate-300">PGMantra selects the pricing rule eligible for your organization. Your property and bed counts are read from your account.</p></div>
+            <label className="grid gap-1 text-sm font-medium">Billing period<Select value={billingPeriod} onChange={(event) => { setBillingPeriod(event.target.value); setNotice(''); }} className="min-h-11 rounded-lg border border-slate-300 bg-white px-3 dark:border-slate-700 dark:bg-slate-950"><option value="MONTHLY">Monthly</option><option value="QUARTERLY">Quarterly</option><option value="ANNUAL">Annual</option></Select></label>
+          </div>
+          {quoteLoading ? <p className="mt-5 text-sm text-slate-500">Calculating your applicable price…</p> : quote ? <>
+            <div className="mt-4 rounded-xl bg-slate-50 p-4 text-sm dark:bg-slate-950"><p className="font-medium">Standard subscription · {quote.pricingRule.name} (revision {quote.pricingRule.revision})</p><p className="mt-1 text-slate-500">{quote.propertyCount} active {quote.propertyCount === 1 ? 'property' : 'properties'} · {quote.billableBedCount} occupied billable beds · {quote.activeTenantCount} active tenants</p></div>
+            <div className="mt-4 divide-y divide-slate-100 dark:divide-slate-800">{quote.lineItems.map((item, index) => <div key={`${item.type}-${index}`} className="flex justify-between gap-4 py-2 text-sm"><span>{item.description}{item.quantity > 1 ? ` · ${item.quantity}` : ''}</span><span className="font-medium">{formatPaise(item.amountPaise)}</span></div>)}</div>
+            <dl className="ml-auto mt-3 max-w-sm space-y-2 border-t pt-3 text-sm"><div className="flex justify-between"><dt>Subtotal</dt><dd>{formatPaise(quote.subtotalPaise)}</dd></div>{Number(quote.discountPaise) > 0 && <div className="flex justify-between"><dt>Discount</dt><dd>−{formatPaise(quote.discountPaise)}</dd></div>}<div className="flex justify-between"><dt>Tax</dt><dd>{formatPaise(quote.taxPaise)}</dd></div><div className="flex justify-between text-base font-semibold"><dt>Total payable</dt><dd>{formatPaise(quote.totalPaise)}</dd></div></dl>
+            {quote.confirmationStatus === 'AWAITING_CONFIRMATION' && <p role="status" className="mt-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">This price is awaiting platform confirmation, so an invoice cannot be created yet.</p>}
+            {data?.invoices.some((invoice) => ['ISSUED', 'PARTIALLY_PAID', 'PAST_DUE'].includes(invoice.status)) && <p className="mt-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">An unpaid subscription invoice already exists. Resolve it before creating another invoice.</p>}
+            <button type="button" onClick={() => void createInvoice()} disabled={creatingInvoice || quote.confirmationStatus !== 'CONFIRMED' || Boolean(data?.invoices.some((invoice) => ['ISSUED', 'PARTIALLY_PAID', 'PAST_DUE'].includes(invoice.status)))} className="mt-4 min-h-11 rounded-lg bg-[#065F46] px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50">{creatingInvoice ? 'Creating invoice…' : 'Create subscription invoice'}</button>
+            <p className="mt-2 text-xs text-slate-500">The saved invoice is the checkout amount. Razorpay convenience fees are merchant-borne by default; PGMantra does not add a surcharge.</p>
+          </> : !error && <p className="mt-4 text-sm text-slate-500">Pricing is not available for this organization yet.</p>}
+        </section>
+
+        <section className="space-y-3">
+          <h2 className="text-lg font-semibold text-slate-900 dark:text-white">Subscription invoices</h2>
+          {loading ? <p className="text-sm text-slate-500">Loading billing records…</p> : !data?.invoices.length ? <p className="rounded-xl border border-dashed border-slate-300 p-6 text-sm text-slate-500">No subscription invoices are available yet.</p> : data.invoices.map((invoice) => {
+            const due = Math.max(0, Number(invoice.totalPaise) - Number(invoice.paidPaise));
+            return <article key={invoice.id} className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div><p className="font-semibold text-slate-900 dark:text-white">{invoice.invoiceNumber}</p><p className="mt-1 text-sm text-slate-500">{invoice.billingPeriod} · Due {formatDateDDMMYYYY(invoice.dueDate)}</p><p className="mt-2 text-sm">{formatPaise(invoice.paidPaise, invoice.currency)} paid of {formatPaise(invoice.totalPaise, invoice.currency)} · {invoice.status === 'ISSUED' ? 'Awaiting payment' : invoice.status === 'PARTIALLY_PAID' ? 'Partially paid' : invoice.status === 'PAST_DUE' ? 'Payment overdue' : invoice.status}</p>{invoice.lineItems.map((item, index) => <p key={`${item.description}-${index}`} className="mt-1 text-xs text-slate-500">{item.description}: {formatPaise(item.amountPaise, invoice.currency)}</p>)}{Number(invoice.paidPaise) > 0 && <button type="button" onClick={() => setReceiptInvoice(invoice)} className="mt-2 rounded-md border border-slate-300 px-3 py-1.5 text-xs font-medium dark:border-slate-700">View / print receipt</button>}</div>
+                {due > 0 && !['VOID', 'REFUNDED'].includes(invoice.status) && (() => {
+                  const unresolved = (paymentsByInvoice.get(invoice.id) ?? []).some((payment) => ['CREATED', 'PENDING'].includes(payment.status));
+                  return <button type="button" disabled={busyInvoice === invoice.id || unresolved} onClick={() => void startCheckout(invoice)} className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-[#065F46] px-4 py-2 text-sm font-semibold text-white disabled:opacity-60"><CreditCard className="h-4 w-4" />{busyInvoice === invoice.id ? 'Starting…' : unresolved ? 'Check pending payment below' : 'Pay securely with Razorpay'}</button>;
+                })()}
+              </div>
+              {(paymentsByInvoice.get(invoice.id) ?? []).length > 0 && <div className="mt-4 border-t border-slate-100 pt-3 dark:border-slate-800"><p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">Payment history</p><ul className="space-y-2">{paymentsByInvoice.get(invoice.id)!.map((payment) => <li key={payment.id} className="flex flex-wrap justify-between gap-2 text-sm"><span>Attempt {payment.attemptNumber} · {payment.provider} · {paymentStatusLabel(payment.status)}{payment.providerPaymentId ? ` · Ref ${payment.providerPaymentId}` : ''}</span><span>{formatPaise(payment.amountPaise, payment.currency)} · {formatDateDDMMYYYY(payment.createdAt)}</span>{payment.failureReason && <span className="w-full text-rose-700">{payment.failureReason}</span>}{['CREATED', 'PENDING'].includes(payment.status) && <button type="button" disabled={reconcilingAttempt === payment.id} onClick={() => void reconcileAttempt(payment.id)} className="rounded-md border px-2 py-1 text-xs disabled:opacity-50">{reconcilingAttempt === payment.id ? 'Checking…' : 'Check payment status'}</button>}</li>)}</ul></div>}
+            </article>;
+          })}
+        </section>
+        <section className="space-y-3">
+          <h2 className="text-lg font-semibold text-slate-900 dark:text-white">Refund history</h2>
+          {!data?.refunds.length ? <p className="rounded-xl border border-dashed border-slate-300 p-5 text-sm text-slate-500">No subscription refunds recorded.</p> : <ul className="divide-y rounded-xl border border-slate-200 bg-white px-4 dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900">{data.refunds.map(refund => <li key={refund.id} className="flex flex-wrap justify-between gap-2 py-3 text-sm"><span>{refund.provider} · {refund.status} · {refund.reason}{refund.providerRefundId ? ` · Ref ${refund.providerRefundId}` : ''}</span><span>{formatPaise(refund.amountPaise)} · {formatDateDDMMYYYY(refund.createdAt)}</span></li>)}</ul>}
+        </section>
+        <p className="text-xs text-slate-500">A checkout return never activates a subscription by itself. PGMantra confirms payment using Razorpay’s server-side status before updating billing.</p>
+      </div>
+      {receiptInvoice && <AccessibleModal open onClose={() => setReceiptInvoice(null)} ariaLabelledBy="receipt-title" className="fixed inset-0 z-[100] overflow-y-auto bg-black/50 p-4">
+        <style>{`@media print { body * { visibility: hidden !important; } #pgm-subscription-receipt, #pgm-subscription-receipt * { visibility: visible !important; } #pgm-subscription-receipt { position: absolute; inset: 0; width: 100%; padding: 28px; background: white; color: #111827; } .receipt-actions { display: none !important; } }`}</style>
+        <section id="pgm-subscription-receipt" className="mx-auto mt-10 max-w-xl rounded-2xl bg-white p-7 text-slate-900 shadow-xl">
+          <div className="receipt-actions mb-5 flex justify-end gap-2"><button type="button" onClick={() => window.print()} className="rounded-lg bg-[#065F46] px-3 py-2 text-sm font-semibold text-white">Print receipt</button><button type="button" onClick={() => setReceiptInvoice(null)} className="rounded-lg border px-3 py-2 text-sm">Close</button></div>
+          <h2 id="receipt-title" className="text-xl font-semibold">Subscription payment receipt</h2>
+          <p className="mt-1 text-sm text-slate-600">Invoice {receiptInvoice.invoiceNumber} · {receiptInvoice.billingPeriod}</p>
+          <dl className="mt-5 grid grid-cols-2 gap-3 border-y py-4 text-sm"><dt className="text-slate-500">Invoice total</dt><dd className="text-right font-medium">{formatPaise(receiptInvoice.totalPaise, receiptInvoice.currency)}</dd><dt className="text-slate-500">Confirmed amount paid</dt><dd className="text-right font-medium">{formatPaise(receiptInvoice.paidPaise, receiptInvoice.currency)}</dd><dt className="text-slate-500">Invoice status</dt><dd className="text-right font-medium">{receiptInvoice.status}</dd><dt className="text-slate-500">Issued</dt><dd className="text-right">{formatDateDDMMYYYY(receiptInvoice.issuedAt)}</dd></dl>
+          <h3 className="mt-5 font-semibold">Payment references</h3>
+          <ul className="mt-2 space-y-2 text-sm">{(paymentsByInvoice.get(receiptInvoice.id) ?? []).filter(payment => payment.status === 'SUCCEEDED' || payment.status === 'REFUNDED').map(payment => <li key={payment.id} className="flex justify-between gap-3 border-b py-2"><span>{payment.provider} · {payment.status}{payment.providerPaymentId ? ` · ${payment.providerPaymentId}` : ''}</span><span>{formatPaise(payment.amountPaise, payment.currency)}</span></li>)}</ul>
+          <p className="mt-5 text-xs text-slate-500">This receipt reflects server-confirmed PGMantra subscription billing records. Tenant rent payments are accounted for separately.</p>
+        </section>
+      </AccessibleModal>}
+    </DashboardLayout>
+  );
+}

@@ -18,7 +18,14 @@ import {
 } from './billing.ts';
 import { getActiveEntitlement, isFeatureAvailable, SUBSCRIPTIONS_ENABLED } from './entitlements.ts';
 import { hashToken, isDemoModeEnabled, verifyCronSecret, verifyTokenHash } from './security.ts';
-import { createTenantSchema, updateTenantProfileSchema } from './validation.ts';
+import {
+  createTenantSchema,
+  moveOutTenantSchema,
+  recordPaymentSchema,
+  reversePaymentSchema,
+  tenantUpiSubmissionSchema,
+  updateTenantProfileSchema,
+} from './validation.ts';
 import { parseDemoVideoSource } from './videoConfig.ts';
 
 test('full month rent when joined in a previous month', () => {
@@ -28,11 +35,121 @@ test('full month rent when joined in a previous month', () => {
     month: 11,
     joinDate: '2026-08-05',
   });
+
   assert.equal(res.amount, 12000);
   assert.equal(res.isProRata, false);
   assert.equal(res.billableDays, 30);
   assert.equal(res.periodStart, '2026-11-01');
   assert.equal(res.periodEnd, '2026-11-30');
+});
+
+test('payment APIs require idempotency keys to prevent duplicate submissions', () => {
+  const manualPayment = {
+    invoiceId: 1,
+    amount: 100,
+    method: 'CASH',
+    paidAt: '2026-11-26',
+  };
+  const tenantSubmission = {
+    invoiceId: 1,
+    amount: 100,
+    reference: '123456789012',
+  };
+
+  assert.equal(recordPaymentSchema.safeParse(manualPayment).success, false);
+  assert.equal(recordPaymentSchema.safeParse({ ...manualPayment, idempotencyKey: 'payment-key-123' }).success, true);
+  assert.equal(tenantUpiSubmissionSchema.safeParse(tenantSubmission).success, false);
+  assert.equal(
+    tenantUpiSubmissionSchema.safeParse({ ...tenantSubmission, idempotencyKey: 'tenant-key-123' }).success,
+    true
+  );
+  assert.equal(reversePaymentSchema.safeParse({ reason: 'wrong payment', idempotencyKey: 'reverse-key-123' }).success, true);
+  assert.equal(reversePaymentSchema.safeParse({ reason: 'no', idempotencyKey: 'reverse-key-123' }).success, false);
+});
+
+test('rent payment amounts reject zero, negative, fractional, malformed, and out-of-range values', () => {
+  const validTenantPayment = { invoiceId: 1, amount: 100, reference: '123456789012', idempotencyKey: 'tenant-key-123' };
+  const validOwnerPayment = { invoiceId: 1, amount: 100, method: 'CASH', paidAt: '2026-11-26', idempotencyKey: 'payment-key-123' };
+
+  for (const amount of [0, -1, 1.5, 'not-a-number', 1000001, Number.MAX_SAFE_INTEGER, Number.POSITIVE_INFINITY]) {
+    assert.equal(tenantUpiSubmissionSchema.safeParse({ ...validTenantPayment, amount }).success, false, `tenant amount ${String(amount)}`);
+    assert.equal(recordPaymentSchema.safeParse({ ...validOwnerPayment, amount }).success, false, `owner amount ${String(amount)}`);
+  }
+  assert.equal(tenantUpiSubmissionSchema.safeParse({ ...validTenantPayment, amount: '100' }).success, true);
+});
+
+test('rent, invoice, reversal, and deposit contracts remain whole rupees', () => {
+  const admission = {
+    name: 'Test Resident', phone: '9876501234', propertyId: 1, bedId: 1, joinDate: '2026-11-01',
+    monthlyRent: 12000, securityDeposit: 24000, idempotencyKey: 'admission-currency-01',
+  };
+  assert.equal(createTenantSchema.safeParse(admission).success, true);
+  for (const amount of [0, -1, 12000.5, 200001, Number.MAX_SAFE_INTEGER]) {
+    assert.equal(createTenantSchema.safeParse({ ...admission, monthlyRent: amount }).success, false);
+  }
+  assert.equal(createTenantSchema.safeParse({ ...admission, securityDeposit: 0 }).success, true);
+  for (const amount of [-1, 1.5, 500001, Number.MAX_SAFE_INTEGER]) {
+    assert.equal(createTenantSchema.safeParse({ ...admission, securityDeposit: amount }).success, false);
+  }
+
+  const moveOut = { leaveDate: '2026-11-30', depositStatus: 'REFUNDED' as const };
+  assert.equal(moveOutTenantSchema.safeParse(moveOut).success, true);
+  for (const amount of [-1, 12.5, 500001, Number.MAX_SAFE_INTEGER]) {
+    assert.equal(moveOutTenantSchema.safeParse({ ...moveOut, depositDeductions: amount }).success, false);
+  }
+  assert.equal(moveOutTenantSchema.safeParse({ ...moveOut, depositDeductions: 0 }).success, true);
+
+  const reversal = reversePaymentSchema.safeParse({ reason: 'Duplicate receipt correction', idempotencyKey: 'reverse-currency-01' });
+  assert.equal(reversal.success, true);
+  if (reversal.success) assert.equal('amount' in reversal.data, false, 'reversal amount is derived from the immutable original payment');
+});
+
+test('rent calculation and balances round at whole-rupee boundaries', () => {
+  const proRata = calculateProRataRent({ monthlyRent: 10001, year: 2026, month: 11, joinDate: '2026-11-16' });
+  assert.equal(proRata.amount, 5001, 'half-rupee pro-rata result rounds to a whole rupee');
+  assert.equal(Number.isSafeInteger(proRata.amount), true);
+
+  const invoice = calculateAdmissionInvoice({
+    monthlyRent: 10001, joinDate: '2026-11-16', gstRatePct: 18, dueDaysAfterInvoice: 5, asOfDate: '2026-11-16',
+  });
+  assert.equal(Number.isSafeInteger(invoice.amount), true);
+  assert.equal(Number.isSafeInteger(invoice.taxableValue), true);
+  assert.equal(Number.isSafeInteger(invoice.cgstAmount), true);
+  assert.equal(Number.isSafeInteger(invoice.sgstAmount), true);
+  assert.equal(invoice.amount, invoice.taxableValue + invoice.cgstAmount + invoice.sgstAmount);
+
+  const settled = calculateDepositSettlement({
+    securityDeposit: 24000, unpaidInvoicesBalance: 5001, damageOrNoticeDeductions: 1000,
+  });
+  assert.deepEqual(settled, {
+    grossDeposit: 24000, totalDeductions: 6001, netRefundable: 17999, netPayableByTenant: 0, suggestedStatus: 'PARTIAL_REFUND',
+  });
+
+  const reversed = reconcileInvoiceWithPayments(
+    { amount: 10001, dueDate: '2026-11-30' },
+    [
+      { amount: 5001, approvalStatus: 'APPROVED' },
+      { amount: -5001, approvalStatus: 'APPROVED' },
+      { amount: 5000, approvalStatus: 'PENDING_APPROVAL' },
+    ],
+    '2026-11-20'
+  );
+  assert.deepEqual(reversed, { paidAmount: 0, balanceDue: 10001, status: 'UNPAID', approvedCount: 1 });
+});
+
+test('approved payment reversals reduce collected rent without rewriting the original payment', () => {
+  const payments = [
+    { amount: 500, approvalStatus: 'APPROVED' },
+    { amount: -200, approvalStatus: 'APPROVED' },
+    { amount: 100, approvalStatus: 'PENDING_APPROVAL' },
+  ];
+
+  assert.equal(computeApprovedPaidAmount(payments), 300);
+  assert.deepEqual(
+    reconcileInvoiceWithPayments({ amount: 600, dueDate: '2026-11-30' }, payments, '2026-11-20'),
+    { paidAmount: 300, balanceDue: 300, status: 'PARTIAL', approvedCount: 1 }
+  );
+  assert.equal(computeApprovedPaidAmount([{ amount: 400, approvalStatus: 'APPROVED' }, { amount: -400, approvalStatus: 'APPROVED' }]), 0);
 });
 
 test('pro-rata rent for mid-month join in a 30-day month', () => {
@@ -302,7 +419,7 @@ test('validateMaskedIdNumber rejects full 12-digit Aadhaar and accepts masked fo
 
 test('security helpers: demo mode gating, OTP token hash, and cron secret check', () => {
   assert.equal(isDemoModeEnabled({ NODE_ENV: 'production' } as NodeJS.ProcessEnv), false);
-  assert.equal(isDemoModeEnabled({ NODE_ENV: 'production', ENABLE_DEMO_MODE: 'true' } as NodeJS.ProcessEnv), true);
+  assert.equal(isDemoModeEnabled({ NODE_ENV: 'production', ENABLE_DEMO_MODE: 'true' } as NodeJS.ProcessEnv), false);
   assert.equal(isDemoModeEnabled({ NODE_ENV: 'development' } as NodeJS.ProcessEnv), false);
   assert.equal(isDemoModeEnabled({ NODE_ENV: 'development', ENABLE_DEMO_MODE: 'true' } as NodeJS.ProcessEnv), true);
 
@@ -315,7 +432,7 @@ test('security helpers: demo mode gating, OTP token hash, and cron secret check'
   assert.equal(verifyCronSecret(undefined, 'super-secret-cron-key'), false);
 });
 
-test('createTenantSchema defaults generateJoiningInvoice to true, paymentOption to NO_PAYMENT, and validates PAYMENT_RECEIVED', () => {
+test('createTenantSchema requires an idempotency key and omits legacy admission payment fields', () => {
   const minimal = createTenantSchema.safeParse({
     name: 'Kiran Rao',
     phone: '9876501234',
@@ -324,11 +441,11 @@ test('createTenantSchema defaults generateJoiningInvoice to true, paymentOption 
     joinDate: '2026-11-14',
     monthlyRent: 6000,
     securityDeposit: 12000,
+    idempotencyKey: 'admission-request-01',
   });
   assert.equal(minimal.success, true);
   if (minimal.success) {
     assert.equal(minimal.data.generateJoiningInvoice, true);
-    assert.equal(minimal.data.paymentOption, 'NO_PAYMENT');
     assert.equal(minimal.data.emergencyContactName, '');
     assert.equal(minimal.data.emergencyContactPhone, '');
     assert.equal(minimal.data.idNumberMasked, '');
@@ -342,12 +459,17 @@ test('createTenantSchema defaults generateJoiningInvoice to true, paymentOption 
     joinDate: '2026-11-14',
     monthlyRent: 6000,
     securityDeposit: 12000,
+    idempotencyKey: 'admission-request-02',
     paymentOption: 'PAYMENT_RECEIVED',
     initialPaymentAmount: 0,
     initialPaymentMethod: 'UPI',
     initialPaymentDate: '2026-11-14',
   });
-  assert.equal(missingPaidAmount.success, false);
+  assert.equal(missingPaidAmount.success, true);
+  if (missingPaidAmount.success) {
+    assert.equal('paymentOption' in missingPaidAmount.data, false);
+    assert.equal('initialPaymentAmount' in missingPaidAmount.data, false);
+  }
 
   const validPartialAdmission = createTenantSchema.safeParse({
     name: 'Kiran Rao',
@@ -357,12 +479,28 @@ test('createTenantSchema defaults generateJoiningInvoice to true, paymentOption 
     joinDate: '2026-11-14',
     monthlyRent: 6000,
     securityDeposit: 12000,
+    idempotencyKey: 'admission-request-03',
     paymentOption: 'PAYMENT_RECEIVED',
     initialPaymentAmount: 3000,
     initialPaymentMethod: 'CASH',
     initialPaymentDate: '2026-11-14',
   });
   assert.equal(validPartialAdmission.success, true);
+  if (validPartialAdmission.success) {
+    assert.equal('paymentOption' in validPartialAdmission.data, false);
+    assert.equal('initialPaymentAmount' in validPartialAdmission.data, false);
+  }
+
+  const missingIdempotencyKey = createTenantSchema.safeParse({
+    name: 'Kiran Rao',
+    phone: '9876501234',
+    propertyId: 1,
+    bedId: 2,
+    joinDate: '2026-11-14',
+    monthlyRent: 6000,
+    securityDeposit: 12000,
+  });
+  assert.equal(missingIdempotencyKey.success, false);
 
   const badAadhaar = createTenantSchema.safeParse({
     name: 'Kiran Rao',
@@ -374,6 +512,7 @@ test('createTenantSchema defaults generateJoiningInvoice to true, paymentOption 
     joinDate: '2026-11-14',
     monthlyRent: 6000,
     securityDeposit: 12000,
+    idempotencyKey: 'admission-request-04',
   });
   assert.equal(badAadhaar.success, false);
 });

@@ -3,7 +3,7 @@ import heroHostelDevicesImg from '../assets/images/hero_hostel_devices_179474435
 
 export const HERO_VISUAL_CONFIG = {
   imageUrl: heroHostelDevicesImg,
-  alt: 'PGDesk digital hostel register running on a laptop and smartphone on a hostel desk',
+  alt: 'PGMantra digital hostel register running on a laptop and smartphone on a hostel desk',
 } as const;
 
 /**
@@ -20,8 +20,8 @@ export const HERO_VISUAL_CONFIG = {
 export const DEMO_VIDEO_CONFIG = {
   videoUrl: '', // PLACEHOLDER: Add your real demo/advertisement video URL here
   thumbnailUrl: demoVideoThumbnailImg,
-  thumbnailAlt: 'Hostel owner checking room occupancy and student rent records on PGDesk using laptop and mobile',
-  heading: 'See How PGDesk Works',
+  thumbnailAlt: 'Hostel owner checking room occupancy and student rent records on PGMantra using laptop and mobile',
+  heading: 'See How PGMantra Works',
   subtitle: 'See how easy hostel management can be.',
   explanation:
     'Watch how easy it is to add your rooms, save student details, and check who has paid rent for the month.',

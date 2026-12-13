@@ -1,15 +1,52 @@
 import { Router } from 'express';
-import { and, eq, isNull, ne } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, ne, sql } from 'drizzle-orm';
+import { createHash } from 'node:crypto';
 import { db, schema } from '../../db/index.ts';
 import { ensureSeeded } from '../../db/seed.ts';
 import { checkRateLimit, isDemoModeEnabled } from '../../lib/security.ts';
 import { PLATFORM_ORG_SLUG } from '../../lib/platformAuth.ts';
-import { publicEnquirySchema } from '../../lib/validation.ts';
+import { platformDemoRequestSchema, publicEnquirySchema } from '../../lib/validation.ts';
 import { isPublicEnquiryEligible } from './authorization.ts';
+import { logServerError } from '../safeLogger.ts';
 
 export const publicRouter = Router();
 
-publicRouter.get('/properties', async (_req, res) => {
+publicRouter.post('/demo-requests', async (req, res) => {
+  const acknowledgement = { message: 'Thanks for your interest. Our team will review your request and contact you if it is a fit.' };
+  try {
+    const ip = req.ip || 'unknown';
+    if (!(await checkRateLimit(`platform-demo:${ip}`, 5, 60 * 60 * 1000))) {
+      return res.status(429).json({ error: 'Too many demo requests. Please try again later.' });
+    }
+    const parsed = platformDemoRequestSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid demo request.' });
+    if (parsed.data.website.trim()) return res.status(202).json(acknowledgement);
+    const phoneDigits = parsed.data.phone.replace(/\D/g, '');
+    const phone = phoneDigits.length === 12 && phoneDigits.startsWith('91') ? phoneDigits.slice(2) : phoneDigits.slice(-10);
+    const email = parsed.data.email.trim().toLowerCase();
+    const fingerprint = createHash('sha256').update(`${parsed.data.hostelName.toLowerCase()}|${email}|${phone}`).digest('hex');
+    const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const created = await db.transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${fingerprint}, 0))`);
+      const [existing] = await tx.select({ id: schema.platformDemoLeads.id }).from(schema.platformDemoLeads)
+        .where(and(eq(schema.platformDemoLeads.submissionFingerprint, fingerprint), gt(schema.platformDemoLeads.createdAt, cutoff))).limit(1);
+      if (existing) return false;
+      await tx.insert(schema.platformDemoLeads).values({
+        hostelName: parsed.data.hostelName, contactName: parsed.data.contactName, email, phone,
+        city: parsed.data.city, estimatedBedCount: parsed.data.estimatedBedCount,
+        contactPreference: parsed.data.contactPreference, status: 'NEW', followUpStatus: 'PENDING',
+        source: 'PUBLIC_DEMO_FORM', submissionFingerprint: fingerprint,
+      });
+      return true;
+    });
+    return res.status(created ? 201 : 202).json(acknowledgement);
+  } catch (err) {
+    logServerError('public.demo_requests_failed', err, { req, res });
+    return res.status(500).json({ error: 'Demo request could not be submitted right now.' });
+  }
+});
+
+publicRouter.get('/properties', async (req, res) => {
   try {
     await ensureSeeded();
     const demoEnabled = isDemoModeEnabled();
@@ -35,9 +72,14 @@ publicRouter.get('/properties', async (_req, res) => {
             )
       );
     const props = rawProps.map((r) => r.property);
+    const propIds = props.map((p) => p.id);
 
-    const allRooms = await db.select().from(schema.rooms);
-    const allBeds = await db.select().from(schema.beds);
+    const allRooms = propIds.length > 0
+      ? await db.select().from(schema.rooms).where(inArray(schema.rooms.propertyId, propIds))
+      : [];
+    const allBeds = propIds.length > 0
+      ? await db.select().from(schema.beds).where(inArray(schema.beds.propertyId, propIds))
+      : [];
 
     const payload = props.map((p) => {
       const pRooms = allRooms.filter((r) => r.propertyId === p.id);
@@ -65,9 +107,32 @@ publicRouter.get('/properties', async (_req, res) => {
       };
     });
 
-    return res.json({ properties: payload });
+    const cityFilter = typeof req.query.city === 'string' ? req.query.city.trim().toLowerCase() : '';
+    const genderFilter = typeof req.query.gender === 'string' ? req.query.gender.trim().toUpperCase() : '';
+    const queryFilter = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
+
+    const filteredPayload = payload.filter((item) => {
+      if (cityFilter && !item.city.toLowerCase().includes(cityFilter) && !item.locality.toLowerCase().includes(cityFilter)) {
+        return false;
+      }
+      if (
+        (genderFilter === 'BOYS' || genderFilter === 'GIRLS' || genderFilter === 'COED') &&
+        item.genderType !== genderFilter
+      ) {
+        return false;
+      }
+      if (queryFilter) {
+        const haystack = `${item.name} ${item.locality} ${item.city} ${item.address} ${item.description}`.toLowerCase();
+        if (!haystack.includes(queryFilter)) {
+          return false;
+        }
+      }
+      return true;
+    });
+
+    return res.json({ properties: filteredPayload });
   } catch (err) {
-    console.error('GET /api/public/properties error:', err);
+    logServerError('public.properties_list_failed', err, { req, res });
     return res.status(500).json({ error: 'Failed to load public listings' });
   }
 });
@@ -162,7 +227,7 @@ publicRouter.get('/properties/:slug', async (req, res) => {
       appUrl: (process.env.APP_URL || '').replace(/\/$/, ''),
     });
   } catch (err) {
-    console.error('GET /api/public/properties/:slug error:', err);
+    logServerError('public.property_details_failed', err, { req, res });
     return res.status(500).json({ error: 'Failed to load property details' });
   }
 });
@@ -171,7 +236,7 @@ publicRouter.post('/enquiries', async (req, res) => {
   try {
     await ensureSeeded();
     const ip = req.ip || 'unknown';
-    if (!checkRateLimit(`enquiry:${ip}`, 10, 15 * 60 * 1000)) {
+    if (!(await checkRateLimit(`enquiry:${ip}`, 10, 15 * 60 * 1000))) {
       return res.status(429).json({ error: 'Too many enquiries submitted. Please try again shortly.' });
     }
 
@@ -233,7 +298,7 @@ publicRouter.post('/enquiries', async (req, res) => {
       message: 'Enquiry received! Our property manager will reach out on WhatsApp/call shortly.',
     });
   } catch (err) {
-    console.error('POST /api/public/enquiries error:', err);
+    logServerError('public.enquiries_failed', err, { req, res });
     return res.status(500).json({ error: 'Failed to submit enquiry' });
   }
 });

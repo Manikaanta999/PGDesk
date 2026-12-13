@@ -1,5 +1,12 @@
 import { z } from 'zod';
 import { validateMaskedIdNumber } from './billing.ts';
+import {
+  newPasswordZodField,
+  PASSWORD_MAX_LENGTH,
+  PASSWORD_MIN_LENGTH,
+  PASSWORD_VERIFY_MAX_LENGTH,
+  validateNewPassword,
+} from './passwordPolicy.ts';
 
 export const indianPhoneSchema = z
   .string()
@@ -9,14 +16,32 @@ export const indianPhoneSchema = z
     return digits.length === 10 || (digits.length === 12 && digits.startsWith('91'));
   }, 'Enter a valid 10-digit Indian mobile number');
 
+export const platformDemoRequestSchema = z.object({
+  hostelName: z.string().trim().min(2).max(120),
+  contactName: z.string().trim().min(2).max(100),
+  email: z.string().trim().email().max(254).or(z.literal('')).default(''),
+  phone: indianPhoneSchema,
+  city: z.string().trim().min(2).max(100),
+  estimatedBedCount: z.coerce.number().int().min(0).max(100000).default(0),
+  contactPreference: z.enum(['PHONE', 'WHATSAPP', 'EMAIL']).default('PHONE'),
+  website: z.string().max(200).optional().default(''),
+});
+
 export const loginSchema = z.object({
-  identifier: z.string().trim().min(3, 'Email or mobile number is required'),
-  password: z.string().min(4, 'Password must be at least 4 characters'),
+  identifier: z
+    .string()
+    .trim()
+    .min(3, 'Email or mobile number is required')
+    .max(254, 'Email or mobile number is too long'),
+  password: z
+    .string()
+    .min(4, 'Password must be at least 4 characters')
+    .max(PASSWORD_VERIFY_MAX_LENGTH, 'Password is too long'),
 });
 
 export const createPropertySchema = z.object({
   name: z.string().trim().min(2, 'Property name is required').max(120),
-  address: z.string().trim().min(5, 'Address is required').max(250),
+  address: z.string().trim().min(3, 'Hostel address must be at least 3 characters').max(250),
   locality: z.string().trim().min(2, 'Locality is required').max(80),
   city: z.string().trim().min(2, 'City is required').max(80),
   genderType: z.enum(['BOYS', 'GIRLS', 'COED']),
@@ -43,7 +68,19 @@ export const createRoomSchema = z.object({
   isAc: z.boolean().default(false),
   attachedBath: z.boolean().default(true),
   rentPerBed: z.coerce.number().int().min(1000).max(200000),
-  bedCount: z.coerce.number().int().min(1).max(12).optional(),
+  bedCount: z.coerce.number().int().min(1).max(8).optional(),
+});
+
+export const updateRoomCapacitySchema = z.object({
+  capacity: z.coerce.number().int().min(1).max(8),
+});
+
+export const updateRoomSchema = z.object({
+  roomNumber: z.string().trim().min(1, 'Room number is required').max(20),
+  roomType: z.enum(['SINGLE', 'DOUBLE', 'TRIPLE', 'DORM']),
+  isAc: z.boolean(),
+  attachedBath: z.boolean(),
+  rentPerBed: z.coerce.number().int().min(1000, 'Minimum rent per bed is ₹1,000').max(200000),
 });
 
 export const updateBedStatusSchema = z.object({
@@ -87,16 +124,8 @@ export const createTenantSchema = z
     monthlyRent: z.coerce.number().int().min(1000).max(200000),
     securityDeposit: z.coerce.number().int().min(0).max(500000),
     generateJoiningInvoice: z.boolean().default(true),
-    paymentOption: z.enum(['NO_PAYMENT', 'PAYMENT_RECEIVED']).default('NO_PAYMENT'),
-    initialPaymentAmount: z.coerce.number().int().min(0).max(1000000).optional(),
-    initialPaymentMethod: z.enum(['CASH', 'UPI', 'BANK', 'ONLINE']).optional(),
-    initialPaymentDate: z
-      .string()
-      .regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD format')
-      .optional()
-      .or(z.literal('')),
-    initialPaymentReference: z.string().trim().max(120).optional().default(''),
-    idempotencyKey: z.string().trim().min(8).max(120).optional(),
+    enquiryId: z.coerce.number().int().positive().optional().nullable(),
+    idempotencyKey: z.string().trim().min(8).max(120),
   })
   .superRefine((val, ctx) => {
     if (val.idNumberMasked && val.idNumberMasked.trim().length > 0) {
@@ -109,35 +138,67 @@ export const createTenantSchema = z
         });
       }
     }
-    if (val.paymentOption === 'PAYMENT_RECEIVED') {
-      if (!val.initialPaymentAmount || val.initialPaymentAmount < 1) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: 'Enter a valid amount received greater than ₹0.',
-          path: ['initialPaymentAmount'],
-        });
-      }
-      if (!val.initialPaymentMethod) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: 'Select the payment method used.',
-          path: ['initialPaymentMethod'],
-        });
-      }
-      if (!val.initialPaymentDate || !/^\d{4}-\d{2}-\d{2}$/.test(val.initialPaymentDate)) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: 'Enter a valid payment date (YYYY-MM-DD).',
-          path: ['initialPaymentDate'],
-        });
-      }
-    }
   });
+
+const logbookDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD format');
+
+export const logbookSetupSchema = z.object({
+  mode: z.enum(['IMPORT', 'ADOPT_EXISTING']).default('IMPORT'),
+  tenants: z
+    .array(
+      z.object({
+        key: z.string().trim().min(1).max(80),
+        name: z.string().trim().min(2).max(120),
+        phone: z.string().trim().max(40).optional().default(''),
+        email: z.string().trim().max(254).optional().default(''),
+        floorNumber: z.preprocess(
+          (value) => (value === '' || value === undefined ? undefined : Number(value)),
+          z.number().int().min(0).max(50).optional()
+        ),
+        roomNumber: z.string().trim().min(1).max(20),
+        bedLabel: z.string().trim().min(1).max(40),
+        joinDate: logbookDateSchema,
+        monthlyRent: z.coerce.number().int().min(1000).max(200000),
+        dueDate: z.string().trim().optional().default(''),
+        openingBalance: z.coerce.number().int().min(0).max(1000000000),
+      })
+    )
+    .max(1000),
+  payments: z
+    .array(
+      z.object({
+        tenantKey: z.string().trim().min(1).max(80),
+        amount: z.coerce.number().int().min(1).max(1000000000),
+        paidAt: logbookDateSchema,
+        method: z.enum(['CASH', 'UPI', 'BANK', 'ONLINE', 'UNKNOWN']).optional().default('UNKNOWN'),
+        reference: z.string().trim().max(120).optional().default(''),
+      })
+    )
+    .max(10000)
+    .default([]),
+  confirmation: z.boolean().optional().default(false),
+}).superRefine((data, ctx) => {
+  if (data.mode === 'IMPORT' && data.tenants.length === 0) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Add at least one resident to import.',
+      path: ['tenants'],
+    });
+  }
+  if (data.mode === 'ADOPT_EXISTING' && (data.tenants.length > 0 || data.payments.length > 0)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Existing records cannot be imported again during adoption.',
+      path: ['mode'],
+    });
+  }
+});
 
 export const updateTenantProfileSchema = z
   .object({
     name: z.string().trim().min(2, 'Full name is required').max(120),
     phone: indianPhoneSchema.optional(),
+    email: z.string().trim().email('Enter a valid email address').optional().or(z.literal('')),
     photoUrl: z.string().trim().max(500).optional().nullable(),
     dateOfBirth: z
       .string()
@@ -151,6 +212,8 @@ export const updateTenantProfileSchema = z
     emergencyContactName: z.string().trim().max(80).optional().default(''),
     emergencyContactRelation: z.string().trim().max(60).optional().default(''),
     emergencyContactPhone: optionalIndianPhoneSchema,
+    monthlyRent: z.coerce.number().int().min(1000, 'Minimum monthly rent is ₹1,000').max(200000).optional(),
+    securityDeposit: z.coerce.number().int().min(0, 'Security deposit cannot be negative').max(500000).optional(),
     idType: z.enum(['Aadhaar', 'PAN', 'Passport', 'Driving License', 'College ID']).optional().default('Aadhaar'),
     idNumberMasked: z.string().trim().max(32).optional().default(''),
     idDocumentUrl: z.string().trim().optional().nullable(),
@@ -175,11 +238,16 @@ export const moveOutTenantSchema = z.object({
   depositSettlementNote: z.string().trim().max(400).default(''),
 });
 
+export const transferTenantSchema = z.object({
+  targetBedId: z.coerce.number().int().positive(),
+});
+
 export const generateInvoicesSchema = z.object({
   month: z.coerce.number().int().min(1).max(12),
   year: z.coerce.number().int().min(2024).max(2035),
   propertyId: z.coerce.number().int().positive().optional(),
   applyLateFees: z.boolean().default(true),
+  confirmPastPeriod: z.boolean().default(false),
 });
 
 export const recordPaymentSchema = z.object({
@@ -189,7 +257,12 @@ export const recordPaymentSchema = z.object({
   reference: z.string().trim().max(120).default(''),
   paidAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   notes: z.string().trim().max(240).optional(),
-  idempotencyKey: z.string().trim().min(8).max(120).optional(),
+  idempotencyKey: z.string().trim().min(8).max(120),
+});
+
+export const reversePaymentSchema = z.object({
+  reason: z.string().trim().min(5).max(240),
+  idempotencyKey: z.string().trim().min(8).max(120),
 });
 
 export const tenantUpiSubmissionSchema = z.object({
@@ -198,7 +271,7 @@ export const tenantUpiSubmissionSchema = z.object({
   reference: z.string().trim().min(6, 'Enter valid UTR / UPI transaction reference').max(120),
   screenshotUrl: z.string().trim().optional().nullable(),
   notes: z.string().trim().max(240).optional(),
-  idempotencyKey: z.string().trim().min(8).max(120).optional(),
+  idempotencyKey: z.string().trim().min(8).max(120),
 });
 
 export const createComplaintSchema = z.object({
@@ -241,6 +314,24 @@ export const createExpenseSchema = z.object({
   note: z.string().trim().max(300).default(''),
 });
 
+export const createExpenseRequestSchema = createExpenseSchema.extend({
+  idempotencyKey: z.string().uuid(),
+});
+
+export const expenseAdjustmentSchema = z.discriminatedUnion('type', [
+  z.object({
+    type: z.literal('CORRECTION'),
+    targetAmount: z.coerce.number().int().min(1).max(5000000),
+    reason: z.string().trim().min(3).max(300),
+    idempotencyKey: z.string().uuid(),
+  }),
+  z.object({
+    type: z.literal('REVERSAL'),
+    reason: z.string().trim().min(3).max(300),
+    idempotencyKey: z.string().uuid(),
+  }),
+]);
+
 export const publicEnquirySchema = z.object({
   propertyId: z.coerce.number().int().positive(),
   name: z.string().trim().min(2, 'Your name is required').max(100),
@@ -272,7 +363,6 @@ export const updateSettingsSchema = z.object({
     )
     .default(''),
   gstRatePct: z.coerce.number().int().min(0).max(28).default(0),
-  planTier: z.enum(['STARTER', 'GROWTH', 'ENTERPRISE']).default('GROWTH'),
   billingDayDefault: z.coerce.number().int().min(1).max(28),
   dueDaysAfterInvoice: z.coerce.number().int().min(1).max(25),
   lateFeePerDay: z.coerce.number().int().min(0).max(2000),
@@ -280,7 +370,15 @@ export const updateSettingsSchema = z.object({
   noticePeriodDays: z.coerce.number().int().min(7).max(90),
   phone: indianPhoneSchema,
   email: z.string().trim().email(),
-  address: z.string().trim().min(5).max(250),
+  address: z
+    .string()
+    .trim()
+    .max(250, 'Hostel address must be at most 250 characters')
+    .refine(
+      (val) => val === '' || val.length >= 3,
+      'Enter at least 3 characters for hostel address or leave blank'
+    )
+    .default(''),
   bankDetails: z.string().trim().max(400).optional().default(''),
   paymentInstructions: z.string().trim().max(500).optional().default(''),
 });
@@ -288,28 +386,32 @@ export const updateSettingsSchema = z.object({
 export const inviteStaffSchema = z.object({
   name: z.string().trim().min(2).max(100),
   email: z.string().trim().email(),
-  phone: indianPhoneSchema,
-  password: z.string().min(6, 'Password must be at least 6 characters'),
-  role: z.enum(['OWNER', 'MANAGER']),
+  phone: indianPhoneSchema.optional(),
   assignedPropertyIds: z.array(z.coerce.number().int().positive()).default([]),
-});
+}).strict();
 
-export const registerSchema = z
-  .object({
-    accountType: z.enum(['OWNER', 'TENANT']).default('OWNER'),
-    name: z.string().trim().min(2, 'Full name is required').max(120),
-    organizationName: z.string().trim().max(120).optional().default(''),
-    email: z.string().trim().email('Enter a valid email address'),
-    phone: indianPhoneSchema,
-    password: z.string().min(6, 'Password must be at least 6 characters').max(100),
-  })
-  .refine(
-    (val) => val.accountType !== 'OWNER' || val.organizationName.trim().length >= 2,
-    {
-      message: 'PG / Business name is required (min 2 characters)',
-      path: ['organizationName'],
-    }
-  );
+export const invitationAcceptSchema = z.object({
+  token: z.string().trim().min(32).max(128),
+  password: newPasswordZodField('Password'),
+}).strict();
+
+export const platformOrganizationInvitationSchema = z.object({
+  organizationName: z.string().trim().min(2).max(120),
+  ownerName: z.string().trim().min(2).max(100),
+  ownerEmail: z.string().trim().email(),
+  ownerPhone: indianPhoneSchema.optional(),
+  pilotEntitlement: z.boolean().default(false),
+}).strict();
+
+export const platformOwnerInvitationSchema = z.object({
+  name: z.string().trim().min(2).max(100),
+  email: z.string().trim().email(),
+  phone: indianPhoneSchema.optional(),
+}).strict();
+
+export const requestOtpSchema = z.object({
+  email: z.string().trim().email('Valid email is required'),
+});
 
 export const verifyOtpSchema = z.object({
   email: z.string().trim().email('Valid email is required'),
@@ -317,14 +419,33 @@ export const verifyOtpSchema = z.object({
 });
 
 export const forgotPasswordSchema = z.object({
-  identifier: z.string().trim().min(3, 'Enter your registered email or mobile number'),
+  identifier: z
+    .string()
+    .trim()
+    .min(3, 'Enter your registered email or mobile number')
+    .max(254, 'Email or mobile number is too long'),
 });
 
-export const resetPasswordSchema = z.object({
-  identifier: z.string().trim().min(3, 'Email or mobile number is required'),
-  code: z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit reset code'),
-  newPassword: z.string().min(6, 'New password must be at least 6 characters').max(100),
-});
+export const resetPasswordSchema = z
+  .object({
+    identifier: z
+      .string()
+      .trim()
+      .min(3, 'Email or mobile number is required')
+      .max(254, 'Email or mobile number is too long'),
+    code: z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit reset code'),
+    newPassword: newPasswordZodField('New password'),
+  })
+  .superRefine((val, ctx) => {
+    const check = validateNewPassword(val.newPassword, { identifier: val.identifier }, 'New password');
+    if (!check.valid) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: check.message || 'New password does not meet security requirements',
+        path: ['newPassword'],
+      });
+    }
+  });
 
 export const studentMoveOutRequestSchema = z.object({
   requestedLeaveDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Select a valid expected leaving date'),
@@ -344,9 +465,15 @@ export const updateAccountProfileSchema = z.object({
 
 export const changePasswordSchema = z
   .object({
-    currentPassword: z.string().min(1, 'Current password is required'),
-    newPassword: z.string().min(6, 'New password must be at least 6 characters').max(100),
-    confirmNewPassword: z.string().min(6, 'Please confirm your new password').max(100),
+    currentPassword: z
+      .string()
+      .min(1, 'Current password is required')
+      .max(PASSWORD_VERIFY_MAX_LENGTH, 'Current password is too long'),
+    newPassword: newPasswordZodField('New password'),
+    confirmNewPassword: z
+      .string()
+      .min(PASSWORD_MIN_LENGTH, `Please confirm your new password (at least ${PASSWORD_MIN_LENGTH} characters)`)
+      .max(PASSWORD_MAX_LENGTH),
   })
   .refine((val) => val.newPassword === val.confirmNewPassword, {
     message: 'New password and confirmation do not match',
@@ -359,9 +486,12 @@ export const changePasswordSchema = z
 
 export const setOrResetPasswordSchema = z
   .object({
-    currentPassword: z.string().optional().default(''),
-    newPassword: z.string().min(6, 'New password must be at least 6 characters').max(100),
-    confirmNewPassword: z.string().min(6, 'Please confirm your new password').max(100),
+    currentPassword: z.string().max(PASSWORD_VERIFY_MAX_LENGTH, 'Current password is too long').optional().default(''),
+    newPassword: newPasswordZodField('New password'),
+    confirmNewPassword: z
+      .string()
+      .min(PASSWORD_MIN_LENGTH, `Please confirm your new password (at least ${PASSWORD_MIN_LENGTH} characters)`)
+      .max(PASSWORD_MAX_LENGTH),
   })
   .refine((val) => val.newPassword === val.confirmNewPassword, {
     message: 'New password and confirmation do not match',
@@ -369,8 +499,8 @@ export const setOrResetPasswordSchema = z
   });
 
 export const requestEmailChangeSchema = z.object({
-  currentPassword: z.string().optional().default(''),
-  newEmail: z.string().trim().email('Enter a valid new email address'),
+  currentPassword: z.string().max(PASSWORD_VERIFY_MAX_LENGTH, 'Current password is too long').optional().default(''),
+  newEmail: z.string().trim().email('Enter a valid new email address').max(254),
 });
 
 export const confirmCodeSchema = z.object({
@@ -378,7 +508,7 @@ export const confirmCodeSchema = z.object({
 });
 
 export const requestPhoneChangeSchema = z.object({
-  currentPassword: z.string().optional().default(''),
+  currentPassword: z.string().max(PASSWORD_VERIFY_MAX_LENGTH, 'Current password is too long').optional().default(''),
   newPhone: indianPhoneSchema,
 });
 
@@ -388,7 +518,12 @@ export const updateNotificationPrefsSchema = z.object({
   complaintUpdates: z.boolean().default(true),
 });
 
+export const updateRentReminderConsentSchema = z.object({
+  email: z.boolean(),
+  whatsapp: z.boolean(),
+});
+
 export const adminResetPasswordSchema = z.object({
-  newPassword: z.string().min(6, 'New password must be at least 6 characters').max(100),
+  newPassword: newPasswordZodField('New password'),
 });
 

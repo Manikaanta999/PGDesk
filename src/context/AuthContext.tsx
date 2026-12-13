@@ -2,7 +2,12 @@ import React, { createContext, useCallback, useContext, useEffect, useRef, useSt
 import { onAuthStateChanged, signInWithPopup, signOut as firebaseSignOut } from 'firebase/auth';
 import { ApiError, apiFetch, getStoredToken, setStoredToken } from '../lib/api';
 import { AuthTestingPolicy, FORGOT_PASSWORD_UNAVAILABLE_MESSAGE } from '../lib/authPolicy';
-import { AppUserRole, rethrowAfterGoogleDemoAccessDenied } from '../lib/authRoles';
+import {
+  AppUserRole,
+  AuthenticatedRole,
+  classifyGoogleSessionExchangeError,
+  rethrowAfterGoogleDemoAccessDenied,
+} from '../lib/authRoles';
 import { auth, googleAuthProvider } from '../lib/firebase';
 
 export interface SessionUser {
@@ -12,7 +17,7 @@ export interface SessionUser {
   email: string;
   phone: string | null;
   photoUrl?: string | null;
-  role: AppUserRole;
+  role: AuthenticatedRole;
   assignedPropertyIds: number[];
 }
 
@@ -38,22 +43,6 @@ export interface SessionOrg {
   paymentInstructions?: string;
 }
 
-export interface RegisterInput {
-  accountType: 'OWNER' | 'TENANT';
-  name: string;
-  organizationName?: string;
-  email: string;
-  phone: string;
-  password: string;
-}
-
-export interface RegisterResult {
-  user?: SessionUser;
-  requiresOtp?: boolean;
-  email?: string;
-  message?: string;
-}
-
 const DEFAULT_AUTH_POLICY: AuthTestingPolicy = {
   emailVerificationEnabled: false,
   smsOtpEnabled: false,
@@ -61,7 +50,7 @@ const DEFAULT_AUTH_POLICY: AuthTestingPolicy = {
   forgotPasswordMessage: FORGOT_PASSWORD_UNAVAILABLE_MESSAGE,
 };
 
-interface AuthContextValue {
+export interface AuthContextValue {
   user: SessionUser | null;
   organization: SessionOrg | null;
   demoModeEnabled: boolean;
@@ -73,16 +62,18 @@ interface AuthContextValue {
   refreshSession: () => Promise<SessionUser | null>;
   applySessionToken: (token?: string, cookieOnly?: boolean) => void;
   loginWithCredentials: (identifier: string, password: string) => Promise<SessionUser>;
-  registerAccount: (input: RegisterInput) => Promise<RegisterResult>;
+  acceptInvitation: (token: string, password: string) => Promise<SessionUser>;
+  requestAccountOtp?: (email: string) => Promise<{ ok: boolean; message: string }>;
   verifyTenantOtp: (email: string, otp: string) => Promise<SessionUser>;
   forgotPassword: (identifier: string) => Promise<{ ok: boolean; message: string }>;
   resetPassword: (payload: { identifier: string; code: string; newPassword: string }) => Promise<{ ok: boolean; message: string }>;
   loginDemo: (role: 'OWNER' | 'MANAGER' | 'TENANT') => Promise<SessionUser>;
   loginWithGoogle: () => Promise<SessionUser | null>;
   logout: () => Promise<void>;
+  logoutAll: () => Promise<void>;
 }
 
-const AuthContext = createContext<AuthContextValue>({
+export const AuthContext = createContext<AuthContextValue>({
   user: null,
   organization: null,
   demoModeEnabled: false,
@@ -96,7 +87,7 @@ const AuthContext = createContext<AuthContextValue>({
   loginWithCredentials: async () => {
     throw new Error('AuthProvider not mounted');
   },
-  registerAccount: async () => {
+  acceptInvitation: async () => {
     throw new Error('AuthProvider not mounted');
   },
   verifyTenantOtp: async () => {
@@ -113,6 +104,7 @@ const AuthContext = createContext<AuthContextValue>({
   },
   loginWithGoogle: async () => null,
   logout: async () => {},
+  logoutAll: async () => {},
 });
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
@@ -231,43 +223,34 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [applyAuthResult]
   );
 
-  const registerAccount = useCallback(
-    async (input: RegisterInput): Promise<RegisterResult> => {
+  const acceptInvitation = useCallback(
+    async (token: string, password: string): Promise<SessionUser> => {
       if (auth?.currentUser) {
         await firebaseSignOut(auth).catch(() => {});
       }
       const res = await apiFetch<{
-        user?: SessionUser;
+        user: SessionUser;
         organization?: SessionOrg | null;
         token?: string;
         cookieOnly?: boolean;
-        requiresOtp?: boolean;
-        email?: string;
-        message?: string;
-      }>('/api/auth/register', {
+      }>('/api/invitations/accept', {
         method: 'POST',
-        body: JSON.stringify(input),
+        body: JSON.stringify({ token, password }),
       });
-      if (res.requiresOtp) {
-        return {
-          requiresOtp: true,
-          email: res.email,
-          message: res.message,
-        };
+      if (!res.user || !res.organization) {
+        throw new ApiError('Invitation could not be accepted.', 400);
       }
-      if (!res.user) {
-        throw new Error('Registration did not return a user session');
-      }
-      const u = applyAuthResult({
-        user: res.user,
-        organization: res.organization,
-        token: res.token,
-        cookieOnly: res.cookieOnly,
-      });
-      return { user: u };
+      return applyAuthResult(res);
     },
     [applyAuthResult]
   );
+
+  const requestAccountOtp = useCallback(async (email: string) => {
+    return apiFetch<{ ok: boolean; message: string }>('/api/auth/request-otp', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    });
+  }, []);
 
   const verifyTenantOtp = useCallback(
     async (email: string, otp: string): Promise<SessionUser> => {
@@ -328,10 +311,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const firebaseAuth = auth;
     manualAuthBusyRef.current = true;
     try {
+      await apiFetch('/api/auth/logout', { method: 'POST' }).catch((error) => {
+        console.error('Could not revoke the server session during logout:', error);
+      });
       setStoredToken(null);
-      await apiFetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
+      let fbToken = '';
       try {
-        await signInWithPopup(auth, googleAuthProvider);
+        const credential = await signInWithPopup(firebaseAuth, googleAuthProvider);
+        fbToken = await credential.user.getIdToken();
       } catch (fbErr: any) {
         const fbCode = String(fbErr?.code || '');
         if (fbCode === 'auth/unauthorized-domain') {
@@ -350,17 +337,34 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
         throw fbErr;
       }
-      const resolvedUser = await refreshSession(true).catch((error: unknown) =>
-        rethrowAfterGoogleDemoAccessDenied(error, () => firebaseSignOut(firebaseAuth))
-      );
-      if (!resolvedUser) {
+      if (!fbToken) {
         throw new ApiError(
-          'Login successful, but your account profile could not be loaded. Please contact support.',
-          500,
-          { code: 'PROFILE_LOAD_FAILED' }
+          'Your Google sign-in session has expired or is no longer valid. Please sign in again.',
+          401,
+          { code: 'GOOGLE_SESSION_EXPIRED' }
         );
       }
-      return resolvedUser;
+      try {
+        const sessionResult = await apiFetch<{
+          user: SessionUser;
+          organization?: SessionOrg | null;
+          token?: string;
+          cookieOnly?: boolean;
+        }>('/api/auth/google/session', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${fbToken}` },
+        });
+        applyAuthResult(sessionResult);
+        return sessionResult.user;
+      } catch (error: unknown) {
+        await firebaseSignOut(firebaseAuth).catch(() => {});
+        setStoredToken(null);
+        await rethrowAfterGoogleDemoAccessDenied(error, () => firebaseSignOut(firebaseAuth));
+        const classified = classifyGoogleSessionExchangeError(error);
+        throw new ApiError(classified.message, (error as { status?: number })?.status ?? 500, {
+          code: classified.code,
+        });
+      }
     } finally {
       manualAuthBusyRef.current = false;
     }
@@ -369,13 +373,54 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const logout = useCallback(async () => {
     manualAuthBusyRef.current = true;
     try {
-      setStoredToken(null);
-      await apiFetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
-      if (auth?.currentUser) {
-        await firebaseSignOut(auth).catch(() => {});
+      const applicationToken = getStoredToken();
+      const logoutHeaders: HeadersInit = applicationToken
+        ? { Authorization: `Bearer ${applicationToken}` }
+        : {};
+      try {
+        await apiFetch('/api/auth/logout', { method: 'POST', headers: logoutHeaders });
+      } catch {
+        // Best-effort server revocation; always clear local client session so the user is never trapped signed in.
+      } finally {
+        setStoredToken(null);
+        if (auth?.currentUser) {
+          await firebaseSignOut(auth).catch(() => {});
+        }
+        setUser(null);
+        setOrganization(null);
       }
-      setUser(null);
-      setOrganization(null);
+    } finally {
+      manualAuthBusyRef.current = false;
+    }
+  }, []);
+
+  const logoutAll = useCallback(async () => {
+    manualAuthBusyRef.current = true;
+    let serverLogoutSucceeded = false;
+    try {
+      const applicationToken = getStoredToken();
+      const logoutHeaders: HeadersInit = applicationToken
+        ? { Authorization: `Bearer ${applicationToken}` }
+        : {};
+      try {
+        await apiFetch('/api/auth/logout-all', { method: 'POST', headers: logoutHeaders });
+        serverLogoutSucceeded = true;
+      } catch (error) {
+        throw error instanceof ApiError
+          ? error
+          : new ApiError('Logout from all devices could not complete. Please try again.', 500, {
+              code: 'LOGOUT_ALL_FAILED',
+            });
+      } finally {
+        if (serverLogoutSucceeded) {
+          setStoredToken(null);
+          if (auth?.currentUser) {
+            await firebaseSignOut(auth).catch(() => {});
+          }
+          setUser(null);
+          setOrganization(null);
+        }
+      }
     } finally {
       manualAuthBusyRef.current = false;
     }
@@ -397,13 +442,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         refreshSession,
         applySessionToken,
         loginWithCredentials,
-        registerAccount,
+        acceptInvitation,
+        requestAccountOtp,
         verifyTenantOtp,
         forgotPassword,
         resetPassword,
         loginDemo,
         loginWithGoogle,
         logout,
+        logoutAll,
       }}
     >
       {children}

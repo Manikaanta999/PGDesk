@@ -39,7 +39,7 @@ test('heading dictionary contains only approved heading keys with non-empty EN a
 
 test('translateHeading falls back cleanly to English if language is unknown', () => {
   const fakeLang = 'fr' as unknown as 'en' | 'te';
-  assert.equal(translateHeading(fakeLang, 'heading.pageOverview'), 'Your Hostel Overview');
+  assert.equal(translateHeading(fakeLang, 'heading.pageOverview'), 'Hostel Overview');
   assert.equal(translateHeading('te', 'heading.pageOverview'), 'మీ హాస్టల్ వివరాలు');
   assert.equal(LANGUAGE_PROMPT_COPY.keepEnglish, 'English is fine');
   assert.equal(LANGUAGE_PROMPT_COPY.useTelugu, 'Use Telugu');

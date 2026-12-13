@@ -13,7 +13,6 @@ import {
   HelpCircle,
   History,
   Home,
-  KeyRound,
   Link2,
   LogOut,
   Mail,
@@ -31,13 +30,22 @@ import {
   X,
 } from 'lucide-react';
 import { AccountSettingsPanel } from '../../components/account/AccountSettingsPanel';
+import { PgMantraaLogo } from '../../components/brand/PgMantraaLogo';
+import { AccessibleModal } from '../../components/ui/AccessibleModal';
 import { AuthorizedImage } from '../../components/ui/AuthorizedImage';
 import { LanguageSwitcher } from '../../components/ui/LanguageSwitcher';
+import { SeoHead } from '../../components/seo/SeoHead';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { useToast } from '../../context/ToastContext';
 import { ApiError, apiFetch, downloadAuthorizedFile } from '../../lib/api';
-import { formatDateIN, formatIndianPhone, formatINR } from '../../lib/format';
+import {
+  formatDateIN,
+  formatIndianPhone,
+  formatINR,
+  formatTitleCase,
+  isExternalMessagingDisabled,
+} from '../../lib/format';
 import {
   deriveStudentRentSummary,
   formatDepositStatus,
@@ -51,6 +59,7 @@ import { RaiseComplaintModal, TenantComplaintsTab } from './TenantComplaintsTab'
 import { TenantPastHostelsTab } from './TenantPastHostelsTab';
 import { TenantPaymentsTab } from './TenantPaymentsTab';
 import { TenantProfileTab } from './TenantProfileTab';
+import { NotificationInbox } from '../../components/notifications/NotificationInbox';
 import { TenantOverviewResponse } from './types';
 
 type PortalTab =
@@ -63,6 +72,7 @@ type PortalTab =
   | 'room'
   | 'past-hostels'
   | 'notices'
+  | 'inbox'
   | 'settings'
   | 'security'
   | 'help';
@@ -77,17 +87,7 @@ const VALID_TABS: PortalTab[] = [
   'room',
   'past-hostels',
   'notices',
-  'settings',
-  'security',
-  'help',
-];
-
-const ACCOUNT_SUB_TABS: PortalTab[] = [
-  'account',
-  'profile',
-  'kyc',
-  'room',
-  'past-hostels',
+  'inbox',
   'settings',
   'security',
   'help',
@@ -132,14 +132,6 @@ export function TenantPortalPage() {
   const [contactForm, setContactForm] = useState({ name: '', phone: '' });
   const [savingContact, setSavingContact] = useState(false);
 
-  // Explicit student account linking states
-  const [linkCodeInput, setLinkCodeInput] = useState('');
-  const [redeemingCode, setRedeemingCode] = useState(false);
-  const [linkReqPropertyId, setLinkReqPropertyId] = useState<string>('');
-  const [linkReqPhone, setLinkReqPhone] = useState('');
-  const [linkReqEmail, setLinkReqEmail] = useState('');
-  const [submittingLinkReq, setSubmittingLinkReq] = useState(false);
-
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
       if (notifRef.current && !notifRef.current.contains(e.target as Node)) {
@@ -171,14 +163,9 @@ export function TenantPortalPage() {
       setData(res);
       if (res.userProfile) {
         setContactForm({
-          name: res.userProfile.name || '',
+          name: formatTitleCase(res.userProfile.name || ''),
           phone: res.userProfile.phone || '',
         });
-        setLinkReqPhone((prev) => prev || res.userProfile?.phone || '');
-        setLinkReqEmail((prev) => prev || res.userProfile?.email || '');
-      }
-      if (res.availableHostels && res.availableHostels.length > 0) {
-        setLinkReqPropertyId((prev) => prev || String(res.availableHostels![0].id));
       }
     } catch (err: any) {
       const msg = err?.message || 'Could not load student portal';
@@ -210,50 +197,6 @@ export function TenantPortalPage() {
       showToast(err.message || 'Could not update contact details', 'error');
     } finally {
       setSavingContact(false);
-    }
-  };
-
-  const handleRedeemLinkCode = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!linkCodeInput.trim()) return;
-    setRedeemingCode(true);
-    try {
-      const res = await apiFetch<{ message?: string }>('/api/tenant/link-code', {
-        method: 'POST',
-        body: JSON.stringify({ code: linkCodeInput.trim() }),
-      });
-      showToast(res.message || 'Hostel record linked to your account');
-      setLinkCodeInput('');
-      await loadOverview();
-    } catch (err: any) {
-      showToast(err.message || 'Invalid or expired student link code', 'error');
-    } finally {
-      setRedeemingCode(false);
-    }
-  };
-
-  const handleRequestAccountLink = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!linkReqPropertyId) {
-      showToast('Select your hostel first', 'error');
-      return;
-    }
-    setSubmittingLinkReq(true);
-    try {
-      const res = await apiFetch<{ message?: string }>('/api/tenant/link-request', {
-        method: 'POST',
-        body: JSON.stringify({
-          propertyId: Number(linkReqPropertyId),
-          phone: linkReqPhone.trim(),
-          email: linkReqEmail.trim(),
-        }),
-      });
-      showToast(res.message || 'Link request submitted for owner approval', 'info');
-      await loadOverview();
-    } catch (err: any) {
-      showToast(err.message || 'Could not submit link request', 'error');
-    } finally {
-      setSubmittingLinkReq(false);
     }
   };
 
@@ -291,7 +234,8 @@ export function TenantPortalPage() {
   const hasActiveStay = Boolean(activeTenant);
   const pastStays = data?.pastStays ?? [];
 
-  const displayName = activeTenant?.name || data?.userProfile?.name || user?.name || 'Resident';
+  const displayName =
+    formatTitleCase(activeTenant?.name || data?.userProfile?.name || user?.name || 'Resident') || 'Resident';
   const displayEmail = activeTenant?.email || data?.userProfile?.email || user?.email || '';
   const avatarUrl = activeTenant?.photoUrl || data?.userProfile?.photoUrl || user?.photoUrl || null;
   const initials = displayName
@@ -342,43 +286,41 @@ export function TenantPortalPage() {
     { id: 'dashboard', label: 'Home', icon: Home },
     { id: 'payments', label: 'My Rent', icon: CreditCard },
     { id: 'complaints', label: 'Complaints', icon: MessageSquareWarning },
-    { id: 'room', label: 'Current Hostel', icon: BedDouble },
-    { id: 'past-hostels', label: `Past Hostels${pastStays.length > 0 ? ` (${pastStays.length})` : ''}`, icon: History },
-    { id: 'account', label: 'Account', icon: User },
+    { id: 'inbox', label: 'Inbox', icon: Bell },
+    { id: 'room', label: 'My Stay', icon: BedDouble },
   ];
 
   const inputClass =
-    'mt-1 min-h-[44px] w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100';
+    'mt-1 min-h-[44px] w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100';
 
   const renderNoActiveStayCard = (contextLabel: string) => (
     <div className="mx-auto max-w-2xl space-y-5">
-      <div className="rounded-xl border border-slate-200 bg-white p-6 sm:p-8 dark:border-slate-800 dark:bg-slate-900">
-        <p className="text-xs font-semibold text-teal-700 dark:text-teal-400">
+      <div className="rounded-2xl border border-slate-200/80 bg-white p-6 sm:p-8 dark:border-slate-800 dark:bg-[#0E1A24]">
+        <p className="text-xs font-semibold text-[#065F46] dark:text-emerald-400">
           Student Portal · {contextLabel}
         </p>
-        <h1 className="mt-1.5 font-display text-2xl font-bold text-slate-900 dark:text-white">
+        <h1 className="mt-1.5 font-display text-2xl font-bold text-slate-900 dark:text-slate-100">
           No Active Hostel Stay
         </h1>
         <p className="mt-2 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
-          You currently have no active hostel stay. Your previous hostel details are available under Past Hostels.
+          You currently have no active hostel stay. Open My Stay to view your previous hostel details.
         </p>
         <div className="mt-5 flex flex-wrap gap-3">
           <button
             type="button"
             onClick={() => setActiveTab('past-hostels')}
-            className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800"
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B]"
           >
             <History className="h-4 w-4" />
             <span>View Past Hostels ({pastStays.length})</span>
           </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('account')}
-            className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+          <Link
+            to="/hostels"
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-800 hover:border-emerald-500 hover:bg-emerald-50/50 dark:border-slate-700 dark:bg-[#09121B] dark:text-slate-100 dark:hover:border-emerald-500 dark:hover:bg-emerald-950/30"
           >
-            <User className="h-4 w-4" />
-            <span>Open Account</span>
-          </button>
+            <Building2 className="h-4 w-4" />
+            <span>Browse Hostels</span>
+          </Link>
         </div>
       </div>
     </div>
@@ -387,23 +329,25 @@ export function TenantPortalPage() {
   const renderUnassignedWelcome = () => (
     <div className="mx-auto max-w-2xl space-y-6">
       <div className="rounded-xl border border-slate-200 bg-white p-6 text-center sm:p-8 dark:border-slate-800 dark:bg-slate-900">
-        <p className="text-xs font-semibold text-teal-700 dark:text-teal-400">Resident Portal · Account Active</p>
-        <h1 className="mt-2 font-display text-2xl font-bold">Welcome, {displayName}</h1>
+        <p className="text-xs font-semibold text-[#065F46] dark:text-emerald-400">Resident Portal · Account Active</p>
+        <h1 className="mt-2 font-display text-2xl font-bold text-slate-900 dark:text-slate-100">
+          Welcome, {displayName}
+        </h1>
         <p className="mx-auto mt-2 max-w-md text-sm text-slate-600 dark:text-slate-400">
           Your student login (<span className="font-mono">{displayEmail}</span>) is active, and no hostel record is
-          linked yet. Link your record below using a one-time code from your hostel owner or send a link request.
+          linked yet. Ask your hostel owner to send a single-use portal invitation to your verified email address.
         </p>
         <div className="mt-6 flex flex-wrap justify-center gap-3">
           <button
             type="button"
             onClick={loadOverview}
-            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800"
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B]"
           >
             <RefreshCw className="h-3.5 w-3.5" />
             <span>Refresh Bed Status</span>
           </button>
           <Link
-            to="/"
+            to="/hostels"
             className="inline-flex min-h-[44px] items-center rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
           >
             Browse Hostels
@@ -411,137 +355,15 @@ export function TenantPortalPage() {
         </div>
       </div>
 
-      {/* Pending Link Requests Status */}
-      {data?.pendingLinkRequests && data.pendingLinkRequests.length > 0 && (
-        <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-5 dark:border-amber-900/60 dark:bg-amber-950/20">
-          <p className="text-xs font-semibold text-amber-900 dark:text-amber-200">
-            Pending Account Link Requests
-          </p>
-          <div className="mt-2.5 space-y-2">
-            {data.pendingLinkRequests.map((req) => (
-              <div
-                key={req.id}
-                className="flex items-center justify-between gap-3 rounded-lg border border-amber-200 bg-white px-3.5 py-2.5 text-xs dark:border-amber-900/50 dark:bg-slate-900"
-              >
-                <span className="font-semibold text-slate-900 dark:text-white">{req.propertyName}</span>
-                <span className="text-amber-700 dark:text-amber-400">
-                  Awaiting owner approval{req.requestedAt ? ` · ${formatDateIN(req.requestedAt)}` : ''}
-                </span>
-              </div>
-            ))}
-          </div>
+      <div className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex items-center gap-2 pb-2">
+          <Link2 className="h-4 w-4 text-[#065F46] dark:text-emerald-400" />
+          <h2 className="font-display text-base font-semibold">Link your resident record</h2>
         </div>
-      )}
-
-      {/* Link Your Hostel Record */}
-      <div className="grid gap-6 md:grid-cols-2">
-        <form
-          onSubmit={handleRedeemLinkCode}
-          className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900"
-        >
-          <div>
-            <div className="flex items-center gap-2 pb-2">
-              <KeyRound className="h-4 w-4 text-teal-700 dark:text-teal-400" />
-              <h2 className="font-display text-base font-semibold">Enter Owner Link Code</h2>
-            </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              If your hostel owner generated a one-time link code for your room record, enter it here to connect
-              immediately.
-            </p>
-            <div className="mt-4">
-              <label htmlFor="student-link-code" className="block text-xs font-medium">
-                One-Time Student Link Code
-              </label>
-              <input
-                id="student-link-code"
-                required
-                value={linkCodeInput}
-                onChange={(e) => setLinkCodeInput(e.target.value)}
-                placeholder="PGDESKSTU-XXXX-XXXX"
-                className={`${inputClass} font-mono uppercase`}
-              />
-            </div>
-          </div>
-          <div className="mt-5">
-            <button
-              type="submit"
-              disabled={redeemingCode || !linkCodeInput.trim()}
-              className="min-h-[44px] w-full rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
-            >
-              {redeemingCode ? 'Linking...' : 'Link with Code'}
-            </button>
-          </div>
-        </form>
-
-        <form
-          onSubmit={handleRequestAccountLink}
-          className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900"
-        >
-          <div>
-            <div className="flex items-center gap-2 pb-2">
-              <Link2 className="h-4 w-4 text-teal-700 dark:text-teal-400" />
-              <h2 className="font-display text-base font-semibold">Request Hostel Link</h2>
-            </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Already staying at a PGDesk hostel? Send an approval request to your hostel owner.
-            </p>
-            <div className="mt-4 space-y-3">
-              <div>
-                <label htmlFor="link-req-hostel" className="block text-xs font-medium">
-                  Select Hostel
-                </label>
-                <select
-                  id="link-req-hostel"
-                  required
-                  value={linkReqPropertyId}
-                  onChange={(e) => setLinkReqPropertyId(e.target.value)}
-                  className={inputClass}
-                >
-                  <option value="">Choose hostel...</option>
-                  {(data?.availableHostels || []).map((h) => (
-                    <option key={h.id} value={h.id}>
-                      {h.name} ({h.locality}, {h.city})
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label htmlFor="link-req-phone" className="block text-xs font-medium">
-                  Registered Mobile (optional)
-                </label>
-                <input
-                  id="link-req-phone"
-                  value={linkReqPhone}
-                  onChange={(e) => setLinkReqPhone(e.target.value)}
-                  placeholder="+91 98765 43210"
-                  className={inputClass}
-                />
-              </div>
-              <div>
-                <label htmlFor="link-req-email" className="block text-xs font-medium">
-                  Registered Email (optional)
-                </label>
-                <input
-                  id="link-req-email"
-                  type="email"
-                  value={linkReqEmail}
-                  onChange={(e) => setLinkReqEmail(e.target.value)}
-                  placeholder="student@example.com"
-                  className={inputClass}
-                />
-              </div>
-            </div>
-          </div>
-          <div className="mt-5">
-            <button
-              type="submit"
-              disabled={submittingLinkReq || !linkReqPropertyId}
-              className="min-h-[44px] w-full rounded-lg border border-teal-700 bg-white px-4 py-2 text-xs font-semibold text-teal-700 hover:bg-teal-50 disabled:opacity-60 dark:border-teal-500 dark:bg-slate-950 dark:text-teal-400 dark:hover:bg-teal-950/30"
-            >
-              {submittingLinkReq ? 'Sending Request...' : 'Send Link Request'}
-            </button>
-          </div>
-        </form>
+        <p className="text-xs text-slate-500 dark:text-slate-400">
+          For your privacy, resident records can only be linked through a single-use invitation sent by your hostel
+          organization to your verified email address. Contact the organization if you need an invitation.
+        </p>
       </div>
 
       <form
@@ -549,7 +371,7 @@ export function TenantPortalPage() {
         className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900"
       >
         <div className="flex items-center gap-2 pb-4">
-          <UserCheck className="h-4 w-4 text-teal-700 dark:text-teal-400" />
+          <UserCheck className="h-4 w-4 text-[#065F46] dark:text-emerald-400" />
           <h2 className="font-display text-base font-semibold">Your Contact Profile</h2>
         </div>
         <p className="mb-4 text-xs text-slate-500 dark:text-slate-400">
@@ -579,7 +401,7 @@ export function TenantPortalPage() {
           <button
             type="submit"
             disabled={savingContact}
-            className="min-h-[44px] rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
+            className="min-h-[44px] rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
           >
             {savingContact ? 'Saving...' : 'Save Contact Details'}
           </button>
@@ -588,25 +410,66 @@ export function TenantPortalPage() {
     </div>
   );
 
-  const isAccountNavActive = ACCOUNT_SUB_TABS.includes(activeTab);
+  const isStayTab = activeTab === 'room' || activeTab === 'past-hostels';
+  const renderStayToggle = (selectedTab: 'room' | 'past-hostels') => (
+    <div
+      role="group"
+      aria-label="My Stay sections"
+      className="inline-flex w-fit items-center gap-1 rounded-xl border border-slate-200 bg-white p-1 dark:border-slate-800 dark:bg-[#0E1A24]"
+    >
+      {[
+        { id: 'room' as const, label: 'Current Hostel', icon: BedDouble },
+        { id: 'past-hostels' as const, label: `Past Hostels${pastStays.length ? ` (${pastStays.length})` : ''}`, icon: History },
+      ].map((item) => {
+        const Icon = item.icon;
+        const selected = selectedTab === item.id;
+        return (
+          <button
+            key={item.id}
+            type="button"
+            aria-pressed={selected}
+            onClick={() => setActiveTab(item.id)}
+            className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-colors ${
+              selected
+                ? 'bg-emerald-600 text-white dark:bg-emerald-500 dark:text-slate-950'
+                : 'text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Icon className="h-3.5 w-3.5" />
+            {item.label}
+          </button>
+        );
+      })}
+    </div>
+  );
 
   return (
-    <div className="min-h-screen overflow-x-hidden bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+    <div className="min-h-screen overflow-x-hidden bg-[#FAFCFB] text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+      <SeoHead
+        title="Resident Portal | PGMantra"
+        description="PGMantra resident hostel portal."
+        robots="noindex,nofollow"
+      />
       {/* Compact Header (non-sticky on mobile so bottom bar stays within sticky height budget) */}
-      <header className="border-b border-slate-200 bg-white/95 lg:sticky lg:top-0 lg:z-20 lg:backdrop-blur-xs dark:border-slate-800 dark:bg-slate-900/95">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-4 py-2.5 sm:px-6 sm:py-3">
-          <Link to="/" className="flex shrink-0 items-baseline gap-2 whitespace-nowrap">
-            <span className="font-display text-lg font-bold tracking-tight">PGDesk</span>
+      <header className="border-b border-slate-200/90 bg-white/85 lg:sticky lg:top-0 lg:z-20 lg:backdrop-blur-md dark:border-slate-800/80 dark:bg-slate-900/85">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-3 py-2.5 sm:px-6 sm:py-3">
+          <Link to="/" className="flex shrink-0 items-center gap-2 whitespace-nowrap">
+            <span className="sm:hidden">
+              <PgMantraaLogo variant="icon-only" size="sm" />
+            </span>
+            <span className="hidden sm:inline-flex">
+              <PgMantraaLogo variant="full" size="sm" />
+            </span>
             <span className="hidden text-xs font-medium text-slate-500 sm:inline dark:text-slate-400">
-              Student Portal
+              Resident Portal
             </span>
           </Link>
 
-          <div className="flex items-center gap-1.5 sm:gap-2.5">
+          <div className="flex shrink-0 items-center gap-1 sm:gap-2.5">
             <LanguageSwitcher compact />
 
             {/* Notification Bell */}
-            <div className="relative" ref={notifRef}>
+            <div className="relative hidden sm:block" ref={notifRef}>
               <button
                 type="button"
                 onClick={() => setNotifOpen((o) => !o)}
@@ -653,22 +516,22 @@ export function TenantPortalPage() {
               type="button"
               onClick={toggleDarkMode}
               aria-label="Toggle theme"
-              className="flex h-11 w-11 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+              className="flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 sm:h-11 sm:w-11 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
             >
               {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>
 
             {/* Account Dropdown Menu */}
-            <div className="relative hidden sm:block" ref={accountMenuRef}>
+            <div className="relative shrink-0" ref={accountMenuRef}>
               <button
                 type="button"
                 onClick={() => setAccountMenuOpen((o) => !o)}
-                aria-label="Open account menu"
+                aria-label={`Open account menu for ${displayName}`}
                 aria-expanded={accountMenuOpen}
                 aria-haspopup="menu"
-                className="flex min-h-[44px] items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                className="flex h-10 w-10 items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 sm:h-11 sm:w-auto sm:min-w-[44px] sm:justify-start sm:px-2.5 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
               >
-                <span className="flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded-full bg-teal-100 text-[11px] font-bold text-teal-800 dark:bg-teal-950 dark:text-teal-300">
+                <span className="flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded-full bg-teal-100 text-[11px] font-bold text-teal-800 dark:bg-teal-950 dark:text-emerald-300">
                   <AuthorizedImage
                     src={avatarUrl}
                     alt={displayName}
@@ -676,8 +539,8 @@ export function TenantPortalPage() {
                     fallback={<span>{initials}</span>}
                   />
                 </span>
-                <span className="max-w-[110px] truncate">{displayName}</span>
-                <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+                <span className="hidden max-w-[110px] truncate sm:inline">{displayName}</span>
+                <ChevronDown className="hidden h-3.5 w-3.5 text-slate-400 sm:block" />
               </button>
 
               {accountMenuOpen && (
@@ -686,41 +549,30 @@ export function TenantPortalPage() {
                   className="absolute right-0 z-30 mt-2 w-56 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg dark:border-slate-800 dark:bg-slate-900"
                 >
                   <div className="border-b border-slate-100 px-3 py-2 dark:border-slate-800">
-                    <p className="truncate text-xs font-semibold text-slate-900 dark:text-white">{displayName}</p>
+                    <p className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">{displayName}</p>
                     <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">{displayEmail}</p>
                   </div>
                   <button
                     type="button"
                     onClick={() => {
                       setAccountMenuOpen(false);
-                      setActiveTab('profile');
+                      setActiveTab('account');
                     }}
-                    className="mt-1 flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                    className="mt-1 flex min-h-[40px] w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
                   >
                     <User className="h-3.5 w-3.5" />
-                    <span>My Profile &amp; KYC</span>
+                    <span>Account</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => {
                       setAccountMenuOpen(false);
-                      setActiveTab('past-hostels');
+                      setActiveTab('room');
                     }}
-                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                    className="flex min-h-[40px] w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
                   >
-                    <History className="h-3.5 w-3.5" />
-                    <span>Past Hostels</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAccountMenuOpen(false);
-                      setActiveTab('settings');
-                    }}
-                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
-                  >
-                    <Settings className="h-3.5 w-3.5" />
-                    <span>Account Settings</span>
+                    <BedDouble className="h-3.5 w-3.5" />
+                    <span>My Stay</span>
                   </button>
                   <button
                     type="button"
@@ -737,14 +589,11 @@ export function TenantPortalPage() {
         </div>
 
         {/* Desktop Top Navigation Strip (hidden on mobile/tablet where bottom nav is primary) */}
-        <div className="hidden border-t border-slate-100 bg-white lg:block dark:border-slate-800 dark:bg-slate-900">
+        <div className="hidden border-t border-slate-100 bg-white md:block dark:border-slate-800 dark:bg-slate-900">
           <nav aria-label="Student Portal Navigation" className="mx-auto flex max-w-6xl items-center gap-1 px-6 py-2">
             {desktopTabs.map((tab) => {
               const Icon = tab.icon;
-              const isActive =
-                activeTab === tab.id ||
-                (tab.id === 'account' &&
-                  ['profile', 'kyc', 'settings', 'security', 'help'].includes(activeTab));
+              const isActive = activeTab === tab.id || (tab.id === 'room' && isStayTab);
               return (
                 <button
                   key={tab.id}
@@ -752,7 +601,7 @@ export function TenantPortalPage() {
                   onClick={() => setActiveTab(tab.id)}
                   className={`inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors ${
                     isActive
-                      ? 'bg-teal-700 text-white'
+                      ? 'bg-[#065F46] text-white'
                       : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100'
                   }`}
                 >
@@ -765,29 +614,37 @@ export function TenantPortalPage() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl px-4 py-5 pb-24 sm:px-6 sm:py-8 sm:pb-24 lg:pb-8">
+      <main className="mx-auto max-w-6xl px-4 py-5 pb-24 sm:px-6 sm:py-8 md:pb-8">
         {loading ? (
-          <div className="space-y-4">
-            <div className="h-32 animate-pulse rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900" />
+          <div role="status" aria-label="Loading resident portal" aria-busy="true" className="space-y-4">
+            <div className="animate-pulse rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#0E1A24]">
+              <div className="h-3 w-32 rounded bg-slate-200 dark:bg-slate-800" />
+              <div className="mt-3 h-6 w-56 max-w-full rounded bg-slate-200 dark:bg-slate-800" />
+              <div className="mt-2 h-4 w-72 max-w-full rounded bg-slate-100 dark:bg-slate-800/70" />
+            </div>
             <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
               {[1, 2, 3, 4].map((i) => (
-                <div key={i} className="h-24 animate-pulse rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900" />
+                <div key={i} className="animate-pulse rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-[#0E1A24]">
+                  <div className="h-3 w-20 rounded bg-slate-200 dark:bg-slate-800" />
+                  <div className="mt-3 h-7 w-24 rounded bg-slate-200 dark:bg-slate-800" />
+                  <div className="mt-2 h-3 w-28 rounded bg-slate-100 dark:bg-slate-800/70" />
+                </div>
               ))}
             </div>
           </div>
         ) : loadError || !data ? (
           <div className="mx-auto max-w-lg rounded-2xl border border-red-200 bg-white p-6 text-center dark:border-red-900/50 dark:bg-slate-900">
-            <h1 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+            <h1 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
               Unable to Open Student Dashboard
             </h1>
-            <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
+            <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">
               {loadError || 'Your session could not be verified. Please sign in again.'}
             </p>
             <div className="mt-5 flex flex-wrap justify-center gap-3">
               <button
                 type="button"
                 onClick={loadOverview}
-                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800"
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B]"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
                 <span>Try Again</span>
@@ -806,7 +663,7 @@ export function TenantPortalPage() {
           /* ACCOUNT HUB */
           <div className="mx-auto max-w-2xl space-y-5">
             <div className="flex items-center gap-3.5 rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-              <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-full bg-teal-100 text-sm font-bold text-teal-800 dark:bg-teal-950 dark:text-teal-300">
+              <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-full bg-teal-100 text-sm font-bold text-teal-800 dark:bg-teal-950 dark:text-emerald-300">
                 <AuthorizedImage
                   src={avatarUrl}
                   alt={displayName}
@@ -815,10 +672,10 @@ export function TenantPortalPage() {
                 />
               </div>
               <div className="min-w-0">
-                <h1 className="font-display truncate text-xl font-bold text-slate-900 dark:text-white">
+                <h1 className="font-display truncate text-xl font-bold text-slate-900 dark:text-slate-100">
                   {displayName}
                 </h1>
-                <p className="truncate text-xs text-slate-500 dark:text-slate-400">
+                <p className="truncate text-xs text-slate-600 dark:text-slate-300">
                   {displayEmail}
                   {data.userProfile?.phone ? ` · ${formatIndianPhone(data.userProfile.phone)}` : ''}
                 </p>
@@ -832,10 +689,10 @@ export function TenantPortalPage() {
                 className="flex min-h-[56px] w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-slate-50 dark:hover:bg-slate-800/50"
               >
                 <span className="flex items-center gap-3">
-                  <User className="h-5 w-5 text-teal-700 dark:text-teal-400" />
+                  <User className="h-5 w-5 text-[#065F46] dark:text-emerald-400" />
                   <span>
-                    <span className="block text-sm font-semibold text-slate-900 dark:text-white">My Profile</span>
-                    <span className="block text-xs text-slate-500 dark:text-slate-400">
+                    <span className="block text-sm font-semibold text-slate-900 dark:text-slate-100">My Profile</span>
+                    <span className="block text-xs text-slate-600 dark:text-slate-300">
                       Personal details, college/work &amp; emergency contact
                     </span>
                   </span>
@@ -849,10 +706,10 @@ export function TenantPortalPage() {
                 className="flex min-h-[56px] w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-slate-50 dark:hover:bg-slate-800/50"
               >
                 <span className="flex items-center gap-3">
-                  <UserCheck className="h-5 w-5 text-teal-700 dark:text-teal-400" />
+                  <UserCheck className="h-5 w-5 text-[#065F46] dark:text-emerald-400" />
                   <span>
-                    <span className="block text-sm font-semibold text-slate-900 dark:text-white">KYC</span>
-                    <span className="block text-xs text-slate-500 dark:text-slate-400">
+                    <span className="block text-sm font-semibold text-slate-900 dark:text-slate-100">KYC</span>
+                    <span className="block text-xs text-slate-600 dark:text-slate-300">
                       ID document &amp; verification status
                     </span>
                   </span>
@@ -866,32 +723,13 @@ export function TenantPortalPage() {
                 className="flex min-h-[56px] w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-slate-50 dark:hover:bg-slate-800/50"
               >
                 <span className="flex items-center gap-3">
-                  <BedDouble className="h-5 w-5 text-teal-700 dark:text-teal-400" />
+                  <BedDouble className="h-5 w-5 text-[#065F46] dark:text-emerald-400" />
                   <span>
-                    <span className="block text-sm font-semibold text-slate-900 dark:text-white">Current Hostel</span>
-                    <span className="block text-xs text-slate-500 dark:text-slate-400">
+                    <span className="block text-sm font-semibold text-slate-900 dark:text-slate-100">My Stay</span>
+                    <span className="block text-xs text-slate-600 dark:text-slate-300">
                       {hasActiveStay
-                        ? `${data.property?.name || 'Active Stay'} · Room ${data.room?.roomNumber || '—'}`
-                        : 'No active hostel stay'}
-                    </span>
-                  </span>
-                </span>
-                <ChevronRight className="h-4 w-4 shrink-0 text-slate-400" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveTab('past-hostels')}
-                className="flex min-h-[56px] w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-slate-50 dark:hover:bg-slate-800/50"
-              >
-                <span className="flex items-center gap-3">
-                  <History className="h-5 w-5 text-teal-700 dark:text-teal-400" />
-                  <span>
-                    <span className="block text-sm font-semibold text-slate-900 dark:text-white">
-                      Past Hostels {pastStays.length > 0 ? `(${pastStays.length})` : ''}
-                    </span>
-                    <span className="block text-xs text-slate-500 dark:text-slate-400">
-                      Completed stays, deposit settlement &amp; past receipts
+                        ? `${data.property?.name || 'Active Stay'} · Room ${data.room?.roomNumber || '—'} · Past stays`
+                        : `No active stay · ${pastStays.length} previous ${pastStays.length === 1 ? 'stay' : 'stays'}`}
                     </span>
                   </span>
                 </span>
@@ -904,10 +742,10 @@ export function TenantPortalPage() {
                 className="flex min-h-[56px] w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-slate-50 dark:hover:bg-slate-800/50"
               >
                 <span className="flex items-center gap-3">
-                  <Settings className="h-5 w-5 text-teal-700 dark:text-teal-400" />
+                  <Settings className="h-5 w-5 text-[#065F46] dark:text-emerald-400" />
                   <span>
-                    <span className="block text-sm font-semibold text-slate-900 dark:text-white">Account Settings</span>
-                    <span className="block text-xs text-slate-500 dark:text-slate-400">
+                    <span className="block text-sm font-semibold text-slate-900 dark:text-slate-100">Account Settings</span>
+                    <span className="block text-xs text-slate-600 dark:text-slate-300">
                       Password, security, devices &amp; notifications
                     </span>
                   </span>
@@ -921,10 +759,10 @@ export function TenantPortalPage() {
                 className="flex min-h-[56px] w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-slate-50 dark:hover:bg-slate-800/50"
               >
                 <span className="flex items-center gap-3">
-                  <HelpCircle className="h-5 w-5 text-teal-700 dark:text-teal-400" />
+                  <HelpCircle className="h-5 w-5 text-[#065F46] dark:text-emerald-400" />
                   <span>
-                    <span className="block text-sm font-semibold text-slate-900 dark:text-white">Help</span>
-                    <span className="block text-xs text-slate-500 dark:text-slate-400">
+                    <span className="block text-sm font-semibold text-slate-900 dark:text-slate-100">Help</span>
+                    <span className="block text-xs text-slate-600 dark:text-slate-300">
                       How to pay rent, download receipts &amp; contact owner
                     </span>
                   </span>
@@ -933,21 +771,13 @@ export function TenantPortalPage() {
               </button>
             </div>
 
-            <button
-              type="button"
-              onClick={handleSignOut}
-              className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-xl border border-red-200 bg-white px-4 py-3 text-sm font-semibold text-red-600 hover:bg-red-50 dark:border-red-900/60 dark:bg-slate-900 dark:text-red-400 dark:hover:bg-red-950/30"
-            >
-              <LogOut className="h-4 w-4" />
-              <span>Log Out</span>
-            </button>
           </div>
         ) : activeTab === 'settings' || activeTab === 'security' ? (
           <div className="space-y-5">
             <button
               type="button"
               onClick={() => setActiveTab('account')}
-              className="inline-flex min-h-[44px] items-center gap-1.5 text-xs font-semibold text-teal-700 hover:underline dark:text-teal-400"
+              className="inline-flex min-h-[44px] items-center gap-1.5 text-xs font-semibold text-[#065F46] hover:underline dark:text-emerald-400"
             >
               <ArrowLeft className="h-4 w-4" />
               <span>Back to Account</span>
@@ -964,14 +794,7 @@ export function TenantPortalPage() {
           </div>
         ) : activeTab === 'past-hostels' ? (
           <div className="space-y-5">
-            <button
-              type="button"
-              onClick={() => setActiveTab('account')}
-              className="inline-flex min-h-[44px] items-center gap-1.5 text-xs font-semibold text-teal-700 hover:underline dark:text-teal-400"
-            >
-              <ArrowLeft className="h-4 w-4" />
-              <span>Back to Account</span>
-            </button>
+            {renderStayToggle('past-hostels')}
             <TenantPastHostelsTab pastStays={pastStays} />
           </div>
         ) : activeTab === 'help' ? (
@@ -979,7 +802,7 @@ export function TenantPortalPage() {
             <button
               type="button"
               onClick={() => setActiveTab('account')}
-              className="inline-flex min-h-[44px] items-center gap-1.5 text-xs font-semibold text-teal-700 hover:underline dark:text-teal-400"
+              className="inline-flex min-h-[44px] items-center gap-1.5 text-xs font-semibold text-[#065F46] hover:underline dark:text-emerald-400"
             >
               <ArrowLeft className="h-4 w-4" />
               <span>Back to Account</span>
@@ -989,7 +812,7 @@ export function TenantPortalPage() {
                 Student Help &amp; Support
               </h1>
               <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                Quick guide to using PGDesk Student Portal
+                Quick guide to using PGMantra Resident Portal
               </p>
             </div>
             <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 text-sm leading-relaxed text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
@@ -1021,7 +844,7 @@ export function TenantPortalPage() {
                     {data.property?.contactName || data.organization?.name}:{' '}
                     <a
                       href={`tel:${data.property?.contactPhone || data.organization?.phone || ''}`}
-                      className="font-mono font-semibold text-teal-700 hover:underline dark:text-teal-400"
+                      className="font-mono font-semibold text-[#065F46] hover:underline dark:text-emerald-400"
                     >
                       {formatIndianPhone(data.property?.contactPhone || data.organization?.phone || '')}
                     </a>
@@ -1035,13 +858,13 @@ export function TenantPortalPage() {
             <button
               type="button"
               onClick={() => setActiveTab('account')}
-              className="inline-flex min-h-[44px] items-center gap-1.5 text-xs font-semibold text-teal-700 hover:underline dark:text-teal-400"
+              className="inline-flex min-h-[44px] items-center gap-1.5 text-xs font-semibold text-[#065F46] hover:underline dark:text-emerald-400"
             >
               <ArrowLeft className="h-4 w-4" />
               <span>Back to Account</span>
             </button>
             {activeTab === 'kyc' && (
-              <div className="rounded-xl border border-teal-200 bg-teal-50/70 px-4 py-3 text-xs text-teal-900 dark:border-teal-900/60 dark:bg-teal-950/30 dark:text-teal-200">
+              <div className="rounded-xl border border-teal-200 bg-emerald-50/70 px-4 py-3 text-xs text-teal-900 dark:border-teal-900/60 dark:bg-teal-950/30 dark:text-teal-200">
                 Review or upload your ID verification document below under <strong>KYC &amp; ID Verification</strong>.
               </div>
             )}
@@ -1056,16 +879,9 @@ export function TenantPortalPage() {
             )}
           </div>
         ) : activeTab === 'room' ? (
-          /* CURRENT HOSTEL TAB — strictly active stays only */
+          /* My Stay view: switch between current and completed stays. */
           <div className="space-y-5">
-            <button
-              type="button"
-              onClick={() => setActiveTab('account')}
-              className="inline-flex min-h-[44px] items-center gap-1.5 text-xs font-semibold text-teal-700 hover:underline dark:text-teal-400"
-            >
-              <ArrowLeft className="h-4 w-4" />
-              <span>Back to Account</span>
-            </button>
+            {renderStayToggle('room')}
 
             {!activeTenant ? (
               pastStays.length > 0 ? (
@@ -1131,7 +947,7 @@ export function TenantPortalPage() {
                       </div>
                       <div className="flex justify-between gap-3">
                         <dt className="text-slate-500 dark:text-slate-400">Current Stay Status</dt>
-                        <dd className="font-semibold text-teal-700 dark:text-teal-400">
+                        <dd className="font-semibold text-[#065F46] dark:text-emerald-400">
                           {getStudentOccupancyLabel(activeTenant.status)}
                         </dd>
                       </div>
@@ -1166,7 +982,7 @@ export function TenantPortalPage() {
                       </h2>
                       <div className="mt-4 space-y-3 text-xs">
                         <div className="flex items-center gap-2.5">
-                          <Building2 className="h-4 w-4 text-teal-700 dark:text-teal-400" />
+                          <Building2 className="h-4 w-4 text-[#065F46] dark:text-emerald-400" />
                           <span className="font-semibold text-slate-900 dark:text-white">
                             {data.property?.contactName || data.organization?.name}
                           </span>
@@ -1175,7 +991,7 @@ export function TenantPortalPage() {
                           <Phone className="h-4 w-4 text-slate-400" />
                           <a
                             href={`tel:${data.property?.contactPhone || data.organization?.phone || ''}`}
-                            className="font-mono font-medium text-teal-700 hover:underline dark:text-teal-400"
+                            className="font-mono font-medium text-[#065F46] hover:underline dark:text-emerald-400"
                           >
                             {formatIndianPhone(data.property?.contactPhone || data.organization?.phone || '')}
                           </a>
@@ -1183,12 +999,18 @@ export function TenantPortalPage() {
                         {data.organization?.email && (
                           <div className="flex items-center gap-2.5">
                             <Mail className="h-4 w-4 text-slate-400" />
-                            <a
-                              href={`mailto:${data.organization.email}`}
-                              className="font-medium text-teal-700 hover:underline dark:text-teal-400"
-                            >
-                              {data.organization.email}
-                            </a>
+                            {isExternalMessagingDisabled() ? (
+                              <span className="font-medium text-[#065F46] dark:text-emerald-400">
+                                {data.organization.email}
+                              </span>
+                            ) : (
+                              <a
+                                href={`mailto:${data.organization.email}`}
+                                className="font-medium text-[#065F46] hover:underline dark:text-emerald-400"
+                              >
+                                {data.organization.email}
+                              </a>
+                            )}
                           </div>
                         )}
                         <div className="flex items-start gap-2.5">
@@ -1233,6 +1055,8 @@ export function TenantPortalPage() {
               </div>
             )}
           </div>
+        ) : activeTab === 'inbox' ? (
+          <NotificationInbox audience="tenant" />
         ) : !activeTenant ? (
           /* NO ACTIVE STAY FALLBACK FOR HOME / PAYMENTS / COMPLAINTS / NOTICES */
           pastStays.length > 0 ? (
@@ -1261,7 +1085,7 @@ export function TenantPortalPage() {
             <button
               type="button"
               onClick={() => setActiveTab('dashboard')}
-              className="inline-flex min-h-[44px] items-center gap-1.5 text-xs font-semibold text-teal-700 hover:underline dark:text-teal-400"
+              className="inline-flex min-h-[44px] items-center gap-1.5 text-xs font-semibold text-[#065F46] hover:underline dark:text-emerald-400"
             >
               <ArrowLeft className="h-4 w-4" />
               <span>Back to Home</span>
@@ -1292,7 +1116,7 @@ export function TenantPortalPage() {
                       className="rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-950"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <span className="font-semibold text-teal-700 dark:text-teal-400">
+                        <span className="font-semibold text-[#065F46] dark:text-emerald-400">
                           {formatDateIN(n.createdAt)}
                           {n.pinned ? ' · Important Notice' : ''}
                         </span>
@@ -1316,16 +1140,16 @@ export function TenantPortalPage() {
           /* STUDENT HOME SCREEN (ACTIVE STAY) */
           <div className="space-y-6">
             {/* Current Hostel, Room & Bed Card */}
-            <div className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 dark:border-slate-800 dark:bg-slate-900">
+            <div className="rounded-2xl border border-slate-200/80 bg-white p-5 sm:p-6 dark:border-slate-800 dark:bg-[#0E1A24]">
               <div className="flex flex-col justify-between gap-4 md:flex-row md:items-center">
                 <div>
-                  <p className="text-xs font-semibold text-teal-700 dark:text-teal-400">
+                  <p className="text-xs font-semibold text-[#065F46] dark:text-emerald-400">
                     {tHeading('heading.pageTenantDashboard')} · {getStudentOccupancyLabel(activeTenant.status)}
                   </p>
-                  <h1 className="mt-1 font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
-                    Hello, {activeTenant.name}
+                  <h1 className="mt-1 font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+                    Hello, {displayName}
                   </h1>
-                  <p className="mt-0.5 text-sm text-slate-600 dark:text-slate-400">
+                  <p className="mt-0.5 text-sm text-slate-600 dark:text-slate-300">
                     {data.property?.name || data.organization?.name} ·{' '}
                     {data.room ? `Room ${data.room.roomNumber}` : 'Assigned Room'}
                     {data.bed ? ` · Bed ${data.bed.bedLabel}` : ''}
@@ -1336,7 +1160,7 @@ export function TenantPortalPage() {
                   <button
                     type="button"
                     onClick={() => setActiveTab('payments')}
-                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800"
+                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B]"
                   >
                     <CreditCard className="h-4 w-4" />
                     <span>My Rent</span>
@@ -1354,28 +1178,28 @@ export function TenantPortalPage() {
 
               <div className="mt-5 grid grid-cols-2 gap-3 border-t border-slate-100 pt-4 lg:grid-cols-4 dark:border-slate-800">
                 <div>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">Current Hostel</p>
-                  <p className="mt-0.5 text-sm font-semibold text-slate-900 dark:text-white">
+                  <p className="text-xs text-slate-600 dark:text-slate-300">Current Hostel</p>
+                  <p className="mt-0.5 text-sm font-semibold text-slate-900 dark:text-slate-100">
                     {data.property?.name || data.organization?.name}
                   </p>
                 </div>
                 <div>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">Room &amp; Bed</p>
-                  <p className="mt-0.5 font-mono text-sm font-semibold text-slate-900 dark:text-white">
+                  <p className="text-xs text-slate-600 dark:text-slate-300">Room &amp; Bed</p>
+                  <p className="mt-0.5 font-mono text-sm font-semibold text-slate-900 dark:text-slate-100">
                     {data.room ? `Room ${data.room.roomNumber}` : 'Room'}
                     {data.bed ? ` · Bed ${data.bed.bedLabel}` : ''}
                   </p>
                 </div>
                 <div>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">Room Type</p>
-                  <p className="mt-0.5 text-sm font-semibold text-slate-900 dark:text-white">
+                  <p className="text-xs text-slate-600 dark:text-slate-300">Room Type</p>
+                  <p className="mt-0.5 text-sm font-semibold text-slate-900 dark:text-slate-100">
                     {data.room ? formatRoomSharingLabel(data.room.roomType) : 'Standard'} ·{' '}
                     {data.room?.isAc ? 'AC' : 'Non-AC'}
                   </p>
                 </div>
                 <div>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">Move-in Date</p>
-                  <p className="mt-0.5 text-sm font-semibold text-slate-900 dark:text-white">
+                  <p className="text-xs text-slate-600 dark:text-slate-300">Move-in Date</p>
+                  <p className="mt-0.5 text-sm font-semibold text-slate-900 dark:text-slate-100">
                     {formatDateIN(activeTenant.joinDate)}
                   </p>
                 </div>
@@ -1422,18 +1246,18 @@ export function TenantPortalPage() {
             {/* Rent & Outstanding Balance Summary */}
             {rentSummary && (
               <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-                <div className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5 dark:border-slate-800 dark:bg-slate-900">
-                  <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Monthly Rent</p>
-                  <p className="mt-2 font-mono text-2xl font-bold tabular-nums text-slate-900 dark:text-white">
+                <div className="rounded-2xl border border-slate-200/80 bg-white p-4 sm:p-5 dark:border-slate-800 dark:bg-[#0E1A24]">
+                  <p className="text-xs font-medium text-slate-600 dark:text-slate-300">Monthly Rent</p>
+                  <p className="mt-2 font-mono text-2xl font-bold tabular-nums text-slate-900 dark:text-slate-100">
                     {formatINR(rentSummary.monthlyRent)}
                   </p>
-                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
                     Deposit: {formatINR(activeTenant.securityDeposit)}
                   </p>
                 </div>
 
-                <div className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5 dark:border-slate-800 dark:bg-slate-900">
-                  <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Outstanding Balance</p>
+                <div className="rounded-2xl border border-slate-200/80 bg-white p-4 sm:p-5 dark:border-slate-800 dark:bg-[#0E1A24]">
+                  <p className="text-xs font-medium text-slate-600 dark:text-slate-300">Outstanding Balance</p>
                   <p
                     className={`mt-2 font-mono text-2xl font-bold tabular-nums ${
                       rentSummary.pendingAmount > 0
@@ -1448,28 +1272,36 @@ export function TenantPortalPage() {
                   </p>
                 </div>
 
-                <div className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5 dark:border-slate-800 dark:bg-slate-900">
-                  <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                <div className="rounded-2xl border border-slate-200/80 bg-white p-4 sm:p-5 dark:border-slate-800 dark:bg-[#0E1A24]">
+                  <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
                     {rentSummary.overallStatus === 'Overdue' ? 'Overdue Payment' : 'Upcoming Due Date'}
                   </p>
-                  <p className="mt-2 font-display text-lg font-bold text-slate-900 sm:text-xl dark:text-white">
+                  <p className="mt-2 font-display text-lg font-bold text-slate-900 sm:text-xl dark:text-slate-100">
                     {rentSummary.nextDueDate ? formatDateIN(rentSummary.nextDueDate) : 'All Paid'}
                   </p>
                   <button
                     type="button"
                     onClick={() => setActiveTab('payments')}
-                    className="mt-1 text-xs font-semibold text-teal-700 hover:underline dark:text-teal-400"
+                    className="mt-1 text-xs font-semibold text-[#065F46] hover:underline dark:text-emerald-400"
                   >
                     Open My Rent →
                   </button>
                 </div>
 
-                <div className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5 dark:border-slate-800 dark:bg-slate-900">
-                  <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Amount Paid (Latest)</p>
-                  <p className="mt-2 font-mono text-2xl font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
-                    {formatINR(rentSummary.amountPaid)}
+                <div className="rounded-2xl border border-slate-200/80 bg-white p-4 sm:p-5 dark:border-slate-800 dark:bg-[#0E1A24]">
+                  <p className="text-xs font-medium text-slate-600 dark:text-slate-300">Amount Paid (Latest)</p>
+                  <p
+                    className={`mt-2 font-bold tabular-nums ${
+                      rentSummary.amountPaid > 0
+                        ? 'font-mono text-2xl text-emerald-700 dark:text-emerald-400'
+                        : 'text-sm text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {rentSummary.amountPaid > 0 ? formatINR(rentSummary.amountPaid) : 'No payment yet'}
                   </p>
-                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Verified in hostel register</p>
+                  <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
+                    {rentSummary.amountPaid > 0 ? 'Verified in hostel register' : 'No payment recorded yet'}
+                  </p>
                 </div>
               </div>
             )}
@@ -1481,50 +1313,50 @@ export function TenantPortalPage() {
                 <button
                   type="button"
                   onClick={() => setActiveTab('payments')}
-                  className="flex min-h-[60px] flex-col items-start justify-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-left text-xs font-semibold text-slate-800 hover:border-teal-600 hover:bg-teal-50/50 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200 dark:hover:border-teal-500"
+                  className="flex min-h-[60px] flex-col items-start justify-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-left text-xs font-semibold text-slate-800 hover:border-emerald-500 hover:bg-emerald-50/50 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200 dark:hover:border-emerald-500"
                 >
-                  <CreditCard className="h-4 w-4 text-teal-700 dark:text-teal-400" />
-                  <span>My Rent &amp; Pay</span>
+                  <CreditCard className="h-4 w-4 text-[#065F46] dark:text-emerald-400" />
+                  <span>Submit Paid Request</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setActiveTab('complaints')}
-                  className="flex min-h-[60px] flex-col items-start justify-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-left text-xs font-semibold text-slate-800 hover:border-teal-600 hover:bg-teal-50/50 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200 dark:hover:border-teal-500"
+                  className="flex min-h-[60px] flex-col items-start justify-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-left text-xs font-semibold text-slate-800 hover:border-emerald-500 hover:bg-emerald-50/50 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200 dark:hover:border-emerald-500"
                 >
-                  <MessageSquareWarning className="h-4 w-4 text-teal-700 dark:text-teal-400" />
+                  <MessageSquareWarning className="h-4 w-4 text-[#065F46] dark:text-emerald-400" />
                   <span>Complaints</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setActiveTab('notices')}
-                  className="flex min-h-[60px] flex-col items-start justify-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-left text-xs font-semibold text-slate-800 hover:border-teal-600 hover:bg-teal-50/50 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200 dark:hover:border-teal-500"
+                  className="flex min-h-[60px] flex-col items-start justify-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-left text-xs font-semibold text-slate-800 hover:border-emerald-500 hover:bg-emerald-50/50 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200 dark:hover:border-emerald-500"
                 >
-                  <Megaphone className="h-4 w-4 text-teal-700 dark:text-teal-400" />
+                  <Megaphone className="h-4 w-4 text-[#065F46] dark:text-emerald-400" />
                   <span>Hostel Updates</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setActiveTab('room')}
-                  className="flex min-h-[60px] flex-col items-start justify-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-left text-xs font-semibold text-slate-800 hover:border-teal-600 hover:bg-teal-50/50 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200 dark:hover:border-teal-500"
+                  className="flex min-h-[60px] flex-col items-start justify-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-left text-xs font-semibold text-slate-800 hover:border-emerald-500 hover:bg-emerald-50/50 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200 dark:hover:border-emerald-500"
                 >
-                  <BedDouble className="h-4 w-4 text-teal-700 dark:text-teal-400" />
+                  <BedDouble className="h-4 w-4 text-[#065F46] dark:text-emerald-400" />
                   <span>Current Hostel</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setShowContactModal(true)}
-                  className="flex min-h-[60px] flex-col items-start justify-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-left text-xs font-semibold text-slate-800 hover:border-teal-600 hover:bg-teal-50/50 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200 dark:hover:border-teal-500"
+                  className="flex min-h-[60px] flex-col items-start justify-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-left text-xs font-semibold text-slate-800 hover:border-emerald-500 hover:bg-emerald-50/50 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200 dark:hover:border-emerald-500"
                 >
-                  <Phone className="h-4 w-4 text-teal-700 dark:text-teal-400" />
+                  <Phone className="h-4 w-4 text-[#065F46] dark:text-emerald-400" />
                   <span>Contact Owner</span>
                 </button>
                 <button
                   type="button"
                   disabled={Boolean(activeMoveOutReq)}
                   onClick={() => setShowMoveOutModal(true)}
-                  className="flex min-h-[60px] flex-col items-start justify-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-left text-xs font-semibold text-slate-800 hover:border-teal-600 hover:bg-teal-50/50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200 dark:hover:border-teal-500"
+                  className="flex min-h-[60px] flex-col items-start justify-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-left text-xs font-semibold text-slate-800 hover:border-emerald-500 hover:bg-emerald-50/50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200 dark:hover:border-emerald-500"
                 >
-                  <Calendar className="h-4 w-4 text-teal-700 dark:text-teal-400" />
+                  <Calendar className="h-4 w-4 text-[#065F46] dark:text-emerald-400" />
                   <span>{activeMoveOutReq ? 'Move-Out Pending' : 'Move-out Request'}</span>
                 </button>
               </div>
@@ -1538,7 +1370,7 @@ export function TenantPortalPage() {
                   <button
                     type="button"
                     onClick={() => setActiveTab('notices')}
-                    className="text-xs font-semibold text-teal-700 hover:underline dark:text-teal-400"
+                    className="text-xs font-semibold text-[#065F46] hover:underline dark:text-emerald-400"
                   >
                     View All
                   </button>
@@ -1552,7 +1384,7 @@ export function TenantPortalPage() {
                         key={n.id}
                         className="rounded-lg border border-slate-100 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950"
                       >
-                        <p className="text-[11px] font-medium text-teal-700 dark:text-teal-400">
+                        <p className="text-[11px] font-medium text-[#065F46] dark:text-emerald-400">
                           {formatDateIN(n.createdAt)} {n.pinned ? '· Pinned' : ''}
                         </p>
                         <p className="mt-0.5 text-xs font-semibold text-slate-900 dark:text-white">{n.title}</p>
@@ -1569,7 +1401,7 @@ export function TenantPortalPage() {
                   <button
                     type="button"
                     onClick={() => setActiveTab('payments')}
-                    className="text-xs font-semibold text-teal-700 hover:underline dark:text-teal-400"
+                    className="text-xs font-semibold text-[#065F46] hover:underline dark:text-emerald-400"
                   >
                     View All
                   </button>
@@ -1580,7 +1412,13 @@ export function TenantPortalPage() {
                       No payments recorded yet. Open My Rent to view your bill.
                     </p>
                   ) : (
-                    data.payments.slice(0, 4).map((p) => (
+                    data.payments.slice(0, 4).map((p) => {
+                      const matchingInvoice = data.invoices.find((inv) => inv.id === p.invoiceId);
+                      const canDownloadReceipt =
+                        p.approvalStatus === 'APPROVED' &&
+                        p.source !== 'REVERSAL' &&
+                        (matchingInvoice ? matchingInvoice.paidAmount > 0 : true);
+                      return (
                       <div
                         key={p.id}
                         className="flex items-center justify-between gap-3 border-b border-slate-100 pb-2.5 text-xs last:border-b-0 dark:border-slate-800"
@@ -1595,7 +1433,7 @@ export function TenantPortalPage() {
                         </div>
                         <div className="flex shrink-0 items-center gap-2">
                           <span className="font-mono font-bold tabular-nums">{formatINR(p.amount)}</span>
-                          {p.approvalStatus === 'APPROVED' && (
+                          {canDownloadReceipt && (
                             <button
                               type="button"
                               onClick={() =>
@@ -1612,7 +1450,8 @@ export function TenantPortalPage() {
                           )}
                         </div>
                       </div>
-                    ))
+                      );
+                    })
                   )}
                 </div>
               </div>
@@ -1623,7 +1462,7 @@ export function TenantPortalPage() {
                   <button
                     type="button"
                     onClick={() => setActiveTab('complaints')}
-                    className="text-xs font-semibold text-teal-700 hover:underline dark:text-teal-400"
+                    className="text-xs font-semibold text-[#065F46] hover:underline dark:text-emerald-400"
                   >
                     View All
                   </button>
@@ -1668,24 +1507,24 @@ export function TenantPortalPage() {
         )}
       </main>
 
-      {/* Fixed Mobile Bottom Navigation Bar (4 Tabs: Home, My Rent, Complaints, Account) */}
+      {/* Fixed Mobile Bottom Navigation Bar */}
       <nav
         aria-label="Student bottom navigation"
-        className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md lg:hidden dark:border-slate-800 dark:bg-slate-900/95"
+        className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md md:hidden dark:border-slate-800 dark:bg-slate-900/95"
       >
-        <div className="grid grid-cols-4">
+        <div className="grid grid-cols-5">
           <button
             type="button"
             onClick={() => setActiveTab('dashboard')}
             className={`flex min-h-[56px] flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[11px] font-semibold transition-colors ${
               activeTab === 'dashboard' || activeTab === 'notices'
-                ? 'text-teal-700 dark:text-teal-400'
+                ? 'text-[#065F46] dark:text-emerald-400'
                 : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
             }`}
           >
             <span
               className={`h-0.5 w-8 rounded-full ${
-                activeTab === 'dashboard' || activeTab === 'notices' ? 'bg-teal-700 dark:bg-teal-400' : 'bg-transparent'
+                activeTab === 'dashboard' || activeTab === 'notices' ? 'bg-[#065F46] dark:bg-teal-400' : 'bg-transparent'
               }`}
             />
             <Home className="mt-0.5 h-5 w-5" />
@@ -1697,13 +1536,13 @@ export function TenantPortalPage() {
             onClick={() => setActiveTab('payments')}
             className={`flex min-h-[56px] flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[11px] font-semibold transition-colors ${
               activeTab === 'payments'
-                ? 'text-teal-700 dark:text-teal-400'
+                ? 'text-[#065F46] dark:text-emerald-400'
                 : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
             }`}
           >
             <span
               className={`h-0.5 w-8 rounded-full ${
-                activeTab === 'payments' ? 'bg-teal-700 dark:bg-teal-400' : 'bg-transparent'
+                activeTab === 'payments' ? 'bg-[#065F46] dark:bg-teal-400' : 'bg-transparent'
               }`}
             />
             <CreditCard className="mt-0.5 h-5 w-5" />
@@ -1715,13 +1554,13 @@ export function TenantPortalPage() {
             onClick={() => setActiveTab('complaints')}
             className={`flex min-h-[56px] flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[11px] font-semibold transition-colors ${
               activeTab === 'complaints'
-                ? 'text-teal-700 dark:text-teal-400'
+                ? 'text-[#065F46] dark:text-emerald-400'
                 : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
             }`}
           >
             <span
               className={`h-0.5 w-8 rounded-full ${
-                activeTab === 'complaints' ? 'bg-teal-700 dark:bg-teal-400' : 'bg-transparent'
+                activeTab === 'complaints' ? 'bg-[#065F46] dark:bg-teal-400' : 'bg-transparent'
               }`}
             />
             <MessageSquareWarning className="mt-0.5 h-5 w-5" />
@@ -1730,20 +1569,34 @@ export function TenantPortalPage() {
 
           <button
             type="button"
-            onClick={() => setActiveTab('account')}
+            onClick={() => setActiveTab('inbox')}
             className={`flex min-h-[56px] flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[11px] font-semibold transition-colors ${
-              isAccountNavActive
-                ? 'text-teal-700 dark:text-teal-400'
+              activeTab === 'inbox'
+                ? 'text-[#065F46] dark:text-emerald-400'
+                : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+            }`}
+          >
+            <span className={`h-0.5 w-8 rounded-full ${activeTab === 'inbox' ? 'bg-[#065F46] dark:bg-teal-400' : 'bg-transparent'}`} />
+            <Bell className="mt-0.5 h-5 w-5" />
+            <span>Inbox</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('room')}
+            className={`flex min-h-[56px] flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[11px] font-semibold transition-colors ${
+              isStayTab
+                ? 'text-[#065F46] dark:text-emerald-400'
                 : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
             }`}
           >
             <span
               className={`h-0.5 w-8 rounded-full ${
-                isAccountNavActive ? 'bg-teal-700 dark:bg-teal-400' : 'bg-transparent'
+                isStayTab ? 'bg-[#065F46] dark:bg-teal-400' : 'bg-transparent'
               }`}
             />
-            <User className="mt-0.5 h-5 w-5" />
-            <span>Account</span>
+            <BedDouble className="mt-0.5 h-5 w-5" />
+            <span>My Stay</span>
           </button>
         </div>
       </nav>
@@ -1757,10 +1610,10 @@ export function TenantPortalPage() {
 
       {/* Contact Hostel Owner Modal */}
       {showContactModal && data && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
-          role="dialog"
-          aria-modal="true"
+        <AccessibleModal
+          open
+          onClose={() => setShowContactModal(false)}
+          ariaLabel="Contact Hostel Owner"
         >
           <div className="w-full max-w-sm rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
             <div className="flex items-center justify-between pb-4">
@@ -1780,10 +1633,10 @@ export function TenantPortalPage() {
                   {data.property?.contactName || data.organization?.name || 'Hostel Management'}
                 </p>
                 <div className="flex items-center gap-2">
-                  <Phone className="h-3.5 w-3.5 text-teal-700 dark:text-teal-400" />
+                  <Phone className="h-3.5 w-3.5 text-[#065F46] dark:text-emerald-400" />
                   <a
                     href={`tel:${data.property?.contactPhone || data.organization?.phone || ''}`}
-                    className="font-mono font-semibold text-teal-700 hover:underline dark:text-teal-400"
+                    className="font-mono font-semibold text-[#065F46] hover:underline dark:text-emerald-400"
                   >
                     {formatIndianPhone(data.property?.contactPhone || data.organization?.phone || '')}
                   </a>
@@ -1791,12 +1644,18 @@ export function TenantPortalPage() {
                 {data.organization?.email && (
                   <div className="flex items-center gap-2">
                     <Mail className="h-3.5 w-3.5 text-slate-400" />
-                    <a
-                      href={`mailto:${data.organization.email}`}
-                      className="font-medium text-teal-700 hover:underline dark:text-teal-400"
-                    >
-                      {data.organization.email}
-                    </a>
+                    {isExternalMessagingDisabled() ? (
+                      <span className="font-medium text-[#065F46] dark:text-emerald-400">
+                        {data.organization.email}
+                      </span>
+                    ) : (
+                      <a
+                        href={`mailto:${data.organization.email}`}
+                        className="font-medium text-[#065F46] hover:underline dark:text-emerald-400"
+                      >
+                        {data.organization.email}
+                      </a>
+                    )}
                   </div>
                 )}
                 <div className="flex items-start gap-2 text-slate-600 dark:text-slate-400">
@@ -1812,21 +1671,22 @@ export function TenantPortalPage() {
               <button
                 type="button"
                 onClick={() => setShowContactModal(false)}
-                className="min-h-[44px] rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800"
+                className="min-h-[44px] rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B]"
               >
                 Done
               </button>
             </div>
           </div>
-        </div>
+        </AccessibleModal>
       )}
 
       {/* Submit Move-Out Request Modal */}
       {showMoveOutModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
-          role="dialog"
-          aria-modal="true"
+        <AccessibleModal
+          open
+          busy={submittingMoveOut}
+          onClose={() => setShowMoveOutModal(false)}
+          ariaLabel="Submit Move-Out Request"
         >
           <form
             onSubmit={handleRequestMoveOut}
@@ -1890,13 +1750,13 @@ export function TenantPortalPage() {
               <button
                 type="submit"
                 disabled={submittingMoveOut}
-                className="min-h-[44px] rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
+                className="min-h-[44px] rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
               >
                 {submittingMoveOut ? 'Submitting...' : 'Submit Move-Out Request'}
               </button>
             </div>
           </form>
-        </div>
+        </AccessibleModal>
       )}
     </div>
   );

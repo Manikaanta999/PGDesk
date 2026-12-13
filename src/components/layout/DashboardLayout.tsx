@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   BarChart3,
+  Bell,
   BedDouble,
   Building2,
   ChevronDown,
@@ -20,12 +21,16 @@ import {
   ShieldCheck,
   Sun,
   User,
+  Wallet,
   Users,
   X,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { PgMantraaLogo } from '../brand/PgMantraaLogo';
+import { SeoHead } from '../seo/SeoHead';
 import { AuthorizedImage } from '../ui/AuthorizedImage';
 import { LanguageSwitcher } from '../ui/LanguageSwitcher';
+import { useAccessibleDialog } from '../ui/useAccessibleDialog';
 
 interface DashboardLayoutProps {
   title: string;
@@ -40,6 +45,9 @@ const NAV_ITEMS = [
   { id: 'students', to: '/dashboard/tenants', label: 'Students', icon: Users },
   { id: 'rooms', to: '/dashboard/properties?tab=rooms', label: 'Rooms & Beds', icon: BedDouble },
   { id: 'billing', to: '/dashboard/billing', label: 'Rent & Payments', icon: CreditCard },
+  { id: 'subscription-billing', to: '/dashboard/subscription-billing', label: 'Subscription Billing', icon: CreditCard },
+  { id: 'notification-billing', to: '/dashboard/notification-billing', label: 'Message Wallet', icon: Wallet },
+  { id: 'inbox', to: '/dashboard/inbox', label: 'Inbox', icon: Bell },
   { id: 'expenses', to: '/dashboard/expenses', label: 'Income & Expenses', icon: Receipt },
   { id: 'complaints', to: '/dashboard/complaints', label: 'Complaints', icon: MessageSquareWarning },
   { id: 'leads', to: '/dashboard/leads', label: 'Room Enquiries', icon: Inbox },
@@ -47,7 +55,18 @@ const NAV_ITEMS = [
   { id: 'settings', to: '/dashboard/settings', label: 'Settings', icon: Settings },
 ] as const;
 
-const MORE_MENU_ITEMS = [
+const CORE_NAV_IDS = new Set(['dashboard', 'hostels', 'students', 'rooms', 'billing', 'complaints']);
+
+export interface MoreMenuItem {
+  id: (typeof NAV_ITEMS)[number]['id'] | 'reports' | 'help';
+  to: string;
+  label: string;
+  sub: string;
+  icon: typeof Building2;
+  ownerOnly?: boolean;
+}
+
+export const MORE_MENU_ITEMS: readonly MoreMenuItem[] = [
   { id: 'hostels', to: '/dashboard/properties', label: 'Hostels', sub: 'Manage hostel details', icon: Building2 },
   {
     id: 'rooms',
@@ -55,6 +74,29 @@ const MORE_MENU_ITEMS = [
     label: 'Rooms and Beds',
     sub: 'Check empty & occupied beds',
     icon: BedDouble,
+  },
+  {
+    id: 'subscription-billing',
+    to: '/dashboard/subscription-billing',
+    label: 'Subscription Billing',
+    sub: 'Plan, invoices & payment status',
+    icon: CreditCard,
+    ownerOnly: true,
+  },
+  {
+    id: 'notification-billing',
+    to: '/dashboard/notification-billing',
+    label: 'Message Wallet',
+    sub: 'WhatsApp & email credits',
+    icon: Wallet,
+    ownerOnly: true,
+  },
+  {
+    id: 'inbox',
+    to: '/dashboard/inbox',
+    label: 'Inbox',
+    sub: 'Alerts & notification feed',
+    icon: Bell,
   },
   { id: 'expenses', to: '/dashboard/expenses', label: 'Expenses', sub: 'Log bills, staff & upkeep', icon: Receipt },
   {
@@ -74,20 +116,28 @@ const MORE_MENU_ITEMS = [
     icon: BarChart3,
   },
   { id: 'settings', to: '/dashboard/settings', label: 'Settings', sub: 'UPI, rent rules & account', icon: Settings },
-  { id: 'help', to: '/dashboard/settings?tab=help', label: 'Help', sub: 'How to use PGDesk', icon: HelpCircle },
-] as const;
+  { id: 'help', to: '/dashboard/settings?tab=help', label: 'Help', sub: 'How to use PGMantra', icon: HelpCircle },
+];
+
+export function getVisibleMoreMenuItems(role: string | undefined): readonly MoreMenuItem[] {
+  return MORE_MENU_ITEMS.filter((item) => !item.ownerOnly || role === 'OWNER');
+}
 
 export function DashboardLayout({ title, breadcrumb, actions, children }: DashboardLayoutProps) {
   const { user, organization, darkMode, toggleDarkMode, logout } = useAuth();
   const [moreOpen, setMoreOpen] = useState(false);
+  const [desktopMoreOpen, setDesktopMoreOpen] = useState(false);
+  const moreDialogRef = useAccessibleDialog(moreOpen, false, () => setMoreOpen(false));
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const mobileAccountMenuRef = useRef<HTMLDivElement | null>(null);
   const desktopAccountMenuRef = useRef<HTMLDivElement | null>(null);
+  const desktopMoreRef = useRef<HTMLDivElement | null>(null);
   const navigate = useNavigate();
   const location = useLocation();
 
   useEffect(() => {
     setMoreOpen(false);
+    setDesktopMoreOpen(false);
   }, [location.pathname, location.search]);
 
   useEffect(() => {
@@ -95,14 +145,17 @@ export function DashboardLayout({ title, breadcrumb, actions, children }: Dashbo
       const target = e.target as Node;
       const inMobile = mobileAccountMenuRef.current?.contains(target);
       const inDesktop = desktopAccountMenuRef.current?.contains(target);
+      const inMore = desktopMoreRef.current?.contains(target);
       if (!inMobile && !inDesktop) {
         setAccountMenuOpen(false);
       }
+      if (!inMore) setDesktopMoreOpen(false);
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setAccountMenuOpen(false);
         setMoreOpen(false);
+        setDesktopMoreOpen(false);
       }
     };
     document.addEventListener('mousedown', onDocClick);
@@ -135,6 +188,12 @@ export function DashboardLayout({ title, breadcrumb, actions, children }: Dashbo
         return path.startsWith('/dashboard/tenants');
       case 'billing':
         return path.startsWith('/dashboard/billing');
+      case 'subscription-billing':
+        return path.startsWith('/dashboard/subscription-billing');
+      case 'notification-billing':
+        return path.startsWith('/dashboard/notification-billing');
+      case 'inbox':
+        return path.startsWith('/dashboard/inbox');
       case 'expenses':
         return path.startsWith('/dashboard/expenses') && location.hash !== '#monthly-pnl';
       case 'reports':
@@ -156,6 +215,9 @@ export function DashboardLayout({ title, breadcrumb, actions, children }: Dashbo
   const isBottomStudents = isNavItemActive('students');
   const isBottomRent = isNavItemActive('billing');
   const isBottomMore = !isBottomHome && !isBottomStudents && !isBottomRent;
+  const isMoreActive = !NAV_ITEMS.filter((item) => CORE_NAV_IDS.has(item.id)).some((item) =>
+    isNavItemActive(item.id)
+  );
 
   const initials = (user?.name || 'O')
     .split(' ')
@@ -165,67 +227,107 @@ export function DashboardLayout({ title, breadcrumb, actions, children }: Dashbo
     .join('');
 
   return (
-    <div className="flex min-h-screen overflow-x-hidden bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 lg:h-dvh lg:overflow-hidden">
+    <div className="flex min-h-screen overflow-x-clip bg-[#F8FAFC] text-slate-900 dark:bg-[#07111A] dark:text-slate-100">
+      <SeoHead
+        title={`${title} | PGMantra`}
+        description="PGMantra owner and warden hostel dashboard."
+        robots="noindex,nofollow"
+      />
       {/* Desktop Sidebar */}
-      <aside className="hidden w-64 shrink-0 border-r border-slate-200 lg:block lg:min-h-0 dark:border-slate-800">
-        <div className="sticky top-0 h-dvh overflow-y-auto">
-          <div className="flex h-full flex-col justify-between bg-white px-4 py-5 dark:bg-slate-900">
+      <aside className="hidden w-64 shrink-0 border-r border-slate-200/90 md:sticky md:top-0 md:h-screen md:overflow-y-auto md:block dark:border-slate-800">
+          <div className="min-h-screen bg-white px-4 py-5 dark:bg-[#0E1A24]">
             <div>
               <div className="flex items-center justify-between px-2 pb-5">
-                <Link
-                  to="/"
-                  className="font-display text-xl font-bold tracking-tight text-slate-900 whitespace-nowrap dark:text-white"
-                >
-                  PGDesk
+                <Link to="/" className="inline-flex">
+                  <PgMantraaLogo variant="full" size="sm" />
                 </Link>
               </div>
 
-              <div className="mb-4 border-b border-slate-200 px-2 pb-4 dark:border-slate-800">
+              <div className="mb-4 rounded-xl border border-slate-200/80 bg-[#FAFCFB] px-3 py-2.5 dark:border-slate-800 dark:bg-slate-950">
                 <p className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
                   {organization?.name || 'Hostel Register'}
                 </p>
-                <p className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">
-                  {user?.name} · {user?.role === 'OWNER' ? 'Owner' : 'Manager'}
+                <p className="mt-0.5 flex items-center gap-1.5 truncate text-xs text-slate-500 dark:text-slate-400">
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#10B981]" />
+                  <span className="truncate">
+                    {user?.name} · {user?.role === 'OWNER' ? 'Owner' : 'Manager'}
+                  </span>
                 </p>
               </div>
 
               <nav aria-label="Dashboard Navigation" className="space-y-1">
-                {NAV_ITEMS.map((item) => {
+                {NAV_ITEMS.filter((item) => CORE_NAV_IDS.has(item.id)).map((item) => {
+                  if(item.id==='subscription-billing'&&user?.role!=='OWNER')return null;
+                  if(item.id==='notification-billing'&&user?.role!=='OWNER')return null;
                   const Icon = item.icon;
                   const active = isNavItemActive(item.id);
                   return (
                     <Link
                       key={item.id}
                       to={item.to}
-                      className={`flex min-h-[42px] items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors whitespace-nowrap ${
+                      className={`flex min-h-[42px] items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium transition-colors whitespace-nowrap ${
                         active
-                          ? 'bg-teal-50 text-teal-800 font-semibold dark:bg-teal-950/60 dark:text-teal-300'
-                          : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100'
+                          ? 'bg-emerald-50 text-[#065F46] font-semibold shadow-2xs dark:bg-emerald-950/60 dark:text-emerald-300'
+                          : 'text-slate-600 hover:bg-[#FAFCFB] hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100'
                       }`}
                     >
-                      <Icon className="h-4 w-4 shrink-0" />
+                      <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-[#065F46] dark:text-emerald-400' : ''}`} />
                       <span className="leading-snug">{item.label}</span>
                     </Link>
                   );
                 })}
-                <Link
-                  to="/dashboard/settings?tab=help"
-                  className={`flex min-h-[42px] items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors whitespace-nowrap ${
-                    isNavItemActive('help')
-                      ? 'bg-teal-50 text-teal-800 font-semibold dark:bg-teal-950/60 dark:text-teal-300'
-                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100'
-                  }`}
-                >
-                  <HelpCircle className="h-4 w-4 shrink-0" />
-                  <span className="leading-snug">Help</span>
-                </Link>
+                <div className="relative mt-2" ref={desktopMoreRef}>
+                  <button
+                    type="button"
+                    aria-expanded={desktopMoreOpen}
+                    aria-haspopup="menu"
+                    onClick={() => setDesktopMoreOpen((open) => !open)}
+                    className={`flex min-h-[42px] w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-sm font-semibold transition-colors ${
+                      desktopMoreOpen || isMoreActive
+                        ? 'bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-white'
+                        : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white'
+                    }`}
+                  >
+                    <span className="flex items-center gap-3">
+                      <MoreHorizontal className="h-4 w-4 shrink-0" />
+                      More / Account
+                    </span>
+                    <ChevronDown className={`h-4 w-4 transition-transform ${desktopMoreOpen ? 'rotate-180' : ''}`} />
+                  </button>
+                  {desktopMoreOpen && (
+                    <div
+                      role="menu"
+                      aria-label="More account options"
+                      className="absolute left-0 top-full z-40 mt-1.5 w-full rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700 dark:bg-[#0E1A24]"
+                    >
+                      {getVisibleMoreMenuItems(user?.role)
+                        .filter((item) => !CORE_NAV_IDS.has(item.id))
+                        .map((item) => {
+                          const Icon = item.icon;
+                          return (
+                            <Link
+                              key={item.id}
+                              role="menuitem"
+                              to={item.to}
+                              onClick={() => setDesktopMoreOpen(false)}
+                              className={`flex min-h-10 items-center gap-2.5 rounded-lg px-3 py-2 text-sm ${
+                                isNavItemActive(item.id)
+                                  ? 'bg-emerald-50 font-semibold text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200'
+                                  : 'text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800'
+                              }`}
+                            >
+                              <Icon className="h-4 w-4 shrink-0" />
+                              {item.label}
+                            </Link>
+                          );
+                        })}
+                    </div>
+                  )}
+                </div>
               </nav>
             </div>
 
-            <div className="space-y-2 border-t border-slate-200 pt-4 dark:border-slate-800">
-              <div className="px-1 pb-1">
-                <LanguageSwitcher compact className="w-full justify-center" />
-              </div>
+            <div className="mt-8 space-y-2 border-t border-slate-200 pt-4 dark:border-slate-800">
               <button
                 type="button"
                 onClick={toggleDarkMode}
@@ -244,12 +346,11 @@ export function DashboardLayout({ title, breadcrumb, actions, children }: Dashbo
               </button>
             </div>
           </div>
-        </div>
       </aside>
 
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col lg:min-h-0">
-        <header className="flex flex-col gap-3 border-b border-slate-200 bg-white/95 px-4 py-3 sm:sticky sm:top-0 sm:z-20 sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-6 sm:backdrop-blur-xs dark:border-slate-800 dark:bg-slate-900/95">
+        <header className="sticky top-0 z-30 flex flex-col gap-3 border-b border-slate-200/70 bg-[#F8FAFC]/90 px-4 py-3 backdrop-blur-md sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-6 dark:border-slate-800/80 dark:bg-[#07111A]/90">
           <div className="flex min-w-0 flex-1 items-center justify-between gap-2">
             <div className="min-w-0 flex-1">
               {breadcrumb && (
@@ -336,6 +437,7 @@ export function DashboardLayout({ title, breadcrumb, actions, children }: Dashbo
 
           <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:shrink-0 sm:justify-end">
             {actions}
+            <LanguageSwitcher compact />
 
             {/* Desktop compact Account Menu */}
             <div className="relative hidden sm:block" ref={desktopAccountMenuRef}>
@@ -392,14 +494,16 @@ export function DashboardLayout({ title, breadcrumb, actions, children }: Dashbo
                     <ShieldCheck className="h-3.5 w-3.5" />
                     <span>Security</span>
                   </Link>
-                  <Link
-                    to="/dashboard/settings?tab=hostel"
-                    onClick={() => setAccountMenuOpen(false)}
-                    className="flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
-                  >
-                    <Building2 className="h-3.5 w-3.5" />
-                    <span>Hostel Settings</span>
-                  </Link>
+                  {user?.role === 'OWNER' && (
+                    <Link
+                      to="/dashboard/settings?tab=hostel"
+                      onClick={() => setAccountMenuOpen(false)}
+                      className="flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                    >
+                      <Building2 className="h-3.5 w-3.5" />
+                      <span>Hostel Settings</span>
+                    </Link>
+                  )}
                   <button
                     type="button"
                     onClick={handleLogout}
@@ -414,13 +518,15 @@ export function DashboardLayout({ title, breadcrumb, actions, children }: Dashbo
           </div>
         </header>
 
-        <main className="flex-1 p-4 pb-24 sm:p-6 sm:pb-24 lg:min-h-0 lg:overflow-y-auto lg:p-8 lg:pb-8">{children}</main>
+        <main className="min-w-0 flex-1 p-4 pb-24 sm:p-6 sm:pb-24 lg:p-8 lg:pb-8">{children}</main>
       </div>
 
       {/* Mobile & Tablet More Sheet */}
       {moreOpen && (
         <div
-          className="fixed inset-0 z-40 flex items-end justify-center lg:hidden"
+          ref={moreDialogRef}
+          tabIndex={-1}
+          className="fixed inset-0 z-40 flex items-end justify-center md:hidden"
           role="dialog"
           aria-modal="true"
           aria-label="More hostel options"
@@ -452,7 +558,7 @@ export function DashboardLayout({ title, breadcrumb, actions, children }: Dashbo
 
             <div className="max-h-[68vh] overflow-y-auto px-4 py-3">
               <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                {MORE_MENU_ITEMS.map((item) => {
+                {getVisibleMoreMenuItems(user?.role).map((item) => {
                   const Icon = item.icon;
                   const active = isNavItemActive(item.id);
                   return (
@@ -462,11 +568,11 @@ export function DashboardLayout({ title, breadcrumb, actions, children }: Dashbo
                       onClick={() => setMoreOpen(false)}
                       className={`flex min-h-[52px] items-center gap-3 rounded-xl border px-3.5 py-2.5 transition-colors ${
                         active
-                          ? 'border-teal-600 bg-teal-50 text-teal-900 dark:border-teal-500 dark:bg-teal-950/50 dark:text-teal-200'
-                          : 'border-slate-200 bg-slate-50/70 text-slate-800 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-200 dark:hover:bg-slate-800'
+                          ? 'border-emerald-600 bg-emerald-50 text-[#065F46] dark:border-emerald-500 dark:bg-emerald-950/50 dark:text-emerald-200'
+                          : 'border-slate-200 bg-[#FAFCFB] text-slate-800 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-200 dark:hover:bg-slate-800'
                       }`}
                     >
-                      <Icon className="h-5 w-5 shrink-0 text-teal-700 dark:text-teal-400" />
+                      <Icon className="h-5 w-5 shrink-0 text-[#065F46] dark:text-emerald-400" />
                       <div className="min-w-0">
                         <p className="text-sm font-semibold leading-tight">{item.label}</p>
                         <p className="truncate text-xs text-slate-500 dark:text-slate-400">{item.sub}</p>
@@ -477,10 +583,6 @@ export function DashboardLayout({ title, breadcrumb, actions, children }: Dashbo
               </div>
 
               <div className="mt-4 space-y-2 border-t border-slate-200 pt-4 dark:border-slate-800">
-                <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 px-3.5 py-2.5 dark:border-slate-800">
-                  <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">Language</span>
-                  <LanguageSwitcher compact />
-                </div>
                 <button
                   type="button"
                   onClick={toggleDarkMode}
@@ -508,20 +610,20 @@ export function DashboardLayout({ title, breadcrumb, actions, children }: Dashbo
       {/* Fixed Mobile Bottom Navigation Bar */}
       <nav
         aria-label="Owner bottom navigation"
-        className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md lg:hidden dark:border-slate-800 dark:bg-slate-900/95"
+        className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md md:hidden dark:border-slate-800 dark:bg-[#0E1A24]/95"
       >
         <div className="grid grid-cols-4">
           <Link
             to="/dashboard"
             className={`flex min-h-[56px] flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[11px] font-semibold transition-colors ${
               isBottomHome && !moreOpen
-                ? 'text-teal-700 dark:text-teal-400'
+                ? 'text-[#065F46] dark:text-emerald-400'
                 : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
             }`}
           >
             <span
               className={`h-0.5 w-8 rounded-full ${
-                isBottomHome && !moreOpen ? 'bg-teal-700 dark:bg-teal-400' : 'bg-transparent'
+                isBottomHome && !moreOpen ? 'bg-[#065F46] dark:bg-emerald-400' : 'bg-transparent'
               }`}
             />
             <Home className="mt-0.5 h-5 w-5" />
@@ -532,13 +634,13 @@ export function DashboardLayout({ title, breadcrumb, actions, children }: Dashbo
             to="/dashboard/tenants"
             className={`flex min-h-[56px] flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[11px] font-semibold transition-colors ${
               isBottomStudents && !moreOpen
-                ? 'text-teal-700 dark:text-teal-400'
+                ? 'text-[#065F46] dark:text-emerald-400'
                 : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
             }`}
           >
             <span
               className={`h-0.5 w-8 rounded-full ${
-                isBottomStudents && !moreOpen ? 'bg-teal-700 dark:bg-teal-400' : 'bg-transparent'
+                isBottomStudents && !moreOpen ? 'bg-[#065F46] dark:bg-emerald-400' : 'bg-transparent'
               }`}
             />
             <Users className="mt-0.5 h-5 w-5" />
@@ -549,13 +651,13 @@ export function DashboardLayout({ title, breadcrumb, actions, children }: Dashbo
             to="/dashboard/billing"
             className={`flex min-h-[56px] flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[11px] font-semibold transition-colors ${
               isBottomRent && !moreOpen
-                ? 'text-teal-700 dark:text-teal-400'
+                ? 'text-[#065F46] dark:text-emerald-400'
                 : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
             }`}
           >
             <span
               className={`h-0.5 w-8 rounded-full ${
-                isBottomRent && !moreOpen ? 'bg-teal-700 dark:bg-teal-400' : 'bg-transparent'
+                isBottomRent && !moreOpen ? 'bg-[#065F46] dark:bg-emerald-400' : 'bg-transparent'
               }`}
             />
             <CreditCard className="mt-0.5 h-5 w-5" />
@@ -568,13 +670,13 @@ export function DashboardLayout({ title, breadcrumb, actions, children }: Dashbo
             aria-expanded={moreOpen}
             className={`flex min-h-[56px] flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[11px] font-semibold transition-colors ${
               moreOpen || isBottomMore
-                ? 'text-teal-700 dark:text-teal-400'
+                ? 'text-[#065F46] dark:text-emerald-400'
                 : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
             }`}
           >
             <span
               className={`h-0.5 w-8 rounded-full ${
-                moreOpen || isBottomMore ? 'bg-teal-700 dark:bg-teal-400' : 'bg-transparent'
+                moreOpen || isBottomMore ? 'bg-[#065F46] dark:bg-emerald-400' : 'bg-transparent'
               }`}
             />
             <MoreHorizontal className="mt-0.5 h-5 w-5" />

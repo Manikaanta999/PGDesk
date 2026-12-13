@@ -1,12 +1,14 @@
-import React, { useEffect, useState } from 'react';
-import { Camera, CheckCircle2, ExternalLink, Lock, ShieldCheck, Upload, UserCheck } from 'lucide-react';
+import { Select } from '../../components/ui/Select';
+import React, { useEffect, useRef, useState } from 'react';
+import { CheckCircle2, ExternalLink, Lock, ShieldCheck, UserCheck } from 'lucide-react';
+import { FileUploadField, type FileUploadFieldHandle } from '../../components/ui/FileUploadField';
 import { AuthorizedImage } from '../../components/ui/AuthorizedImage';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { useToast } from '../../context/ToastContext';
 import { apiFetch, downloadAuthorizedFile } from '../../lib/api';
 import { validateMaskedIdNumber } from '../../lib/billing';
-import { formatDateIN } from '../../lib/format';
+import { formatDateIN, formatTitleCase } from '../../lib/format';
 import { getKycStatusLabel } from '../../lib/studentPortalHelpers';
 import { IdDocType, TenantOverviewResponse } from './types';
 
@@ -45,11 +47,13 @@ export function TenantProfileTab({ data, onRefresh, onGoToAccountSecurity }: Ten
   const [saving, setSaving] = useState(false);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [uploadingDoc, setUploadingDoc] = useState(false);
+  const photoUploadRef = useRef<FileUploadFieldHandle | null>(null);
+  const documentUploadRef = useRef<FileUploadFieldHandle | null>(null);
 
   useEffect(() => {
     if (data.tenant) {
       setForm({
-        name: data.tenant.name || '',
+        name: formatTitleCase(data.tenant.name || ''),
         phone: data.tenant.phone || '',
         photoUrl: data.tenant.photoUrl || data.userProfile?.photoUrl || '',
         dateOfBirth: data.tenant.dateOfBirth || '',
@@ -66,7 +70,7 @@ export function TenantProfileTab({ data, onRefresh, onGoToAccountSecurity }: Ten
     } else if (data.userProfile) {
       setForm((prev) => ({
         ...prev,
-        name: data.userProfile?.name || '',
+        name: formatTitleCase(data.userProfile?.name || ''),
         phone: data.userProfile?.phone || '',
         photoUrl: data.userProfile?.photoUrl || '',
       }));
@@ -76,64 +80,9 @@ export function TenantProfileTab({ data, onRefresh, onGoToAccountSecurity }: Ten
   const kycStatus = data.tenant?.kycVerifiedStatus || 'PENDING';
   const kycLocked = kycStatus === 'VERIFIED';
 
-  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setUploadingPhoto(true);
-    try {
-      const base64Data = await new Promise<string>((resolve) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
-        reader.readAsDataURL(file);
-      });
-      const res = await apiFetch<{ file: { url: string } }>('/api/files/upload', {
-        method: 'POST',
-        body: JSON.stringify({
-          fileName: file.name,
-          mimeType: file.type || 'image/jpeg',
-          base64Data,
-          folder: 'avatars',
-        }),
-      });
-      setForm((prev) => ({ ...prev, photoUrl: res.file.url }));
-      showToast('Profile photo uploaded. Save your profile to apply.');
-    } catch (err: any) {
-      showToast(err.message || 'Could not upload profile photo', 'error');
-    } finally {
-      setUploadingPhoto(false);
-    }
-  };
-
-  const handleUploadIdDoc = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || kycLocked) return;
-    setUploadingDoc(true);
-    try {
-      const base64Data = await new Promise<string>((resolve) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
-        reader.readAsDataURL(file);
-      });
-      const res = await apiFetch<{ file: { url: string } }>('/api/files/upload', {
-        method: 'POST',
-        body: JSON.stringify({
-          fileName: file.name,
-          mimeType: file.type || 'image/jpeg',
-          base64Data,
-          folder: 'id-docs',
-        }),
-      });
-      setForm((prev) => ({ ...prev, idDocumentUrl: res.file.url }));
-      showToast('ID document uploaded securely');
-    } catch (err: any) {
-      showToast(err.message || 'Could not upload ID document', 'error');
-    } finally {
-      setUploadingDoc(false);
-    }
-  };
-
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving || uploadingDoc || uploadingPhoto) return;
     if (!kycLocked && form.idNumberMasked.trim().length > 0) {
       const check = validateMaskedIdNumber(form.idType, form.idNumberMasked);
       if (!check.valid) {
@@ -165,6 +114,8 @@ export function TenantProfileTab({ data, onRefresh, onGoToAccountSecurity }: Ten
               }),
         }),
       });
+      photoUploadRef.current?.markCommitted();
+      documentUploadRef.current?.markCommitted();
       showToast('Profile & KYC details saved');
       await Promise.all([refreshSession(), onRefresh()]);
     } catch (err: any) {
@@ -182,7 +133,7 @@ export function TenantProfileTab({ data, onRefresh, onGoToAccountSecurity }: Ten
     .join('');
 
   const inputClass =
-    'mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:outline-none disabled:opacity-65 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100';
+    'mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none disabled:opacity-65 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100';
 
   return (
     <form onSubmit={handleSaveProfile} className="space-y-6">
@@ -212,7 +163,7 @@ export function TenantProfileTab({ data, onRefresh, onGoToAccountSecurity }: Ten
         </div>
 
         <div className="mt-5 flex items-center gap-4">
-          <div className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-full border border-slate-200 bg-teal-50 text-lg font-bold text-teal-800 dark:border-slate-700 dark:bg-teal-950/60 dark:text-teal-300">
+          <div className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-full border border-slate-200 bg-emerald-50 text-lg font-bold text-teal-800 dark:border-slate-700 dark:bg-teal-950/60 dark:text-emerald-300">
             <AuthorizedImage
               src={form.photoUrl}
               alt={form.name}
@@ -221,14 +172,21 @@ export function TenantProfileTab({ data, onRefresh, onGoToAccountSecurity }: Ten
             />
           </div>
           <div>
-            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800">
-              <Camera className="h-3.5 w-3.5" />
-              <span>{uploadingPhoto ? 'Uploading...' : 'Upload Profile Photo'}</span>
-              <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={handlePhotoUpload} />
-            </label>
-            <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-              Clear headshot for hostel register records.
-            </p>
+            <FileUploadField
+              ref={photoUploadRef}
+              label="Upload Profile Photo"
+              category="PROFILE_AVATAR"
+              variant="compact"
+              value={form.photoUrl || null}
+              onChange={(url) => {
+                setForm((current) => ({ ...current, photoUrl: url || '' }));
+                if (url) showToast('Profile photo uploaded. Save your profile to apply.');
+              }}
+              helperText="Clear headshot for hostel register records. JPG, PNG, or WebP up to 5 MB."
+              onBusyChange={setUploadingPhoto}
+              disabled={saving}
+              allowRemove
+            />
           </div>
         </div>
 
@@ -257,7 +215,7 @@ export function TenantProfileTab({ data, onRefresh, onGoToAccountSecurity }: Ten
               <button
                 type="button"
                 onClick={onGoToAccountSecurity}
-                className="text-[11px] font-medium text-teal-700 hover:underline dark:text-teal-400"
+                className="text-[11px] font-medium text-[#065F46] hover:underline dark:text-emerald-400"
               >
                 Change via Account Settings
               </button>
@@ -311,7 +269,7 @@ export function TenantProfileTab({ data, onRefresh, onGoToAccountSecurity }: Ten
       <div className="grid gap-6 lg:grid-cols-2">
         <div className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
           <div className="flex items-center gap-2 border-b border-slate-200 pb-3 dark:border-slate-800">
-            <UserCheck className="h-4 w-4 text-teal-700 dark:text-teal-400" />
+            <UserCheck className="h-4 w-4 text-[#065F46] dark:text-emerald-400" />
             <h2 className="font-display text-base font-semibold">2. Emergency Contact</h2>
           </div>
           <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
@@ -351,7 +309,7 @@ export function TenantProfileTab({ data, onRefresh, onGoToAccountSecurity }: Ten
         <div className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
           <div className="flex items-center justify-between gap-2 border-b border-slate-200 pb-3 dark:border-slate-800">
             <div className="flex items-center gap-2">
-              <ShieldCheck className="h-4 w-4 text-teal-700 dark:text-teal-400" />
+              <ShieldCheck className="h-4 w-4 text-[#065F46] dark:text-emerald-400" />
               <h2 className="font-display text-base font-semibold">3. KYC Documents</h2>
             </div>
             <span
@@ -383,7 +341,7 @@ export function TenantProfileTab({ data, onRefresh, onGoToAccountSecurity }: Ten
           <div className="mt-4 space-y-4">
             <div>
               <label className="block text-xs font-medium">ID Document Type</label>
-              <select
+              <Select
                 disabled={kycLocked}
                 value={form.idType}
                 onChange={(e) => setForm({ ...form, idType: normalizeIdType(e.target.value) })}
@@ -394,7 +352,7 @@ export function TenantProfileTab({ data, onRefresh, onGoToAccountSecurity }: Ten
                 <option value="Passport">Passport</option>
                 <option value="Driving License">Driving License</option>
                 <option value="College ID">College ID</option>
-              </select>
+              </Select>
             </div>
             <div>
               <label className="block text-xs font-medium">Masked ID Number</label>
@@ -407,26 +365,19 @@ export function TenantProfileTab({ data, onRefresh, onGoToAccountSecurity }: Ten
               />
             </div>
             <div>
-              <label className="block text-xs font-medium">ID Document File (Image / PDF)</label>
+              <FileUploadField
+                ref={documentUploadRef}
+                label="ID Document File (Image / PDF)"
+                category="KYC_DOCUMENT"
+                value={form.idDocumentUrl || null}
+                onChange={(url) => {
+                  setForm((current) => ({ ...current, idDocumentUrl: url || '' }));
+                  if (url) showToast('ID document uploaded securely');
+                }}
+                onBusyChange={setUploadingDoc}
+                disabled={saving || kycLocked}
+              />
               <div className="mt-1.5 flex flex-wrap items-center gap-3">
-                {!kycLocked && (
-                  <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800">
-                    <Upload className="h-3.5 w-3.5" />
-                    <span>
-                      {uploadingDoc
-                        ? 'Uploading...'
-                        : form.idDocumentUrl
-                          ? 'Replace ID Document'
-                          : 'Upload Document'}
-                    </span>
-                    <input
-                      type="file"
-                      accept="image/*,application/pdf"
-                      className="hidden"
-                      onChange={handleUploadIdDoc}
-                    />
-                  </label>
-                )}
                 {form.idDocumentUrl && (
                   <button
                     type="button"
@@ -436,7 +387,7 @@ export function TenantProfileTab({ data, onRefresh, onGoToAccountSecurity }: Ten
                         `${data.tenant?.name || 'resident'}-kyc`
                       ).catch((err) => showToast(err.message || 'Could not open ID document', 'error'))
                     }
-                    className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:underline dark:text-teal-400"
+                    className="inline-flex items-center gap-1 text-xs font-medium text-[#065F46] hover:underline dark:text-emerald-400"
                   >
                     <CheckCircle2 className="h-3.5 w-3.5" />
                     <span>Open Private Document</span>
@@ -453,7 +404,7 @@ export function TenantProfileTab({ data, onRefresh, onGoToAccountSecurity }: Ten
         <button
           type="submit"
           disabled={saving || uploadingDoc || uploadingPhoto}
-          className="rounded-lg bg-teal-700 px-5 py-2.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
+          className="rounded-lg bg-[#065F46] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
         >
           {saving ? 'Saving Profile...' : 'Save Profile & KYC Details'}
         </button>

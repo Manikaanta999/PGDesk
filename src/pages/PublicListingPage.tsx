@@ -1,9 +1,13 @@
+import { Select } from '../components/ui/Select';
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { ArrowLeft, CheckCircle2, MapPin, Phone } from 'lucide-react';
+import { PublicFooter } from '../components/public/PublicFooter';
+import { PublicNavbar } from '../components/public/PublicNavbar';
+import { SeoHead } from '../components/seo/SeoHead';
 import { ImageWithFallback } from '../components/ui/ImageWithFallback';
 import { useToast } from '../context/ToastContext';
 import { apiFetch } from '../lib/api';
@@ -38,40 +42,28 @@ interface PublicPropertyDetail {
   roomSummary: RoomSummary[];
 }
 
-const formSchema = z
-  .object({
-    name: z.string().trim().min(2, 'Your name is required').max(100),
-    phone: z
-      .string()
-      .trim()
-      .refine((val) => {
-        if (!val) return true;
-        const digits = val.replace(/\D/g, '');
-        return digits.length === 10 || (digits.length === 12 && digits.startsWith('91'));
-      }, 'Enter a valid 10-digit Indian mobile number'),
-    email: z.string().trim().email('Invalid email').optional().or(z.literal('')),
-    preferredRoomType: z.enum(['SINGLE', 'DOUBLE', 'TRIPLE', 'DORM']),
-    moveInDate: z.string().trim().max(32).optional(),
-    message: z.string().trim().max(600),
-    website: z.string().max(0).optional(),
-  })
-  .superRefine((val, ctx) => {
-    const hasPhone = Boolean(val.phone && val.phone.trim().length > 0);
-    const hasEmail = Boolean(val.email && val.email.trim().length > 0);
-    if (!hasPhone && !hasEmail) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: 'Provide at least a mobile number or an email address.',
-        path: ['phone'],
-      });
-    }
-  });
+const formSchema = z.object({
+  name: z.string().trim().min(2, 'Your name is required').max(100),
+  phone: z
+    .string()
+    .trim()
+    .refine((val) => {
+      const digits = val.replace(/\D/g, '');
+      return digits.length === 10 || (digits.length === 12 && digits.startsWith('91'));
+    }, 'Enter a valid 10-digit Indian mobile number'),
+  email: z.string().trim().email('Invalid email').optional().or(z.literal('')),
+  preferredRoomType: z.enum(['SINGLE', 'DOUBLE', 'TRIPLE', 'DORM']),
+  moveInDate: z.string().trim().max(32).optional(),
+  message: z.string().trim().max(600),
+  website: z.string().max(0).optional(),
+});
 type EnquiryFormValues = z.infer<typeof formSchema>;
 
 export function PublicListingPage() {
   const { slug } = useParams<{ slug: string }>();
   const [property, setProperty] = useState<PublicPropertyDetail | null>(null);
-  const [orgName, setOrgName] = useState('PGDesk Partner');
+  const [orgName, setOrgName] = useState('PGMantra Partner');
+  const [appOrigin, setAppOrigin] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [submitted, setSubmitted] = useState(false);
@@ -104,33 +96,7 @@ export function PublicListingPage() {
       .then((res) => {
         setProperty(res.property);
         if (res.organization?.name) setOrgName(res.organization.name);
-        document.title = `${res.property.name} — ${res.property.city} | PGDesk`;
-        const baseUrl = (res.appUrl || window.location.origin).replace(/\/$/, '');
-
-        // Inject JSON-LD LodgingBusiness structured data for SEO
-        const existing = document.getElementById('pg-jsonld');
-        if (existing) existing.remove();
-        const script = document.createElement('script');
-        script.id = 'pg-jsonld';
-        script.type = 'application/ld+json';
-        script.textContent = JSON.stringify({
-          '@context': 'https://schema.org',
-          '@type': 'LodgingBusiness',
-          '@id': `${baseUrl}/pg/${res.property.slug}`,
-          url: `${baseUrl}/pg/${res.property.slug}`,
-          name: res.property.name,
-          description: res.property.description,
-          address: {
-            '@type': 'PostalAddress',
-            streetAddress: res.property.address,
-            addressLocality: res.property.locality,
-            addressRegion: res.property.city,
-            addressCountry: 'IN',
-          },
-          telephone: res.property.contactPhone,
-          priceRange: `${formatINR(res.property.minRent)} - ${formatINR(res.property.maxRent)}`,
-        });
-        document.head.appendChild(script);
+        if (res.appUrl) setAppOrigin(res.appUrl.replace(/\/$/, ''));
       })
       .catch((err) => setError(err.message || 'Listing not found'))
       .finally(() => setLoading(false));
@@ -168,45 +134,73 @@ export function PublicListingPage() {
         </h1>
         <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">{error}</p>
         <Link
-          to="/"
+          to="/hostels"
           className="mt-6 inline-flex items-center gap-2 rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white"
         >
           <ArrowLeft className="h-4 w-4" />
-          Back to PGDesk
+          Browse Hostels
         </Link>
       </div>
     );
   }
 
+  const originForSchema =
+    appOrigin ||
+    (typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin.replace(/\/$/, '')
+      : 'https://pgmantra.in');
+  const citySlug = property.city.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
-      <header className="border-b border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-8 px-4 py-3.5 sm:px-6">
-          <Link
-            to="/"
-            className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap dark:text-white"
-          >
-            PGDesk
-          </Link>
-          <span className="hidden text-xs font-medium text-slate-500 sm:inline dark:text-slate-400">
-            Managed by {orgName}
-          </span>
-          <a
-            href="#enquire"
-            className="rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 whitespace-nowrap"
-          >
-            Schedule Visit
-          </a>
-        </div>
-      </header>
+    <div className="min-h-screen bg-[#FAFCFB] text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+      <SeoHead
+        title={`${property.name} — ${property.locality}, ${property.city} | PGMantra`}
+        description={`${property.genderType === 'BOYS' ? 'Boys' : property.genderType === 'GIRLS' ? 'Girls' : 'Co-Ed'} hostel in ${property.locality}, ${property.city}. ${property.vacantBeds} beds available starting from ${formatINR(property.minRent)}/month.`}
+        canonicalPath={`/pg/${property.slug}`}
+        jsonLdId="pg-listing-jsonld"
+        jsonLd={[
+          {
+            '@context': 'https://schema.org',
+            '@type': 'LodgingBusiness',
+            '@id': `${originForSchema}/pg/${property.slug}`,
+            url: `${originForSchema}/pg/${property.slug}`,
+            name: property.name,
+            description: property.description,
+            address: {
+              '@type': 'PostalAddress',
+              streetAddress: property.address,
+              addressLocality: property.locality,
+              addressRegion: property.city,
+              addressCountry: 'IN',
+            },
+            telephone: property.contactPhone,
+            priceRange: `${formatINR(property.minRent)} - ${formatINR(property.maxRent)}`,
+          },
+          {
+            '@context': 'https://schema.org',
+            '@type': 'BreadcrumbList',
+            itemListElement: [
+              { '@type': 'ListItem', position: 1, name: 'Home', item: `${originForSchema}/` },
+              { '@type': 'ListItem', position: 2, name: 'Hostels', item: `${originForSchema}/hostels` },
+              { '@type': 'ListItem', position: 3, name: property.city, item: `${originForSchema}/hostels/${citySlug}` },
+              { '@type': 'ListItem', position: 4, name: property.name, item: `${originForSchema}/pg/${property.slug}` },
+            ],
+          },
+        ]}
+      />
+      <PublicNavbar
+        rightMeta={`Managed by ${orgName}`}
+        primaryCtaLabel="Schedule Visit"
+        primaryCtaHref="#enquire"
+      />
 
       <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6 lg:py-12">
         <Link
-          to="/"
+          to="/hostels"
           className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
         >
           <ArrowLeft className="h-3.5 w-3.5" />
-          All Listings
+          All Hostels &amp; Cities
         </Link>
 
         <div className="mt-4 flex flex-col justify-between gap-4 border-b border-slate-200 pb-6 md:flex-row md:items-end dark:border-slate-800">
@@ -299,7 +293,7 @@ export function PublicListingPage() {
                         <td className="px-4 py-3 text-right font-mono font-semibold tabular-nums">
                           From {formatINR(r.minRent)}
                         </td>
-                        <td className="px-4 py-3 text-right font-mono tabular-nums text-teal-700 dark:text-teal-400">
+                        <td className="px-4 py-3 text-right font-mono tabular-nums text-[#065F46] dark:text-emerald-400">
                           {r.vacantBeds} / {r.totalBeds}
                         </td>
                       </tr>
@@ -319,7 +313,7 @@ export function PublicListingPage() {
                     key={a}
                     className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
                   >
-                    <CheckCircle2 className="h-4 w-4 shrink-0 text-teal-700 dark:text-teal-400" />
+                    <CheckCircle2 className="h-4 w-4 shrink-0 text-[#10B981]" />
                     <span>{a}</span>
                   </div>
                 ))}
@@ -343,7 +337,7 @@ export function PublicListingPage() {
 
           {/* Enquiry Form */}
           <div id="enquire" className="lg:col-span-5">
-            <div className="sticky top-20 rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+            <div className="pg-card-static sticky top-24 p-6">
               <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
                 Book a Visit or Request Bed Availability
               </h2>
@@ -421,7 +415,7 @@ export function PublicListingPage() {
                       className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-teal-600 focus:bg-white dark:focus:bg-slate-950 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
                     />
                     <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                      Provide your mobile number or email address (at least one) so the hostel can reach you.
+                      Optional email for visit confirmation details.
                     </p>
                     {errors.email && <p className="mt-1 text-xs text-red-600">{errors.email.message}</p>}
                   </div>
@@ -431,7 +425,7 @@ export function PublicListingPage() {
                       <label htmlFor="enq-room" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                         Room Preference
                       </label>
-                      <select
+                      <Select
                         id="enq-room"
                         {...register('preferredRoomType')}
                         className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-teal-600 focus:bg-white dark:focus:bg-slate-950 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
@@ -440,7 +434,7 @@ export function PublicListingPage() {
                         <option value="DOUBLE">Double Sharing</option>
                         <option value="TRIPLE">Triple Sharing</option>
                         <option value="DORM">Dorm</option>
-                      </select>
+                      </Select>
                     </div>
                     <div>
                       <label htmlFor="enq-date" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
@@ -471,7 +465,7 @@ export function PublicListingPage() {
                   <button
                     type="submit"
                     disabled={isSubmitting}
-                    className="w-full rounded-lg bg-teal-700 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-teal-800 disabled:opacity-60"
+                    className="pg-btn-primary min-h-[44px] w-full px-4 py-2.5 text-sm"
                   >
                     {isSubmitting ? 'Submitting...' : 'Request Visit & Tariff Card'}
                   </button>
@@ -481,6 +475,7 @@ export function PublicListingPage() {
           </div>
         </div>
       </main>
+      <PublicFooter />
     </div>
   );
 }

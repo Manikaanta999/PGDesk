@@ -1,4 +1,7 @@
 export type AppUserRole = 'OWNER' | 'MANAGER' | 'TENANT';
+export type AuthenticatedRole = AppUserRole | 'ADMIN';
+
+export const SESSION_COOKIE_NAME = 'pgdesk_session';
 
 export function normalizeUserRole(role: unknown): AppUserRole | null {
   const value = String(role || '')
@@ -10,7 +13,10 @@ export function normalizeUserRole(role: unknown): AppUserRole | null {
   return null;
 }
 
-export function getDashboardRouteForRole(role: string | null | undefined): '/tenant' | '/dashboard' {
+export function getDashboardRouteForRole(
+  role: string | null | undefined
+): '/tenant' | '/dashboard' | '/platform-admin' | '/' {
+  if (String(role || '').trim().toUpperCase() === 'ADMIN') return '/platform-admin';
   const normalized = normalizeUserRole(role);
   if (normalized === 'TENANT') return '/tenant';
   return '/dashboard';
@@ -27,9 +33,16 @@ export function normalizeLoginIdentifier(raw: string): {
   normalizedPhone: string;
 } {
   const identifier = raw.trim().toLowerCase();
+  if (identifier.includes('@')) {
+    return { identifier, normalizedPhone: '' };
+  }
   const digitsOnly = identifier.replace(/\D/g, '');
   const normalizedPhone =
-    digitsOnly.length === 12 && digitsOnly.startsWith('91') ? digitsOnly.slice(2) : digitsOnly;
+    digitsOnly.length === 12 && digitsOnly.startsWith('91')
+      ? digitsOnly.slice(2)
+      : digitsOnly.length === 11 && digitsOnly.startsWith('0')
+        ? digitsOnly.slice(1)
+        : digitsOnly;
   return { identifier, normalizedPhone };
 }
 
@@ -110,6 +123,64 @@ export interface ClassifiedAuthError {
   isNetwork: boolean;
   isProfileError: boolean;
   requiresVerification: boolean;
+}
+
+export function classifyGoogleSessionExchangeError(error: unknown): ClassifiedAuthError {
+  const anyErr = error as {
+    status?: number;
+    message?: string;
+    data?: { code?: string };
+  } | null;
+  const status = typeof anyErr?.status === 'number' ? anyErr.status : undefined;
+  const code = String(anyErr?.data?.code || '');
+
+  if (status === 401 || code === 'GOOGLE_SESSION_EXPIRED') {
+    return {
+      code: 'GOOGLE_SESSION_EXPIRED',
+      message: 'Your Google sign-in session has expired or is no longer valid. Please sign in again.',
+      isNetwork: false,
+      isProfileError: false,
+      requiresVerification: false,
+    };
+  }
+  if (status === 403) {
+    return {
+      code: code === 'GOOGLE_DEMO_ACCESS_REQUIRED'
+        ? 'GOOGLE_DEMO_ACCESS_REQUIRED'
+        : 'GOOGLE_ACCOUNT_NOT_PERMITTED',
+      message: code === 'GOOGLE_DEMO_ACCESS_REQUIRED'
+        ? 'PGDesk is not yet publicly released. Please contact the administrator to request demo access.'
+        : 'Your account is disabled or is not permitted to use Google Sign-In.',
+      isNetwork: false,
+      isProfileError: false,
+      requiresVerification: false,
+    };
+  }
+  if (status === 0 || code === 'NETWORK_ERROR') {
+    return {
+      code: 'GOOGLE_SESSION_NETWORK_ERROR',
+      message: 'Could not reach PGDesk while completing Google Sign-In. Please check your connection and try again.',
+      isNetwork: true,
+      isProfileError: false,
+      requiresVerification: false,
+    };
+  }
+  if (status !== undefined && status >= 500) {
+    return {
+      code: 'GOOGLE_SESSION_SERVER_ERROR',
+      message: 'PGDesk could not create your Google Sign-In session. Please try again.',
+      isNetwork: false,
+      isProfileError: false,
+      requiresVerification: false,
+    };
+  }
+  return {
+    code: 'GOOGLE_SESSION_FAILED',
+    message: 'Google Sign-In failed before a valid application session could be created.',
+    isNetwork: false,
+    isProfileError: false,
+    requiresVerification: false,
+  };
 }
 
 export async function rethrowAfterGoogleDemoAccessDenied(

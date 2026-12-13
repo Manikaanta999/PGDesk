@@ -1,5 +1,7 @@
-import React, { useState } from 'react';
-import { Banknote, Copy, Download, Eye, Landmark, QrCode, Upload, X } from 'lucide-react';
+import React, { useRef, useState } from 'react';
+import { Banknote, Copy, Download, Eye, Landmark, QrCode, X } from 'lucide-react';
+import { FileUploadField, type FileUploadFieldHandle } from '../../components/ui/FileUploadField';
+import { AccessibleModal } from '../../components/ui/AccessibleModal';
 import { AuthorizedImage } from '../../components/ui/AuthorizedImage';
 import { useLanguage } from '../../context/LanguageContext';
 import { useToast } from '../../context/ToastContext';
@@ -28,6 +30,7 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
   const [upiScreenshotUrl, setUpiScreenshotUrl] = useState('');
   const [uploadingScreenshot, setUploadingScreenshot] = useState(false);
   const [submittingUpi, setSubmittingUpi] = useState(false);
+  const screenshotUploadRef = useRef<FileUploadFieldHandle | null>(null);
   const [upiIdempotencyKey, setUpiIdempotencyKey] = useState('');
   const [previewScreenshotUrl, setPreviewScreenshotUrl] = useState<string | null>(null);
 
@@ -42,6 +45,13 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
     );
   };
 
+  const closePayModal = () => {
+    if (submittingUpi) return;
+    screenshotUploadRef.current?.cancel();
+    setUpiInv(null);
+    setUpiScreenshotUrl('');
+  };
+
   const handleCopyUpi = () => {
     if (!data.organization?.upiId) return;
     navigator.clipboard?.writeText(data.organization.upiId).then(
@@ -50,37 +60,9 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
     );
   };
 
-  const handleUpiScreenshot = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setUploadingScreenshot(true);
-    try {
-      const base64Data = await new Promise<string>((resolve) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
-        reader.readAsDataURL(file);
-      });
-      const res = await apiFetch<{ file: { url: string } }>('/api/files/upload', {
-        method: 'POST',
-        body: JSON.stringify({
-          fileName: file.name,
-          mimeType: file.type || 'image/jpeg',
-          base64Data,
-          folder: 'receipts',
-        }),
-      });
-      setUpiScreenshotUrl(res.file.url);
-      showToast('Payment screenshot uploaded');
-    } catch (err: any) {
-      showToast(err.message || 'Could not upload screenshot', 'error');
-    } finally {
-      setUploadingScreenshot(false);
-    }
-  };
-
   const handleSubmitUpi = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!upiInv || submittingUpi) return;
+    if (!upiInv || submittingUpi || uploadingScreenshot) return;
     const numericAmount = Math.round(Number(upiAmount));
     if (!Number.isFinite(numericAmount) || numericAmount < 1 || numericAmount > upiInv.balanceDue) {
       showToast(`Enter an amount between ₹1 and ${formatINR(upiInv.balanceDue)}.`, 'error');
@@ -99,6 +81,7 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
           idempotencyKey: upiIdempotencyKey || undefined,
         }),
       });
+      screenshotUploadRef.current?.markCommitted();
       showToast('Payment proof submitted. It stays pending until your hostel owner verifies it.');
       setUpiInv(null);
       setUtrRef('');
@@ -116,19 +99,62 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
   const invoicePayments = (invoiceId: number): TenantPaymentRow[] =>
     data.payments.filter((p) => p.invoiceId === invoiceId);
 
+  const unpaidInvoices = data.invoices.filter((inv) => inv.balanceDue > 0);
+  const pendingApprovalPayments = data.payments.filter((p) => p.approvalStatus === 'PENDING_APPROVAL');
+
   const inputClass =
-    'mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100';
+    'mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100';
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
+      <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
         <div>
           <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
             {tHeading('heading.pageTenantPayments')}
           </h1>
           <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-            Review monthly bills, itemized charges, payment instructions, and download verified PDF receipts.
+            Review monthly bills, submit paid request / UTR proof for verification, and download PDF receipts.
           </p>
+        </div>
+        {unpaidInvoices.length > 0 && (
+          <button
+            type="button"
+            onClick={() => openPayModal(unpaidInvoices[0])}
+            className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl bg-[#065F46] px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-[#064E3B]"
+          >
+            <QrCode className="h-4 w-4" />
+            <span>Submit Paid Request ({formatINR(unpaidInvoices[0].balanceDue)} Due)</span>
+          </button>
+        )}
+      </div>
+
+      {/* Quick Payment Verification Request Banner */}
+      <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 dark:border-emerald-900/60 dark:bg-emerald-950/30">
+        <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+          <div>
+            <p className="text-xs font-semibold text-[#065F46] dark:text-emerald-300">
+              Already paid via UPI, PhonePe, GPay, or Bank Transfer?
+            </p>
+            <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
+              {unpaidInvoices.length > 0
+                ? `You have ${unpaidInvoices.length} unpaid rent bill${unpaidInvoices.length > 1 ? 's' : ''}. Submit your UTR reference & payment screenshot so the owner can approve it.`
+                : pendingApprovalPayments.length > 0
+                  ? `You have ${pendingApprovalPayments.length} submitted payment request${pendingApprovalPayments.length > 1 ? 's' : ''} awaiting hostel owner verification below.`
+                  : data.invoices.length === 0
+                    ? 'No monthly rent bill has been generated by your owner yet. Once an invoice is generated, you can submit your payment paid request here.'
+                    : 'All generated rent bills are settled.'}
+            </p>
+          </div>
+          {unpaidInvoices.length > 0 && (
+            <button
+              type="button"
+              onClick={() => openPayModal(unpaidInvoices[0])}
+              className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-[#065F46] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#064E3B]"
+            >
+              <QrCode className="h-3.5 w-3.5" />
+              <span>I Have Paid — Send Request</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -137,7 +163,7 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
         <div className="grid gap-4 md:grid-cols-3">
           <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs font-semibold text-teal-700 dark:text-teal-400">
+              <div className="flex items-center gap-2 text-xs font-semibold text-[#065F46] dark:text-emerald-400">
                 <QrCode className="h-4 w-4" />
                 <span>UPI Payment</span>
               </div>
@@ -160,7 +186,7 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
 
           <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
             <div className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300">
-              <Landmark className="h-4 w-4 text-teal-700 dark:text-teal-400" />
+              <Landmark className="h-4 w-4 text-[#065F46] dark:text-emerald-400" />
               <span>Bank Transfer</span>
             </div>
             <p className="mt-2 whitespace-pre-line text-xs leading-relaxed text-slate-600 dark:text-slate-300">
@@ -172,7 +198,7 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
 
           <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
             <div className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300">
-              <Banknote className="h-4 w-4 text-teal-700 dark:text-teal-400" />
+              <Banknote className="h-4 w-4 text-[#065F46] dark:text-emerald-400" />
               <span>Cash &amp; Office Timing</span>
             </div>
             <p className="mt-2 whitespace-pre-line text-xs leading-relaxed text-slate-600 dark:text-slate-300">
@@ -254,10 +280,10 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
                       <button
                         type="button"
                         onClick={() => openPayModal(inv)}
-                        className="inline-flex min-h-[36px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800"
+                        className="inline-flex min-h-[36px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#065F46] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#064E3B]"
                       >
                         <QrCode className="h-3.5 w-3.5" />
-                        <span>Pay via UPI</span>
+                        <span>Submit Paid Request</span>
                       </button>
                     )}
                     {inv.paidAmount > 0 && (
@@ -344,10 +370,10 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
                             <button
                               type="button"
                               onClick={() => openPayModal(inv)}
-                              className="inline-flex items-center gap-1 rounded-lg bg-teal-700 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-teal-800"
+                              className="inline-flex items-center gap-1 rounded-lg bg-[#065F46] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-[#064E3B]"
                             >
                               <QrCode className="h-3.5 w-3.5" />
-                              <span>Pay via UPI</span>
+                              <span>Submit Paid Request</span>
                             </button>
                           )}
                           {inv.paidAmount > 0 ? (
@@ -396,10 +422,11 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
               >
                 <div>
                   <p className="font-semibold text-slate-900 dark:text-white">
-                    {p.method} · {p.reference || 'Hostel Receipt'}
+                    {p.source === 'REVERSAL' ? 'Payment reversal' : p.method} · {p.reference || 'Hostel Receipt'}
                   </p>
                   <p className="mt-0.5 text-slate-500 dark:text-slate-400">
                     Date: {formatDateIN(p.paidAt)}
+                    {p.source === 'HISTORICAL_IMPORT' ? ' · Imported history' : ''}
                     {p.notes ? ` · ${p.notes}` : ''}
                   </p>
                 </div>
@@ -408,7 +435,7 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
                     <button
                       type="button"
                       onClick={() => setPreviewScreenshotUrl(p.screenshotUrl!)}
-                      className="text-xs font-medium text-teal-700 hover:underline dark:text-teal-400"
+                      className="text-xs font-medium text-[#065F46] hover:underline dark:text-emerald-400"
                     >
                       View Screenshot
                     </button>
@@ -424,7 +451,11 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
                   >
                     {formatPaymentApprovalLabel(p.approvalStatus)}
                   </span>
-                  <span className="font-mono text-sm font-bold tabular-nums text-slate-900 dark:text-white">
+                  <span
+                    className={`font-mono text-sm font-bold tabular-nums ${
+                      p.amount < 0 ? 'text-red-600 dark:text-red-400' : 'text-slate-900 dark:text-white'
+                    }`}
+                  >
                     {formatINR(p.amount)}
                   </span>
                 </div>
@@ -436,15 +467,15 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
 
       {/* Itemized Invoice Details Modal */}
       {selectedInvoice && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
-          role="dialog"
-          aria-modal="true"
+        <AccessibleModal
+          open
+          onClose={() => setSelectedInvoice(null)}
+          ariaLabel={`${selectedInvoice.periodLabel} Rent Bill`}
         >
           <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
             <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-4 dark:border-slate-800">
               <div>
-                <p className="font-mono text-xs font-semibold text-teal-700 dark:text-teal-400">
+                <p className="font-mono text-xs font-semibold text-[#065F46] dark:text-emerald-400">
                   {selectedInvoice.invoiceNumber}
                 </p>
                 <h3 className="mt-0.5 font-display text-lg font-bold">
@@ -566,23 +597,24 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
                     setSelectedInvoice(null);
                     openPayModal(inv);
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B]"
                 >
                   <QrCode className="h-3.5 w-3.5" />
-                  <span>Pay via UPI</span>
+                  <span>Submit Paid Request</span>
                 </button>
               )}
             </div>
           </div>
-        </div>
+        </AccessibleModal>
       )}
 
       {/* UPI Instructions & Submit UTR Modal */}
       {upiInv && data.organization && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
-          role="dialog"
-          aria-modal="true"
+        <AccessibleModal
+          open
+          busy={submittingUpi}
+          onClose={closePayModal}
+          ariaLabel="Pay via UPI"
         >
           <form
             onSubmit={handleSubmitUpi}
@@ -590,7 +622,12 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
           >
             <div className="flex items-center justify-between pb-4">
               <h3 className="font-display text-lg font-semibold">Pay via UPI</h3>
-              <button type="button" onClick={() => setUpiInv(null)} aria-label="Close UPI modal">
+              <button
+                type="button"
+                onClick={closePayModal}
+                disabled={submittingUpi}
+                aria-label="Close UPI modal"
+              >
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -598,7 +635,7 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
               <p>
                 Pay balance <span className="font-mono font-bold text-slate-900 dark:text-white">{formatINR(upiInv.balanceDue)}</span> to:
               </p>
-              <p className="font-mono text-sm font-bold text-teal-700 dark:text-teal-400">
+              <p className="font-mono text-sm font-bold text-[#065F46] dark:text-emerald-400">
                 {data.organization.upiId}
               </p>
               <p className="text-slate-500">Payee: {data.organization.upiPayeeName} (GPay / PhonePe / Paytm)</p>
@@ -637,24 +674,26 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium">Payment Screenshot (Optional)</label>
-                <label className="mt-1 inline-flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium dark:border-slate-700">
-                  <Upload className="h-3.5 w-3.5" />
-                  <span>
-                    {uploadingScreenshot
-                      ? 'Uploading...'
-                      : upiScreenshotUrl
-                        ? 'Screenshot attached'
-                        : 'Upload screenshot'}
-                  </span>
-                  <input type="file" accept="image/*" className="hidden" onChange={handleUpiScreenshot} />
-                </label>
+                <FileUploadField
+                  ref={screenshotUploadRef}
+                  label="Payment Screenshot (Optional)"
+                  category="PAYMENT_PROOF"
+                  value={upiScreenshotUrl || null}
+                  onChange={(url) => {
+                    setUpiScreenshotUrl(url || '');
+                    if (url) showToast('Payment screenshot uploaded');
+                  }}
+                  onBusyChange={setUploadingScreenshot}
+                  disabled={submittingUpi}
+                  allowRemove
+                />
               </div>
             </div>
             <div className="mt-6 flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setUpiInv(null)}
+                onClick={closePayModal}
+                disabled={submittingUpi}
                 className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium dark:border-slate-700"
               >
                 Cancel
@@ -662,21 +701,22 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
               <button
                 type="submit"
                 disabled={submittingUpi || uploadingScreenshot}
-                className="rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
+                className="rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
               >
                 {submittingUpi ? 'Submitting...' : 'Submit UTR for Owner Check'}
               </button>
             </div>
           </form>
-        </div>
+        </AccessibleModal>
       )}
 
       {/* Payment Screenshot Preview Modal */}
       {previewScreenshotUrl && (
-        <div
+        <AccessibleModal
+          open
+          onClose={() => setPreviewScreenshotUrl(null)}
+          ariaLabel="Uploaded Payment Proof"
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4"
-          role="dialog"
-          aria-modal="true"
         >
           <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
             <div className="flex items-center justify-between pb-3">
@@ -692,7 +732,7 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
               fallback={<p className="py-8 text-center text-xs text-slate-500">Preview unavailable.</p>}
             />
           </div>
-        </div>
+        </AccessibleModal>
       )}
     </div>
   );

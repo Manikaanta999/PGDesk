@@ -1,7 +1,10 @@
+import { Select } from '../../components/ui/Select';
 import React, { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, Pencil, Pin, Plus, Trash2, X } from 'lucide-react';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
+import { AccessibleModal } from '../../components/ui/AccessibleModal';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
+import { ErrorRetryCard } from '../../components/ui/ErrorRetryCard';
 import { useLanguage } from '../../context/LanguageContext';
 import { useToast } from '../../context/ToastContext';
 import { apiFetch } from '../../lib/api';
@@ -29,8 +32,10 @@ export function NoticesPage() {
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState({ title: '', body: '', propertyId: '', pinned: false });
   const [deleteId, setDeleteId] = useState<number | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
+    setLoadError(null);
     try {
       const [nRes, pRes] = await Promise.all([
         apiFetch<{ notices: NoticeItem[] }>('/api/notices'),
@@ -39,7 +44,9 @@ export function NoticesPage() {
       setNotices(nRes.notices);
       setProperties(pRes.properties);
     } catch (err: any) {
-      showToast(err.message || 'Failed to load notices', 'error');
+      const msg = err.message || 'Failed to load notices';
+      setLoadError(msg);
+      showToast(msg, 'error');
     }
   }, [showToast]);
 
@@ -132,14 +139,20 @@ export function NoticesPage() {
         <button
           type="button"
           onClick={openCreateModal}
-          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800 whitespace-nowrap"
+          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#065F46] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] whitespace-nowrap"
         >
           <Plus className="h-3.5 w-3.5" />
           <span>Publish Notice</span>
         </button>
       }
     >
-      {notices.length === 0 ? (
+      {loadError ? (
+        <ErrorRetryCard
+          title="Could not load notices"
+          message={loadError}
+          onRetry={() => void loadData()}
+        />
+      ) : notices.length === 0 ? (
         <div className="rounded-xl border border-slate-200 bg-white p-12 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
           No notices published yet. Click Publish Notice to send an announcement to your hostels.
         </div>
@@ -152,14 +165,14 @@ export function NoticesPage() {
                 key={n.id}
                 className={`flex flex-col justify-between rounded-xl border p-5 ${
                   n.pinned
-                    ? 'border-teal-600/50 bg-teal-50/20 dark:border-teal-500/50 dark:bg-teal-950/20'
+                    ? 'border-emerald-600/50 bg-emerald-50/20 dark:border-teal-500/50 dark:bg-teal-950/20'
                     : 'border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900'
                 }`}
               >
                 <div>
                   <div className="flex items-start justify-between gap-3">
                     <div>
-                      <p className="text-xs font-medium text-teal-700 dark:text-teal-400">
+                      <p className="text-xs font-medium text-[#065F46] dark:text-emerald-400">
                         {n.propertyName} · {formatDateIN(n.createdAt)} {n.pinned ? '· Pinned' : ''}
                       </p>
                       <h2 className="mt-1 font-display text-base font-semibold text-slate-900 dark:text-white">
@@ -183,7 +196,7 @@ export function NoticesPage() {
                         title={n.pinned ? 'Unpin Notice' : 'Pin Notice'}
                         className={`rounded p-1.5 ${
                           n.pinned
-                            ? 'bg-teal-50 text-teal-700 dark:bg-teal-950 dark:text-teal-400'
+                            ? 'bg-emerald-50 text-[#065F46] dark:bg-teal-950 dark:text-emerald-400'
                             : 'text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
                         }`}
                       >
@@ -229,7 +242,15 @@ export function NoticesPage() {
       )}
 
       {modalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4" role="dialog" aria-modal="true">
+        <AccessibleModal
+          open
+          busy={saving}
+          onClose={() => {
+            setModalOpen(false);
+            setEditingNotice(null);
+          }}
+          ariaLabel={editingNotice ? 'Edit Notice' : 'Publish Notice'}
+        >
           <form
             onSubmit={handleSave}
             className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900"
@@ -252,7 +273,7 @@ export function NoticesPage() {
             <div className="space-y-3">
               <div>
                 <label className="block text-xs font-medium">Target Hostel</label>
-                <select
+                <Select
                   value={form.propertyId}
                   onChange={(e) => setForm({ ...form, propertyId: e.target.value })}
                   className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
@@ -263,7 +284,7 @@ export function NoticesPage() {
                       {p.name}
                     </option>
                   ))}
-                </select>
+                </Select>
               </div>
               <div>
                 <label className="block text-xs font-medium">Title</label>
@@ -307,13 +328,13 @@ export function NoticesPage() {
               <button
                 type="submit"
                 disabled={saving}
-                className="rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
+                className="rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
               >
                 {saving ? 'Saving...' : editingNotice ? 'Save Changes' : 'Publish Notice'}
               </button>
             </div>
           </form>
-        </div>
+        </AccessibleModal>
       )}
 
       <ConfirmDialog

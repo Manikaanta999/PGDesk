@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { revokeFirebaseRefreshTokens } from '../lib/firebase-admin.ts';
 import {
   resolveFirebaseAccount,
   type FirebaseAuthAccount,
@@ -160,4 +161,50 @@ test('inactive users and users with unpermitted roles remain rejected by UID', a
     );
     assert.equal(result.kind, 'REJECTED');
   }
+});
+
+test('incremented token versions and revoked application sessions remain outside Firebase account resolution', async () => {
+  const account = createAccount({ uid: 'known-uid', tokenVersion: 3 });
+  const { repository } = createRepository({ byUid: account });
+  const result = await resolveFirebaseAccount(
+    { uid: 'known-uid', email: account.email, emailVerified: true },
+    repository
+  );
+
+  assert.equal(result.kind, 'AUTHORIZED');
+  if (result.kind === 'AUTHORIZED') {
+    assert.equal(result.account.tokenVersion, 3);
+  }
+});
+
+test('Firebase refresh-token revocation returns explicit unavailable, failure and success outcomes', async () => {
+  const unavailable = await revokeFirebaseRefreshTokens('known-uid', null);
+  assert.deepEqual(unavailable, { ok: false, reason: 'FIREBASE_ADMIN_UNAVAILABLE' });
+
+  const failed = await revokeFirebaseRefreshTokens('known-uid', {
+    async revokeRefreshTokens() {
+      throw Object.assign(new Error('Internal Firebase error'), { code: 'auth/internal-error' });
+    },
+  });
+  assert.deepEqual(failed, { ok: false, reason: 'REVOCATION_FAILED' });
+
+  let revokedUid: string | null = null;
+  const succeeded = await revokeFirebaseRefreshTokens('known-uid', {
+    async revokeRefreshTokens(uid) {
+      revokedUid = uid;
+    },
+  });
+  assert.deepEqual(succeeded, { ok: true });
+  assert.equal(revokedUid, 'known-uid');
+});
+
+test('Firebase refresh-token revocation skips linked-identity work for accounts without a UID', async () => {
+  let calls = 0;
+  const result = await revokeFirebaseRefreshTokens(null, {
+    async revokeRefreshTokens() {
+      calls += 1;
+    },
+  });
+  assert.deepEqual(result, { ok: true });
+  assert.equal(calls, 0);
 });

@@ -1,7 +1,6 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Bell,
-  Camera,
   CheckCircle2,
   Eye,
   EyeOff,
@@ -13,6 +12,7 @@ import {
   Smartphone,
   User,
 } from 'lucide-react';
+import { FileUploadField, type FileUploadFieldHandle } from '../ui/FileUploadField';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { apiFetch } from '../../lib/api';
@@ -23,6 +23,7 @@ import {
   validatePasswordChangeInput,
 } from '../../lib/studentPortalHelpers';
 import { AuthorizedImage } from '../ui/AuthorizedImage';
+import { ConfirmDialog } from '../ui/ConfirmDialog';
 
 interface AccountDataResponse {
   profile: {
@@ -35,6 +36,7 @@ interface AccountDataResponse {
     emailVerified: boolean;
     lastLoginAt: string | null;
     notificationPrefs: NotificationPrefsShape;
+    rentReminderConsent?: { email: boolean; whatsapp: boolean };
     pendingEmail: string | null;
     pendingPhone: string | null;
     hasPassword: boolean;
@@ -85,6 +87,8 @@ function formatSecurityActionLabel(action: string): string {
       return 'Mobile number updated';
     case 'OTHER_SESSIONS_REVOKED':
       return 'Logged out from other devices';
+    case 'ALL_SESSIONS_REVOKED':
+      return 'Logged out from all devices';
     case 'ACCOUNT_PROFILE_UPDATED':
       return 'Personal profile updated';
     case 'OWNER_REGISTERED':
@@ -99,7 +103,7 @@ function formatSecurityActionLabel(action: string): string {
 }
 
 export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSettingsPanelProps) {
-  const { authPolicy: contextPolicy, refreshSession, applySessionToken } = useAuth();
+  const { authPolicy: contextPolicy, refreshSession, applySessionToken, logoutAll } = useAuth();
   const { showToast } = useToast();
 
   const [section, setSection] = useState<'profile' | 'security' | 'notifications'>(initialSection);
@@ -115,6 +119,7 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
   const [photoUrl, setPhotoUrl] = useState<string | null>(null);
   const [savingProfile, setSavingProfile] = useState(false);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const photoUploadRef = useRef<FileUploadFieldHandle | null>(null);
 
   // Two-step Email Change state
   const [emailChangeOpen, setEmailChangeOpen] = useState(false);
@@ -142,9 +147,13 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
   // Notification preferences
   const [notifPrefs, setNotifPrefs] = useState<NotificationPrefsShape>(sanitizeNotificationPrefs(null));
   const [savingNotifs, setSavingNotifs] = useState(false);
+  const [rentReminderConsent, setRentReminderConsent] = useState({ email: false, whatsapp: false });
+  const [savingConsent, setSavingConsent] = useState(false);
 
   // Sessions
   const [revokingOthers, setRevokingOthers] = useState(false);
+  const [confirmLogoutAllOpen, setConfirmLogoutAllOpen] = useState(false);
+  const [loggingOutAll, setLoggingOutAll] = useState(false);
 
   const loadAccount = useCallback(async () => {
     setLoading(true);
@@ -154,6 +163,7 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
       setName(res.profile.name || '');
       setPhotoUrl(res.profile.photoUrl || null);
       setNotifPrefs(sanitizeNotificationPrefs(res.profile.notificationPrefs));
+      setRentReminderConsent(res.profile.rentReminderConsent || { email: false, whatsapp: false });
     } catch (err: any) {
       showToast(err.message || 'Could not load account details', 'error');
     } finally {
@@ -165,42 +175,16 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
     loadAccount();
   }, [loadAccount]);
 
-  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setUploadingPhoto(true);
-    try {
-      const base64Data = await new Promise<string>((resolve) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
-        reader.readAsDataURL(file);
-      });
-      const res = await apiFetch<{ file: { url: string } }>('/api/files/upload', {
-        method: 'POST',
-        body: JSON.stringify({
-          fileName: file.name,
-          mimeType: file.type || 'image/jpeg',
-          base64Data,
-          folder: 'avatars',
-        }),
-      });
-      setPhotoUrl(res.file.url);
-      showToast('Profile photo uploaded. Save your profile to apply.');
-    } catch (err: any) {
-      showToast(err.message || 'Could not upload profile photo', 'error');
-    } finally {
-      setUploadingPhoto(false);
-    }
-  };
-
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingProfile || uploadingPhoto) return;
     setSavingProfile(true);
     try {
       await apiFetch('/api/account/profile', {
         method: 'PATCH',
         body: JSON.stringify({ name: name.trim(), photoUrl }),
       });
+      photoUploadRef.current?.markCommitted();
       showToast('Personal profile updated');
       await Promise.all([refreshSession(), loadAccount()]);
     } catch (err: any) {
@@ -359,6 +343,19 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
     }
   };
 
+  const handleLogoutAllDevices = async () => {
+    setLoggingOutAll(true);
+    try {
+      await logoutAll();
+      setConfirmLogoutAllOpen(false);
+      showToast('Signed out from all devices');
+    } catch (err: any) {
+      showToast(err.message || 'Could not log out from all devices', 'error');
+    } finally {
+      setLoggingOutAll(false);
+    }
+  };
+
   const handleSaveNotifs = async (e: React.FormEvent) => {
     e.preventDefault();
     setSavingNotifs(true);
@@ -380,8 +377,27 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
     }
   };
 
+  const handleSaveRentReminderConsent = async () => {
+    setSavingConsent(true);
+    try {
+      const res = await apiFetch<{ rentReminderConsent: { email: boolean; whatsapp: boolean } }>(
+        '/api/account/rent-reminder-consent',
+        {
+          method: 'PATCH',
+          body: JSON.stringify(rentReminderConsent),
+        }
+      );
+      setRentReminderConsent(res.rentReminderConsent);
+      showToast('Rent reminder consent saved');
+    } catch (err: any) {
+      showToast(err.message || 'Could not save rent reminder consent', 'error');
+    } finally {
+      setSavingConsent(false);
+    }
+  };
+
   const inputClass =
-    'mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100';
+    'mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100';
 
   if (loading || !data) {
     return (
@@ -408,7 +424,7 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
           onClick={() => setSection('profile')}
           className={`inline-flex min-h-[38px] items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors ${
             section === 'profile'
-              ? 'bg-teal-700 text-white'
+              ? 'bg-[#065F46] text-white'
               : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
           }`}
         >
@@ -420,7 +436,7 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
           onClick={() => setSection('security')}
           className={`inline-flex min-h-[38px] items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors ${
             section === 'security'
-              ? 'bg-teal-700 text-white'
+              ? 'bg-[#065F46] text-white'
               : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
           }`}
         >
@@ -432,7 +448,7 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
           onClick={() => setSection('notifications')}
           className={`inline-flex min-h-[38px] items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors ${
             section === 'notifications'
-              ? 'bg-teal-700 text-white'
+              ? 'bg-[#065F46] text-white'
               : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
           }`}
         >
@@ -441,8 +457,7 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
         </button>
       </div>
 
-      {section === 'profile' && (
-        <div className="space-y-6">
+      <div className={section === 'profile' ? 'space-y-6' : 'hidden'}>
           {/* Personal Profile Card */}
           <form
             onSubmit={handleSaveProfile}
@@ -457,7 +472,7 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
                   Your personal login name and photo. Changes here never alter hostel business or UPI settings.
                 </p>
               </div>
-              <span className="font-mono text-xs font-semibold text-teal-700 dark:text-teal-400">
+              <span className="font-mono text-xs font-semibold text-[#065F46] dark:text-emerald-400">
                 Role:{' '}
                 {profile.role === 'OWNER'
                   ? 'Hostel Owner'
@@ -469,7 +484,7 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
 
             <div className="mt-5 flex flex-col gap-5 sm:flex-row sm:items-center">
               <div className="flex items-center gap-4">
-                <div className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-full border border-slate-200 bg-teal-50 text-lg font-bold text-teal-800 dark:border-slate-700 dark:bg-teal-950/60 dark:text-teal-300">
+                <div className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-full border border-slate-200 bg-emerald-50 text-lg font-bold text-teal-800 dark:border-slate-700 dark:bg-teal-950/60 dark:text-emerald-300">
                   <AuthorizedImage
                     src={photoUrl}
                     alt={profile.name}
@@ -478,14 +493,21 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
                   />
                 </div>
                 <div>
-                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800">
-                    <Camera className="h-3.5 w-3.5" />
-                    <span>{uploadingPhoto ? 'Uploading...' : 'Change Photo'}</span>
-                    <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={handlePhotoUpload} />
-                  </label>
-                  <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                    JPG, PNG, or WebP under 5 MB.
-                  </p>
+                  <FileUploadField
+                    ref={photoUploadRef}
+                    label="Change Photo"
+                    category="PROFILE_AVATAR"
+                    variant="compact"
+                    value={photoUrl}
+                    onChange={(url) => {
+                      setPhotoUrl(url);
+                      if (url) showToast('Profile photo uploaded. Save your profile to apply.');
+                    }}
+                    helperText="JPG, PNG, or WebP under 5 MB."
+                    onBusyChange={setUploadingPhoto}
+                    disabled={savingProfile}
+                    allowRemove
+                  />
                 </div>
               </div>
             </div>
@@ -516,8 +538,8 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
             <div className="mt-5 flex justify-end">
               <button
                 type="submit"
-                disabled={savingProfile}
-                className="rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
+                disabled={savingProfile || uploadingPhoto}
+                className="rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
               >
                 {savingProfile ? 'Saving...' : 'Save Personal Profile'}
               </button>
@@ -531,7 +553,7 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <div className="flex items-center gap-2">
-                    <Mail className="h-4 w-4 text-teal-700 dark:text-teal-400" />
+                    <Mail className="h-4 w-4 text-[#065F46] dark:text-emerald-400" />
                     <h3 className="font-display text-sm font-semibold">Login Email Address</h3>
                   </div>
                   <p className="mt-1.5 font-mono text-sm font-medium text-slate-900 dark:text-white">
@@ -585,12 +607,12 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
                           placeholder="Confirm your current password"
                           className={inputClass}
                         />
-                      </div>
+                        </div>
                     )}
                     <button
                       type="submit"
                       disabled={emailBusy}
-                      className="rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60 dark:bg-teal-700 dark:hover:bg-teal-800"
+                      className="rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60 dark:bg-[#065F46] dark:hover:bg-[#064E3B]"
                     >
                       {emailBusy
                         ? 'Updating...'
@@ -616,12 +638,12 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
                           value={emailCode}
                           onChange={(e) => setEmailCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
                           placeholder="6-digit code"
-                          className="w-36 rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-sm tracking-widest focus:border-teal-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                          className="w-36 rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-sm tracking-widest focus:border-emerald-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
                         />
                         <button
                           type="submit"
                           disabled={emailBusy || emailCode.length !== 6}
-                          className="rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
+                          className="rounded-lg bg-[#065F46] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
                         >
                           Confirm New Email
                         </button>
@@ -637,7 +659,7 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <div className="flex items-center gap-2">
-                    <Phone className="h-4 w-4 text-teal-700 dark:text-teal-400" />
+                    <Phone className="h-4 w-4 text-[#065F46] dark:text-emerald-400" />
                     <h3 className="font-display text-sm font-semibold">Mobile Number</h3>
                   </div>
                   <p className="mt-1.5 font-mono text-sm font-medium text-slate-900 dark:text-white">
@@ -692,7 +714,7 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
                     <button
                       type="submit"
                       disabled={phoneBusy}
-                      className="rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60 dark:bg-teal-700 dark:hover:bg-teal-800"
+                      className="rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60 dark:bg-[#065F46] dark:hover:bg-[#064E3B]"
                     >
                       {phoneBusy
                         ? 'Updating...'
@@ -718,12 +740,12 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
                           value={phoneCode}
                           onChange={(e) => setPhoneCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
                           placeholder="6-digit code"
-                          className="w-36 rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-sm tracking-widest focus:border-teal-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                          className="w-36 rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-sm tracking-widest focus:border-emerald-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
                         />
                         <button
                           type="submit"
                           disabled={phoneBusy || phoneCode.length !== 6}
-                          className="rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
+                          className="rounded-lg bg-[#065F46] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
                         >
                           Confirm Mobile Number
                         </button>
@@ -734,8 +756,7 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
               )}
             </div>
           </div>
-        </div>
-      )}
+      </div>
 
       {section === 'security' && (
         <div className="grid gap-6 lg:grid-cols-12">
@@ -745,7 +766,7 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
             className="rounded-xl border border-slate-200 bg-white p-6 lg:col-span-5 dark:border-slate-800 dark:bg-slate-900"
           >
             <div className="flex items-center gap-2 border-b border-slate-200 pb-4 dark:border-slate-800">
-              <KeyRound className="h-4 w-4 text-teal-700 dark:text-teal-400" />
+              <KeyRound className="h-4 w-4 text-[#065F46] dark:text-emerald-400" />
               <div>
                 <h2 className="font-display text-base font-semibold">
                   {!profile.hasPassword
@@ -794,14 +815,15 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
 
               <div>
                 <label htmlFor="sec-new-pwd" className="block text-xs font-medium">
-                  New Password (min 6 characters) *
+                  New Password (min 12 characters) *
                 </label>
                 <div className="relative">
                   <input
                     id="sec-new-pwd"
                     type={showNewPwd ? 'text' : 'password'}
                     required
-                    minLength={6}
+                    minLength={12}
+                    maxLength={100}
                     value={newPassword}
                     onChange={(e) => setNewPassword(e.target.value)}
                     placeholder="Enter new password"
@@ -827,7 +849,8 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
                     id="sec-cfm-pwd"
                     type={showConfirmPwd ? 'text' : 'password'}
                     required
-                    minLength={6}
+                    minLength={12}
+                    maxLength={100}
                     value={confirmNewPassword}
                     onChange={(e) => setConfirmNewPassword(e.target.value)}
                     placeholder="Re-enter new password"
@@ -850,7 +873,7 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
               <button
                 type="submit"
                 disabled={changingPwd}
-                className="mt-2 w-full rounded-lg bg-teal-700 px-4 py-2.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
+                className="mt-2 w-full rounded-lg bg-[#065F46] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
               >
                 {changingPwd
                   ? 'Updating Password...'
@@ -870,18 +893,29 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
                 <div>
                   <h2 className="font-display text-base font-semibold">Active Devices &amp; Sessions</h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Sign out all other browsers or phones if you logged in on a shared device.
+                    Sign out all other browsers or phones, or end every session including this device.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleRevokeOtherSessions}
-                  disabled={revokingOthers}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-red-50 hover:text-red-700 disabled:opacity-60 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-red-950/40 dark:hover:text-red-400"
-                >
-                  <LogOut className="h-3.5 w-3.5" />
-                  <span>{revokingOthers ? 'Signing out...' : 'Log out from other devices'}</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleRevokeOtherSessions}
+                    disabled={revokingOthers || loggingOutAll}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-red-50 hover:text-red-700 disabled:opacity-60 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-red-950/40 dark:hover:text-red-400"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    <span>{revokingOthers ? 'Signing out...' : 'Log out from other devices'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmLogoutAllOpen(true)}
+                    disabled={revokingOthers || loggingOutAll}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:opacity-60 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300 dark:hover:bg-red-950/70"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    <span>{loggingOutAll ? 'Signing out...' : 'Log out from all devices'}</span>
+                  </button>
+                </div>
               </div>
 
               <div className="mt-3 divide-y divide-slate-100 text-xs dark:divide-slate-800">
@@ -966,6 +1000,46 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
               />
             </label>
 
+            {data.profile.role === 'TENANT' && (
+              <div className="border-t border-slate-200 py-4 dark:border-slate-800">
+                <h3 className="font-medium text-slate-900 dark:text-white">Rent reminder delivery consent</h3>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  Rent reminders are sent only through channels you explicitly enable. Turning a channel off opts you out immediately.
+                </p>
+                <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
+                  WhatsApp and Email rent reminders are delivered only when you opt in and your hostel enables notifications. Reply STOP on WhatsApp at any time to opt out immediately.
+                </p>
+                <div className="mt-3 flex flex-wrap gap-6">
+                  <label className="flex cursor-pointer items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={rentReminderConsent.email}
+                      onChange={(e) => setRentReminderConsent({ ...rentReminderConsent, email: e.target.checked })}
+                      className="h-4 w-4 accent-teal-700"
+                    />
+                    <span>Email</span>
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={rentReminderConsent.whatsapp}
+                      onChange={(e) => setRentReminderConsent({ ...rentReminderConsent, whatsapp: e.target.checked })}
+                      className="h-4 w-4 accent-teal-700"
+                    />
+                    <span>WhatsApp</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveRentReminderConsent()}
+                    disabled={savingConsent}
+                    className="rounded-lg bg-[#065F46] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-60"
+                  >
+                    {savingConsent ? 'Saving...' : 'Save channel consent'}
+                  </button>
+                </div>
+              </div>
+            )}
+
             <label className="flex cursor-pointer items-center justify-between gap-4 py-3.5">
               <div>
                 <p className="font-medium text-slate-900 dark:text-white">Rent &amp; Payment Reminders</p>
@@ -1014,13 +1088,26 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
             <button
               type="submit"
               disabled={savingNotifs}
-              className="rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
+              className="rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
             >
               {savingNotifs ? 'Saving...' : 'Save Preferences'}
             </button>
           </div>
         </form>
       )}
+
+      <ConfirmDialog
+        open={confirmLogoutAllOpen}
+        title="Log out from all devices?"
+        description="This will immediately sign out every browser and phone — including your current session. You will need to sign in again."
+        confirmLabel="Log out everywhere"
+        destructive
+        loading={loggingOutAll}
+        onConfirm={() => void handleLogoutAllDevices()}
+        onCancel={() => {
+          if (!loggingOutAll) setConfirmLogoutAllOpen(false);
+        }}
+      />
     </div>
   );
 }
