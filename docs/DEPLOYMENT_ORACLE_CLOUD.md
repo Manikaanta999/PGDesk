@@ -53,6 +53,45 @@ sudo certbot certonly --standalone --agree-tos \
 
 Use the same domain and email values in `.env.production`. The Compose stack mounts `/etc/letsencrypt` read-only; certificate files are not copied into the image or repository. For standalone renewal, stop Nginx before renewal and start it again afterward.
 
+## Provision PostgreSQL internal TLS certificates
+
+Production enforces verified TLS (`rejectUnauthorized: true`) on **all** PostgreSQL connections (`app`, `migrate`, and `DATABASE_URL` / `SQL_HOST`), with zero insecure fallback. Before starting `db`, `app`, or `migrate`, generate a private CA and a server certificate for hostname `db` on the VM under `./deploy/postgres/certs/` (never commit private keys or certificates to Git):
+
+```bash
+mkdir -p ./deploy/postgres/certs
+chmod 755 ./deploy/postgres/certs
+
+# 1. Generate private internal CA (keep ca.key off-host or root-only outside the container mount if preferred)
+openssl req -x509 -newkey rsa:4096 -days 3650 -nodes \
+  -keyout ./deploy/postgres/certs/ca.key \
+  -out ./deploy/postgres/certs/ca.crt \
+  -subj "/CN=PGDesk-Internal-Postgres-CA"
+
+# 2. Generate PostgreSQL server key & CSR for Compose service hostname "db"
+openssl req -newkey rsa:4096 -nodes \
+  -keyout ./deploy/postgres/certs/server.key \
+  -out ./deploy/postgres/certs/server.csr \
+  -subj "/CN=db"
+
+printf "subjectAltName=DNS:db\nextendedKeyUsage=serverAuth\n" > ./deploy/postgres/certs/server.ext
+
+# 3. Sign server certificate with the internal CA
+openssl x509 -req -in ./deploy/postgres/certs/server.csr \
+  -CA ./deploy/postgres/certs/ca.crt -CAkey ./deploy/postgres/certs/ca.key -CAcreateserial \
+  -out ./deploy/postgres/certs/server.crt -days 825 -sha256 \
+  -extfile ./deploy/postgres/certs/server.ext
+
+rm -f ./deploy/postgres/certs/server.csr ./deploy/postgres/certs/server.ext ./deploy/postgres/certs/ca.srl
+
+# 4. Enforce strict permissions (postgres:16-alpine runs as UID/GID 70; app runs as UID 1000 read-only)
+sudo chown 70:70 ./deploy/postgres/certs/server.key
+chmod 600 ./deploy/postgres/certs/server.key
+chmod 644 ./deploy/postgres/certs/server.crt ./deploy/postgres/certs/ca.crt
+chmod 600 ./deploy/postgres/certs/ca.key
+```
+
+`docker-compose.yml` mounts `./deploy/postgres/certs:/etc/postgresql/certs:ro` into `db` (`ssl=on`), and mounts **only** `./deploy/postgres/certs/ca.crt:/etc/postgresql/certs/ca.crt:ro` into `app` and `migrate` with `PG_SSL_CA_FILE=/etc/postgresql/certs/ca.crt`. If connecting to an external managed PostgreSQL instance instead, use `DATABASE_URL` (with verified TLS) and set `PG_SSL_CA` or `PG_SSL_CA_FILE` only if the provider uses a custom root CA.
+
 ## Initialize a completely fresh database
 
 Validate Compose interpolation without printing the resolved configuration or secrets:
@@ -100,6 +139,10 @@ Open `https://<APP_DOMAIN>`. The app listens internally on port 3000; Nginx publ
 
 ## Scope and known limitations
 
-**Do not use this deployment as a public tenant-registration launch until the approved authentication repairs are complete.** This stack does not implement email-only verification, invitation-only tenant registration, organization-scoped staff-property assignment, or other application authorization changes. Those remain separate application tasks. The current mailer has configuration support, but not every authentication or notification flow is wired to send email; do not treat deployment configuration as proof of email verification delivery.
+Public Owner, Manager, and Tenant registration is disabled. Production onboarding requires an invitation email provider, the reviewed invitation-schema migration, and a Platform Super Admin provisioned through the protected bootstrap command. Do not expose the app for onboarding until those steps and invitation workflows have been tested in a controlled environment.
+
+After bootstrap and sign-in, Platform Super Admins create organizations and invite their Owners at `/platform-admin`.
+
+The application rejects missing or placeholder production session secrets, production demo mode, and non-HTTPS invitation URLs. Configure an email provider using `RESEND_API_KEY` or `EMAIL_WEBHOOK_URL`; do not set `REQUIRE_EMAIL_VERIFICATION=false` in production.
 
 Local filesystem uploads are persisted in a Docker volume on one VM. They are not shared across multiple app hosts and require separate backup planning.
