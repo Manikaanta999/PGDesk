@@ -31,38 +31,38 @@
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
-  .dark input:not([type='checkbox']):not([type='radio']):not([type='file']):not([type='range']):not([class*='dark:bg-']),
-  .dark select:not([class*='dark:bg-']),
-  .dark textarea:not([class*='dark:bg-']) {
-    background-color: #020617;
-    color: #f1f5f9;
+  .dark :is(
+    input:not([type='checkbox']):not([type='radio']):not([type='file']):not([type='range']):not([type='color']):not([type='button']):not([type='submit']):not([type='reset']):not([type='image']):not([type='hidden']),
+    textarea,
+    select,
+    option
+  ) {
+    background-color: #0f172a !important;
+    color: #f8fafc !important;
+    caret-color: #f8fafc !important;
     border-color: #334155;
+  }
+  .dark :is(
+    input:not([type='checkbox']):not([type='radio']):not([type='file']):not([type='range']):not([type='color']):not([type='button']):not([type='submit']):not([type='reset']):not([type='image']):not([type='hidden']),
+    textarea,
+    select,
+    option
+  ):is(:hover, :focus, :focus-visible, :active) {
+    background-color: #0f172a !important;
+    color: #f8fafc !important;
+    caret-color: #f8fafc !important;
   }
   .dark input::placeholder,
   .dark textarea::placeholder {
-    color: #94a3b8;
+    color: #94a3b8 !important;
   }
-  .dark input:not([class*='dark:bg-']):-webkit-autofill,
-  .dark input:not([class*='dark:bg-']):-webkit-autofill:hover,
-  .dark input:not([class*='dark:bg-']):-webkit-autofill:focus,
-  .dark select:not([class*='dark:bg-']):-webkit-autofill {
-    -webkit-box-shadow: 0 0 0 1000px #020617 inset;
-    -webkit-text-fill-color: #f1f5f9;
-    caret-color: #f1f5f9;
-  }
-}
-
-@layer utilities {
-  .dark input:not([type='checkbox']):not([type='radio']):not([type='file']):not([type='range']):not([class*='dark:bg-']),
-  .dark select:not([class*='dark:bg-']),
-  .dark textarea:not([class*='dark:bg-']) {
-    background-color: #020617;
-    color: #f1f5f9;
-    border-color: #334155;
-  }
-  .dark input::placeholder,
-  .dark textarea::placeholder {
-    color: #94a3b8;
+  .dark input:-webkit-autofill,
+  .dark input:-webkit-autofill:hover,
+  .dark input:-webkit-autofill:focus,
+  .dark input:-webkit-autofill:active {
+    -webkit-box-shadow: 0 0 0 1000px #0f172a inset !important;
+    -webkit-text-fill-color: #f8fafc !important;
+    caret-color: #f8fafc !important;
   }
 }
 
