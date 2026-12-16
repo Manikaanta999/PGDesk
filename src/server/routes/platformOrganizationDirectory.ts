@@ -46,9 +46,9 @@ export function createOrganizationDirectoryHandler(
   };
 }
 
-export async function loadOrganizationDirectory(query: {
+export function buildOrganizationDirectoryQueries(query: {
   search: string; status?: string; plan?: string; page: number; limit: number;
-}): Promise<OrganizationDirectoryResult> {
+}) {
   const where = [sql`${schema.organizations.slug} <> ${PLATFORM_ORG_SLUG}`];
   if (query.status) where.push(eq(schema.organizations.subscriptionStatus, query.status));
   if (query.plan) where.push(eq(schema.organizations.planTier, query.plan));
@@ -57,12 +57,12 @@ export async function loadOrganizationDirectory(query: {
     where.push(or(
       ilike(schema.organizations.name, pattern), ilike(schema.organizations.email, pattern),
       ilike(schema.organizations.phone, pattern),
-      sql`exists (select 1 from ${schema.users} u where u.organization_id = ${schema.organizations.id} and u.role = 'OWNER' and (u.name ilike ${pattern} or u.email ilike ${pattern} or u.phone ilike ${pattern}))`
+      sql`exists (select 1 from ${schema.users} u where u.organization_id = "organizations"."id" and u.role = 'OWNER' and (u.name ilike ${pattern} or u.email ilike ${pattern} or u.phone ilike ${pattern}))`
     )!);
   }
   const filter = and(...where);
-  const [totalRow] = await db.select({ total: sql<number>`count(*)::int` }).from(schema.organizations).where(filter);
-  const organizations = await db.select({
+  const countQuery = db.select({ total: sql<number>`count(*)::int` }).from(schema.organizations).where(filter);
+  const listQuery = db.select({
     id: schema.organizations.id, name: schema.organizations.name, slug: schema.organizations.slug,
     email: schema.organizations.email, phone: schema.organizations.phone,
     planTier: schema.organizations.planTier, subscriptionStatus: schema.organizations.subscriptionStatus,
@@ -70,13 +70,22 @@ export async function loadOrganizationDirectory(query: {
     pilotEntitlement: schema.organizations.pilotEntitlement,
     trialStartedAt: schema.organizations.trialStartedAt, trialEndsAt: schema.organizations.trialEndsAt,
     renewalAt: schema.organizations.renewalAt, createdAt: schema.organizations.createdAt,
-    ownerNames: sql<string[]>`coalesce((select array_agg(u.name order by u.name) from ${schema.users} u where u.organization_id = ${schema.organizations.id} and u.role = 'OWNER' and u.is_active = true), array[]::text[])`,
-    ownerEmails: sql<string[]>`coalesce((select array_agg(u.email order by u.email) from ${schema.users} u where u.organization_id = ${schema.organizations.id} and u.role = 'OWNER' and u.is_active = true), array[]::text[])`,
-    propertyCount: sql<number>`(select count(*)::int from ${schema.properties} p where p.organization_id = ${schema.organizations.id} and p.deleted_at is null and p.record_status = 'ACTIVE')`,
-    bedCount: sql<number>`(select count(*)::int from ${schema.beds} b join ${schema.properties} p on p.id = b.property_id where b.organization_id = ${schema.organizations.id} and p.deleted_at is null and p.record_status = 'ACTIVE')`,
-    occupiedBedCount: sql<number>`(select count(*)::int from ${schema.beds} b join ${schema.properties} p on p.id = b.property_id where b.organization_id = ${schema.organizations.id} and b.status = 'OCCUPIED' and p.deleted_at is null and p.record_status = 'ACTIVE')`,
-    activeTenantCount: sql<number>`(select count(*)::int from ${schema.tenants} t where t.organization_id = ${schema.organizations.id} and t.deleted_at is null and t.record_source = 'LIVE' and t.status in ('ACTIVE', 'NOTICE'))`,
+    ownerNames: sql<string[]>`coalesce((select array_agg(u.name order by u.name) from ${schema.users} u where u.organization_id = "organizations"."id" and u.role = 'OWNER' and u.is_active = true), array[]::text[])`,
+    ownerEmails: sql<string[]>`coalesce((select array_agg(u.email order by u.email) from ${schema.users} u where u.organization_id = "organizations"."id" and u.role = 'OWNER' and u.is_active = true), array[]::text[])`,
+    propertyCount: sql<number>`(select count(*)::int from ${schema.properties} p where p.organization_id = "organizations"."id" and p.deleted_at is null and p.record_status = 'ACTIVE')`,
+    bedCount: sql<number>`(select count(*)::int from ${schema.beds} b join ${schema.properties} p on p.id = b.property_id where b.organization_id = "organizations"."id" and p.deleted_at is null and p.record_status = 'ACTIVE')`,
+    occupiedBedCount: sql<number>`(select count(*)::int from ${schema.beds} b join ${schema.properties} p on p.id = b.property_id where b.organization_id = "organizations"."id" and b.status = 'OCCUPIED' and p.deleted_at is null and p.record_status = 'ACTIVE')`,
+    activeTenantCount: sql<number>`(select count(*)::int from ${schema.tenants} t where t.organization_id = "organizations"."id" and t.deleted_at is null and t.record_source = 'LIVE' and t.status in ('ACTIVE', 'NOTICE'))`,
   }).from(schema.organizations).where(filter).orderBy(desc(schema.organizations.createdAt), desc(schema.organizations.id))
     .limit(query.limit).offset((query.page - 1) * query.limit);
+  return { countQuery, listQuery };
+}
+
+export async function loadOrganizationDirectory(query: {
+  search: string; status?: string; plan?: string; page: number; limit: number;
+}): Promise<OrganizationDirectoryResult> {
+  const { countQuery, listQuery } = buildOrganizationDirectoryQueries(query);
+  const [totalRow] = await countQuery;
+  const organizations = await listQuery;
   return { organizations, page: query.page, limit: query.limit, total: totalRow?.total ?? 0 };
 }

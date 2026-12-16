@@ -117,3 +117,20 @@ test('organization detail endpoint validates IDs and applies platform authorizat
   assert.equal((await get('/31', 'tenant')).status, 403);
   assert.equal((await get('/999x', 'platformAdmin')).status, 400);
 });
+
+test('organization directory SQL qualifies organizations.id inside every correlated subquery', async () => {
+  const { buildOrganizationDirectoryQueries } = await import('./platformOrganizationDirectory.ts');
+  const { countQuery, listQuery } = buildOrganizationDirectoryQueries({
+    search: 'hostel',
+    status: 'PILOT',
+    plan: 'STARTER',
+    page: 1,
+    limit: 25,
+  });
+  const countSql = countQuery.toSQL().sql;
+  const listSql = listQuery.toSQL().sql;
+  assert.equal(countSql.includes('= "id"'), false, 'count SQL must not contain unqualified = "id"');
+  assert.equal(listSql.includes('= "id"'), false, 'list SQL must not contain unqualified = "id"');
+  assert.ok(countSql.includes('"organizations"."id"'));
+  assert.equal((listSql.match(/"organizations"\."id"/g) ?? []).length >= 7, true);
+});
