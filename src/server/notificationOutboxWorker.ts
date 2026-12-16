@@ -9,7 +9,7 @@ import type {
   UserNotificationPrefs,
 } from '../db/schema.ts';
 import { isLogbookAutomationActive } from './logbookSetupPolicy.ts';
-import { getRetrySchedule, isReminderConsentAllowed } from './notificationPolicy.ts';
+import { getRetrySchedule, isEmailChannelAllowedForCategory, isReminderConsentAllowed } from './notificationPolicy.ts';
 import type { OutboxEmailResult } from './mailer.ts';
 import type { NotificationProviders, ReminderNotificationInput } from './notificationProviders.ts';
 import type { WhatsAppProviderResult } from './whatsappCloudApi.ts';
@@ -46,7 +46,9 @@ type NotificationProperty = Pick<
   | 'logbookActivatedAt'
   | 'logbookActivatedByUserId'
   | 'deletedAt'
->;
+> & {
+  recordStatus?: string | null;
+};
 
 type NotificationInvoice = Pick<
   typeof invoices.$inferSelect,
@@ -77,7 +79,9 @@ type NotificationTenant = Pick<
   | 'whatsappNotificationConsent'
   | 'whatsappNotificationConsentAt'
   | 'whatsappNotificationOptOutAt'
->;
+> & {
+  recordSource?: string | null;
+};
 
 type NotificationPayment = Pick<
   typeof payments.$inferSelect,
@@ -92,6 +96,7 @@ export interface NotificationContext {
   notificationPrefs: UserNotificationPrefs | null;
   userEmail?: string | null;
   userPhone?: string | null;
+  emailSuppressed?: boolean;
 }
 
 export interface NotificationOutboxRepository {
@@ -195,9 +200,12 @@ function getPreDispatchSkipReason(
   }
 
   const normalizedType = (claimed.notificationType || 'RENT_REMINDER').trim().toUpperCase();
+  if (!isEmailChannelAllowedForCategory(claimed.channel, normalizedType)) {
+    return 'Email delivery is reserved for essential authentication, invitation, password-reset, and subscription alerts.';
+  }
   if (normalizedType !== 'RENT_REMINDER') {
     const { property, invoice, tenant } = context;
-    if (property && (property.organizationId !== claimed.organizationId || property.deletedAt)) {
+    if (property && (property.organizationId !== claimed.organizationId || property.deletedAt || (property.recordStatus ?? 'ACTIVE') !== 'ACTIVE')) {
       return 'Activation or record eligibility changed before delivery.';
     }
     if (
@@ -211,7 +219,8 @@ function getPreDispatchSkipReason(
       tenant &&
       (tenant.organizationId !== claimed.organizationId ||
         tenant.deletedAt ||
-        tenant.status === 'LEFT')
+        tenant.status === 'LEFT' ||
+        (tenant.recordSource ?? 'LIVE') === 'HISTORICAL_IMPORT')
     ) {
       return 'Activation or record eligibility changed before delivery.';
     }
@@ -227,8 +236,16 @@ function getPreDispatchSkipReason(
     if (claimed.channel === 'IN_APP') {
       return claimed.userId || tenant?.userId ? null : 'No user recipient is available for in-app notification.';
     }
+    if (normalizedType === 'SUBSCRIPTION_ALERT' && claimed.channel === 'WHATSAPP') {
+      // Never route platform-to-owner subscription alerts to tenants or skip silently if owner phone is absent:
+      // allow provider step to reject/fail safely so failure is logged and retryable by Platform Admin.
+      return claimed.tenantId !== null ? 'Subscription alerts must target the organization owner, not a tenant.' : null;
+    }
     if (!resolveOutboxRecipient(claimed, context)) {
       return 'No contact method is available for this channel.';
+    }
+    if (claimed.channel === 'EMAIL' && !isSecurityOrAuth && context.emailSuppressed) {
+      return 'Recipient email address is suppressed due to a previous bounce or complaint.';
     }
     return null;
   }
@@ -248,8 +265,10 @@ function getPreDispatchSkipReason(
     invoice.tenantId !== claimed.tenantId ||
     tenant.propertyId !== claimed.propertyId ||
     property.deletedAt ||
+    (property.recordStatus ?? 'ACTIVE') !== 'ACTIVE' ||
     tenant.deletedAt ||
     tenant.status === 'LEFT' ||
+    (tenant.recordSource ?? 'LIVE') === 'HISTORICAL_IMPORT' ||
     invoice.source !== 'NORMAL' ||
     !isLogbookAutomationActive(property) ||
     !property.logbookActivatedAt ||
@@ -278,6 +297,9 @@ function getPreDispatchSkipReason(
   if (claimed.channel!=='IN_APP'&&!(claimed.channel === 'EMAIL' ? tenant.email : tenant.phone)) {
     return 'No contact method is available for this channel.';
   }
+  if (claimed.channel === 'EMAIL' && context.emailSuppressed) {
+    return 'Recipient email address is suppressed due to a previous bounce or complaint.';
+  }
   return null;
 }
 
@@ -292,9 +314,12 @@ function createProviderInput(
     throw new Error('Cannot create a provider request for an unsupported channel.');
   }
   const normalizedType = (claimed.notificationType || 'RENT_REMINDER').trim().toUpperCase();
+  if (!isEmailChannelAllowedForCategory(claimed.channel, normalizedType)) {
+    throw new Error('Email delivery is reserved for essential authentication, invitation, password-reset, and subscription alerts.');
+  }
   if (normalizedType !== 'RENT_REMINDER') {
-    const recipient = resolveOutboxRecipient(claimed, context);
-    if (!recipient) {
+    const recipient = resolveOutboxRecipient(claimed, context) ?? '';
+    if (!recipient && !(normalizedType === 'SUBSCRIPTION_ALERT' && channel === 'WHATSAPP')) {
       throw new Error('Cannot create a provider request without a recipient.');
     }
     return {
@@ -363,15 +388,17 @@ export function mapNotificationOutcome(
         providerMessageId: result.messageId ?? null,
         lastError: null,
       };
-    case 'unavailable':
+    case 'unavailable': {
+      const explicitFailure = 'skipped' in result && result.skipped === false;
       return {
         ...base,
-        status: 'SKIPPED',
+        status: explicitFailure ? 'FAILED' : 'SKIPPED',
         lastError:
           'reason' in result && result.reason
             ? result.reason
             : 'Notification provider is unavailable.',
       };
+    }
     case 'rejected':
       return {
         ...base,

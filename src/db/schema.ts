@@ -277,6 +277,7 @@ export const properties = pgTable(
     billingMode: billingModeEnum('billing_mode').notNull().default('FIXED_1ST'),
     billingDay: integer('billing_day').notNull().default(1),
     automationEnabled: boolean('automation_enabled').notNull().default(false),
+    recordStatus: text('record_status').notNull().default('ACTIVE'),
     logbookActivatedAt: timestamp('logbook_activated_at'),
     logbookActivatedByUserId: integer('logbook_activated_by_user_id').references(() => users.id),
     deletedAt: timestamp('deleted_at'),
@@ -286,6 +287,11 @@ export const properties = pgTable(
   (table) => [
     uniqueIndex('properties_slug_idx').on(table.slug),
     index('properties_org_idx').on(table.organizationId),
+    index('properties_record_status_idx').on(table.recordStatus),
+    check(
+      'properties_record_status_check',
+      sql`${table.recordStatus} IN ('ACTIVE', 'ARCHIVED')`
+    ),
     check(
       'properties_automation_activation_check',
       sql`NOT ${table.automationEnabled} OR (${table.logbookActivatedAt} IS NOT NULL AND ${table.logbookActivatedByUserId} IS NOT NULL)`
@@ -417,7 +423,12 @@ export const tenants = pgTable(
     leaveDate: text('leave_date'), // YYYY-MM-DD
     noticeRequestedAt: text('notice_requested_at'),
     status: tenantStatusEnum('status').notNull().default('ACTIVE'),
-    monthlyRent: integer('monthly_rent').notNull(),
+    recordSource: text('record_source').notNull().default('LIVE'),
+    historicalRoomNumber: text('historical_room_number'),
+    historicalBedLabel: text('historical_bed_label'),
+    notes: text('notes'),
+    historicalPaymentNotes: text('historical_payment_notes'),
+    monthlyRent: integer('monthly_rent'),
     securityDeposit: integer('security_deposit').notNull().default(0),
     depositStatus: depositStatusEnum('deposit_status').notNull().default('HELD'),
     depositDeductions: integer('deposit_deductions').notNull().default(0),
@@ -431,6 +442,7 @@ export const tenants = pgTable(
     index('tenants_property_idx').on(table.propertyId),
     index('tenants_bed_idx').on(table.bedId),
     index('tenants_status_idx').on(table.status),
+    index('tenants_record_source_idx').on(table.recordSource),
     index('tenants_user_idx').on(table.userId),
     index('tenants_link_status_idx').on(table.accountLinkStatus),
     uniqueIndex('tenants_id_org_idx').on(table.id, table.organizationId),
@@ -439,6 +451,18 @@ export const tenants = pgTable(
       .where(
         sql`${table.bedId} IS NOT NULL AND ${table.deletedAt} IS NULL AND ${table.status} IN ('ACTIVE', 'NOTICE')`
       ),
+    check(
+      'tenants_record_source_check',
+      sql`${table.recordSource} IN ('LIVE', 'HISTORICAL_IMPORT')`
+    ),
+    check(
+      'tenants_monthly_rent_check',
+      sql`${table.monthlyRent} IS NULL OR ${table.monthlyRent} >= 0`
+    ),
+    check(
+      'tenants_historical_record_check',
+      sql`${table.recordSource} <> 'HISTORICAL_IMPORT' OR (${table.status} = 'LEFT' AND ${table.bedId} IS NULL AND ${table.emailNotificationConsent} = false AND ${table.whatsappNotificationConsent} = false)`
+    ),
     check(
       'tenants_email_notification_consent_check',
       sql`NOT ${table.emailNotificationConsent} OR (${table.emailNotificationConsentAt} IS NOT NULL AND ${table.emailNotificationOptOutAt} IS NULL)`

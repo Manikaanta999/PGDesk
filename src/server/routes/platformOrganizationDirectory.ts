@@ -6,8 +6,8 @@ import { logServerError } from '../safeLogger.ts';
 
 export interface OrganizationDirectoryRow {
   id: number; name: string; slug: string; email: string; phone: string;
-  planTier: string; subscriptionStatus: string; trialStartedAt: Date | null;
-  trialEndsAt: Date | null; renewalAt: Date | null; createdAt: Date;
+  planTier: string; subscriptionStatus: string; commercialClassification: string; pilotEntitlement: boolean;
+  trialStartedAt: Date | null; trialEndsAt: Date | null; renewalAt: Date | null; createdAt: Date;
   ownerNames: string[]; ownerEmails: string[]; propertyCount: number; bedCount: number;
   occupiedBedCount: number; activeTenantCount: number;
 }
@@ -66,14 +66,16 @@ export async function loadOrganizationDirectory(query: {
     id: schema.organizations.id, name: schema.organizations.name, slug: schema.organizations.slug,
     email: schema.organizations.email, phone: schema.organizations.phone,
     planTier: schema.organizations.planTier, subscriptionStatus: schema.organizations.subscriptionStatus,
+    commercialClassification: schema.organizations.commercialClassification,
+    pilotEntitlement: schema.organizations.pilotEntitlement,
     trialStartedAt: schema.organizations.trialStartedAt, trialEndsAt: schema.organizations.trialEndsAt,
     renewalAt: schema.organizations.renewalAt, createdAt: schema.organizations.createdAt,
     ownerNames: sql<string[]>`coalesce((select array_agg(u.name order by u.name) from ${schema.users} u where u.organization_id = ${schema.organizations.id} and u.role = 'OWNER' and u.is_active = true), array[]::text[])`,
     ownerEmails: sql<string[]>`coalesce((select array_agg(u.email order by u.email) from ${schema.users} u where u.organization_id = ${schema.organizations.id} and u.role = 'OWNER' and u.is_active = true), array[]::text[])`,
-    propertyCount: sql<number>`(select count(*)::int from ${schema.properties} p where p.organization_id = ${schema.organizations.id} and p.deleted_at is null)`,
-    bedCount: sql<number>`(select count(*)::int from ${schema.beds} b where b.organization_id = ${schema.organizations.id})`,
-    occupiedBedCount: sql<number>`(select count(*)::int from ${schema.beds} b where b.organization_id = ${schema.organizations.id} and b.status = 'OCCUPIED')`,
-    activeTenantCount: sql<number>`(select count(*)::int from ${schema.tenants} t where t.organization_id = ${schema.organizations.id} and t.deleted_at is null and t.status in ('ACTIVE', 'NOTICE'))`,
+    propertyCount: sql<number>`(select count(*)::int from ${schema.properties} p where p.organization_id = ${schema.organizations.id} and p.deleted_at is null and p.record_status = 'ACTIVE')`,
+    bedCount: sql<number>`(select count(*)::int from ${schema.beds} b join ${schema.properties} p on p.id = b.property_id where b.organization_id = ${schema.organizations.id} and p.deleted_at is null and p.record_status = 'ACTIVE')`,
+    occupiedBedCount: sql<number>`(select count(*)::int from ${schema.beds} b join ${schema.properties} p on p.id = b.property_id where b.organization_id = ${schema.organizations.id} and b.status = 'OCCUPIED' and p.deleted_at is null and p.record_status = 'ACTIVE')`,
+    activeTenantCount: sql<number>`(select count(*)::int from ${schema.tenants} t where t.organization_id = ${schema.organizations.id} and t.deleted_at is null and t.record_source = 'LIVE' and t.status in ('ACTIVE', 'NOTICE'))`,
   }).from(schema.organizations).where(filter).orderBy(desc(schema.organizations.createdAt), desc(schema.organizations.id))
     .limit(query.limit).offset((query.page - 1) * query.limit);
   return { organizations, page: query.page, limit: query.limit, total: totalRow?.total ?? 0 };

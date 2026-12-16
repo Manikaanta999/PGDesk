@@ -1,5 +1,6 @@
+import { emailTemplates } from './emailTemplates.ts';
 import { sendOutboxEmail, type OutboxEmailResult } from './mailer.ts';
-import type { RentReminderKind } from './notificationPolicy.ts';
+import { isEmailNotificationCategoryAllowed, type RentReminderKind } from './notificationPolicy.ts';
 import {
   sendWhatsAppCloudMessage,
   type WhatsAppProviderResult,
@@ -31,49 +32,93 @@ export function createNotificationProviders(
   return {
     email: async (input) => {
       const nType = (input.notificationType || 'RENT_REMINDER').trim().toUpperCase();
+      if (!isEmailNotificationCategoryAllowed(nType)) {
+        return {
+          kind: 'rejected',
+          channel: 'resend',
+          status: 400,
+          reason:
+            'Email delivery is reserved for essential authentication, invitation, password-reset, and subscription alerts.',
+        };
+      }
       if (nType !== 'RENT_REMINDER') {
-        const subject =
-          typeof input.payloadJson?.subject === 'string' && input.payloadJson.subject.trim()
-            ? input.payloadJson.subject.trim()
-            : `PGMantra notification - ${nType.replaceAll('_', ' ')}`;
-        const text =
-          typeof input.payloadJson?.text === 'string' && input.payloadJson.text.trim()
-            ? input.payloadJson.text.trim()
-            : typeof input.payloadJson?.body === 'string' && input.payloadJson.body.trim()
-              ? input.payloadJson.body.trim()
-              : `Update from ${input.propertyName || 'your hostel'} (${nType.replaceAll('_', ' ')}).`;
+        const p = input.payloadJson ?? {};
+        const customSubject =
+          typeof p.subject === 'string' && p.subject.trim() ? p.subject.trim() : null;
+        const customText =
+          typeof p.text === 'string' && p.text.trim()
+            ? p.text.trim()
+            : typeof p.body === 'string' && p.body.trim()
+              ? p.body.trim()
+              : null;
+        const customHtml =
+          typeof p.html === 'string' && p.html.trim() ? p.html : null;
+
+        if (customSubject && customText) {
+          const html =
+            customHtml ??
+            emailTemplates.supportNotification({
+              subject: customSubject,
+              heading: customSubject,
+              intro: customText,
+              actionLabel: typeof p.actionLabel === 'string' ? p.actionLabel : undefined,
+              actionUrl: typeof p.actionUrl === 'string' ? p.actionUrl : undefined,
+            }).html;
+          return sendEmail(
+            { to: input.recipient, subject: customSubject, text: customText, html },
+            { idempotencyKey: input.idempotencyKey }
+          );
+        }
+
+        let rendered;
+        if (nType === 'PASSWORD_RESET') {
+          rendered = emailTemplates.passwordChangeSecurityAlert({
+            recipientName: String(p.recipientName ?? 'User'),
+            changedAt: String(p.changedAt ?? ''),
+            actionLabelText: typeof p.actionLabelText === 'string' ? p.actionLabelText : undefined,
+          });
+        } else {
+          rendered = emailTemplates.supportNotification({
+            subject: `PGMantra notification - ${nType.replaceAll('_', ' ')}`,
+            heading: nType.replaceAll('_', ' '),
+            intro: `Update from ${input.propertyName || 'your hostel'} (${nType.replaceAll('_', ' ')}).`,
+          });
+        }
         return sendEmail(
-          { to: input.recipient, subject, text },
+          { to: input.recipient, subject: rendered.subject, text: rendered.text, html: rendered.html },
           { idempotencyKey: input.idempotencyKey }
         );
       }
-      return sendEmail(
-        {
-          to: input.recipient,
-          subject:
-            input.reminderKind === 'OVERDUE'
-              ? `Overdue rent reminder - ${input.invoiceNumber}`
-              : `Upcoming rent reminder - ${input.invoiceNumber}`,
-          text: [
-            `Rent reminder for invoice ${input.invoiceNumber}.`,
-            `Amount due: ${input.amountDue}.`,
-            `Due date: ${input.dueDate}.`,
-          ].join('\n'),
-        },
-        { idempotencyKey: input.idempotencyKey }
-      );
+
+      return {
+        kind: 'rejected',
+        channel: 'resend',
+        status: 400,
+        reason:
+          'Email delivery is reserved for essential authentication, invitation, password-reset, and account security alerts.',
+      };
     },
     whatsapp: async (input) => {
       const nType = (input.notificationType || 'RENT_REMINDER').trim().toUpperCase();
       if (nType === 'PAYMENT_RECEIPT' || nType === 'PAYMENT_CONFIRMATION') {
+        const p = input.payloadJson ?? {};
+        const amountPaid = Number(p.amountPaid ?? input.amountDue ?? 0);
+        const totalRent = typeof p.totalRent === 'number' ? p.totalRent : undefined;
+        const previouslyPaid = typeof p.previouslyPaid === 'number' ? p.previouslyPaid : undefined;
+        const remainingBalance = typeof p.remainingBalance === 'number' ? p.remainingBalance : undefined;
         return sendWhatsApp({
           type: 'PAYMENT_CONFIRMATION',
           ...(input.organizationId !== undefined ? { organizationId: input.organizationId } : {}),
           recipient: input.recipient,
           propertyName: input.propertyName,
-          amountPaid: Number(input.payloadJson?.amountPaid ?? input.amountDue ?? 0),
-          paidDate: String(input.payloadJson?.paidDate ?? input.dueDate ?? ''),
-          receiptNumber: String(input.payloadJson?.receiptNumber ?? input.invoiceNumber ?? ''),
+          amountPaid,
+          paidDate: String(p.paidDate ?? input.dueDate ?? ''),
+          receiptNumber: String(p.receiptNumber ?? input.invoiceNumber ?? ''),
+          ...(typeof p.tenantName === 'string' ? { tenantName: p.tenantName } : {}),
+          ...(typeof p.invoiceNumber === 'string' ? { invoiceNumber: p.invoiceNumber } : { invoiceNumber: input.invoiceNumber }),
+          ...(totalRent !== undefined ? { totalRent } : {}),
+          ...(previouslyPaid !== undefined ? { previouslyPaid } : {}),
+          ...(remainingBalance !== undefined ? { remainingBalance } : {}),
         });
       }
       if (nType === 'TENANT_ADMISSION') {
@@ -96,6 +141,42 @@ export function createNotificationProviders(
           complaintTitle: String(input.payloadJson?.complaintTitle ?? 'Support request'),
           status: String(input.payloadJson?.status ?? 'UPDATED'),
         });
+      }
+      if (nType === 'SUBSCRIPTION_ALERT') {
+        const p = input.payloadJson ?? {};
+        const eventKind = String(p.eventKind ?? 'BILLING_ALERT').trim().toUpperCase();
+        const orgName = String(p.organizationName ?? input.propertyName ?? 'Your Hostel');
+        const amountRupees = String(p.amountRupees ?? '').trim();
+        const invoiceNumber = String(p.invoiceNumber ?? input.invoiceNumber ?? '').trim();
+        const actionDate = String(
+          p.paidDate ?? p.expiresAt ?? p.expiredAt ?? input.dueDate ?? new Date().toISOString().slice(0, 10)
+        );
+        const summaryLine =
+          eventKind === 'PAYMENT_RECEIPT'
+            ? `Subscription payment received${amountRupees ? ` (${amountRupees})` : ''}`
+            : eventKind === 'RENEWAL_CONFIRMATION'
+              ? `Subscription renewed${amountRupees ? ` (${amountRupees})` : ''}`
+              : eventKind === 'PAYMENT_FAILURE'
+                ? `Subscription payment failed: ${String(p.reason ?? 'Please retry payment')}`
+                : eventKind === 'EXPIRED'
+                  ? 'PGMantra subscription expired'
+                  : eventKind === 'EXPIRY_WARNING' || eventKind === 'RENEWAL_REMINDER'
+                    ? `Subscription renewal due in ${Number(p.daysLeft ?? 3)} day(s)`
+                    : 'PGMantra billing update';
+        const referenceValue = invoiceNumber || amountRupees || orgName;
+        return sendWhatsApp(
+          {
+            type: 'SUBSCRIPTION_ALERT',
+            ...(input.organizationId !== undefined ? { organizationId: input.organizationId } : {}),
+            recipient: input.recipient,
+            propertyName: orgName,
+            eventKind,
+            summaryLine,
+            referenceValue,
+            actionDate,
+          },
+          { routePolicy: 'PLATFORM_ONLY' }
+        );
       }
       if (nType !== 'RENT_REMINDER') {
         return {

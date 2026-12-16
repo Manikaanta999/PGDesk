@@ -2,13 +2,16 @@ import { Select } from '../../components/ui/Select';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
+  Archive,
   BedDouble,
   ChevronDown,
   ChevronRight,
   ExternalLink,
+  History,
   Layers,
   Pencil,
   Plus,
+  RotateCcw,
   Trash2,
   UserPlus,
   X,
@@ -43,6 +46,7 @@ interface PropertyItem {
   contactPhone: string;
   description: string;
   isPublic: boolean;
+  recordStatus?: 'ACTIVE' | 'ARCHIVED';
   automationEnabled: boolean;
   stats: {
     totalRooms: number;
@@ -51,6 +55,7 @@ interface PropertyItem {
     vacantBeds: number;
     reservedBeds: number;
     maintenanceBeds: number;
+    historicalStayCount?: number;
   };
 }
 
@@ -120,7 +125,20 @@ export function PropertiesPage() {
   const [searchParams] = useSearchParams();
 
   const [properties, setProperties] = useState<PropertyItem[]>([]);
+  const [archivedProperties, setArchivedProperties] = useState<PropertyItem[]>([]);
   const [activePropId, setActivePropId] = useState<number | null>(null);
+  const [showAddArchivedProp, setShowAddArchivedProp] = useState(false);
+  const [archivedForm, setArchivedForm] = useState({
+    name: '',
+    city: 'Guntur',
+    locality: '',
+    address: '',
+    genderType: 'COED' as 'BOYS' | 'GIRLS' | 'COED',
+    description: '',
+  });
+  const [savingArchivedProp, setSavingArchivedProp] = useState(false);
+  const [archiveTarget, setArchiveTarget] = useState<PropertyItem | null>(null);
+  const [archiving, setArchiving] = useState(false);
   const [floors, setFloors] = useState<BedMapFloor[]>([]);
   const [collapsedFloors, setCollapsedFloors] = useState<Record<number, boolean>>({});
   const [loading, setLoading] = useState(true);
@@ -198,8 +216,9 @@ export function PropertiesPage() {
     setLoading(true);
     setLoadError(null);
     try {
-      const res = await apiFetch<{ properties: PropertyItem[] }>('/api/properties');
+      const res = await apiFetch<{ properties: PropertyItem[]; archivedProperties?: PropertyItem[] }>('/api/properties');
       setProperties(res.properties);
+      setArchivedProperties(res.archivedProperties ?? []);
       if (res.properties.length > 0 && !activePropId) {
         setActivePropId(res.properties[0].id);
       }
@@ -388,17 +407,63 @@ export function PropertiesPage() {
     }
   };
 
+  const handleArchiveProperty = async () => {
+    if (!archiveTarget) return;
+    setArchiving(true);
+    try {
+      await apiFetch(`/api/properties/${archiveTarget.id}/archive`, { method: 'POST' });
+      showToast(`"${archiveTarget.name}" moved to Old / Closed Hostels. Active billing stopped.`);
+      if (activePropId === archiveTarget.id) setActivePropId(null);
+      setArchiveTarget(null);
+      await loadProperties();
+    } catch (err: any) {
+      showToast(err.message || 'Could not archive hostel', 'error');
+    } finally {
+      setArchiving(false);
+    }
+  };
+
+  const handleRestoreProperty = async (prop: PropertyItem) => {
+    try {
+      await apiFetch(`/api/properties/${prop.id}/restore`, { method: 'POST' });
+      showToast(`"${prop.name}" restored to Active Hostels`);
+      await loadProperties();
+    } catch (err: any) {
+      showToast(err.message || 'Could not restore hostel', 'error');
+    }
+  };
+
+  const handleCreateArchivedProperty = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (savingArchivedProp) return;
+    setSavingArchivedProp(true);
+    try {
+      await apiFetch('/api/properties/historical', {
+        method: 'POST',
+        body: JSON.stringify(archivedForm),
+      });
+      showToast(`Saved old/closed hostel "${archivedForm.name}" for Historical Logbook.`);
+      setShowAddArchivedProp(false);
+      setArchivedForm({ name: '', city: 'Guntur', locality: '', address: '', genderType: 'COED', description: '' });
+      await loadProperties();
+    } catch (err: any) {
+      showToast(err.message || 'Could not add old/closed hostel', 'error');
+    } finally {
+      setSavingArchivedProp(false);
+    }
+  };
+
   const handleDeleteProperty = async () => {
     if (!deleteTarget) return;
     setDeleting(true);
     try {
       await apiFetch(`/api/properties/${deleteTarget.id}`, { method: 'DELETE' });
-      showToast(`Hostel "${deleteTarget.name}" archived`);
+      showToast(`Hostel "${deleteTarget.name}" removed`);
       setDeleteTarget(null);
       setActivePropId(null);
       await loadProperties();
     } catch (err: any) {
-      showToast(err.message || 'Could not delete hostel', 'error');
+      showToast(err.message || 'Could not remove hostel', 'error');
     } finally {
       setDeleting(false);
     }
@@ -414,14 +479,24 @@ export function PropertiesPage() {
       breadcrumb="Home / My Hostels & Rooms"
       actions={
         user?.role === 'OWNER' ? (
-          <button
-            type="button"
-            onClick={() => setShowAddProp(true)}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#065F46] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] whitespace-nowrap"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>Add Hostel</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowAddArchivedProp(true)}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+            >
+              <History className="h-3.5 w-3.5" />
+              <span>Add Old / Closed Hostel</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowAddProp(true)}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#065F46] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] whitespace-nowrap"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Add Hostel</span>
+            </button>
+          </div>
         ) : undefined
       }
     >
@@ -490,15 +565,26 @@ export function PropertiesPage() {
                           </Link>
                         )}
                         {user?.role === 'OWNER' && (
-                          <button
-                            type="button"
-                            onClick={() => setDeleteTarget(p)}
-                            aria-label={`Archive ${p.name}`}
-                            title="Archive Hostel"
-                            className="rounded p-1.5 text-slate-500 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => setArchiveTarget(p)}
+                              aria-label={`Move ${p.name} to Old / Closed Hostels`}
+                              title="Move to Old / Closed Hostels (keep history)"
+                              className="rounded p-1.5 text-slate-500 hover:bg-amber-50 hover:text-amber-700 dark:hover:bg-amber-950"
+                            >
+                              <Archive className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeleteTarget(p)}
+                              aria-label={`Delete ${p.name}`}
+                              title="Delete Empty Hostel"
+                              className="rounded p-1.5 text-slate-500 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </>
                         )}
                       </div>
                     </div>
@@ -786,6 +872,69 @@ export function PropertiesPage() {
               )}
             </div>
           </div>
+        )}
+
+        {archivedProperties.length > 0 && (
+          <section
+            id="archived-hostels"
+            className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3 dark:border-slate-800">
+              <div>
+                <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+                  Old / Closed Hostels (Historical Logbook)
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Preserved for historical resident stays and ledger lookup. Excluded from subscription counts and active billing.
+                </p>
+              </div>
+            </div>
+            <div className="mt-4 grid gap-3 md:grid-cols-2 lg:grid-cols-3">
+              {archivedProperties.map((p) => (
+                <div
+                  key={p.id}
+                  className="flex flex-col justify-between rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-950/60"
+                >
+                  <div>
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="font-display text-sm font-bold text-slate-900 dark:text-white">{p.name}</p>
+                      <span className="shrink-0 rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">
+                        Archived · Not billed
+                      </span>
+                    </div>
+                    <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                      {formatTitleCase(p.locality)}, {formatTitleCase(p.city)} · {p.stats.historicalStayCount ?? 0} previous stays
+                    </p>
+                  </div>
+                  <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-200 pt-3 dark:border-slate-800">
+                    <Link
+                      to={`/dashboard/tenants?historical=1&propertyId=${p.id}`}
+                      className="inline-flex items-center gap-1 rounded-lg bg-[#065F46] px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-[#064E3B]"
+                    >
+                      <Plus className="h-3 w-3" />
+                      Add Previous Stay
+                    </Link>
+                    <Link
+                      to={`/dashboard/tenants?propertyId=${p.id}`}
+                      className="inline-flex items-center rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                    >
+                      View Stays
+                    </Link>
+                    {user?.role === 'OWNER' && (
+                      <button
+                        type="button"
+                        onClick={() => void handleRestoreProperty(p)}
+                        className="ml-auto inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1.5 text-[11px] font-medium text-slate-600 hover:bg-white dark:border-slate-700 dark:text-slate-300"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        Restore
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
         )}
       </div>
 
@@ -1513,11 +1662,116 @@ export function PropertiesPage() {
         </AccessibleModal>
       )}
 
+      {showAddArchivedProp && (
+        <AccessibleModal
+          open
+          busy={savingArchivedProp}
+          onClose={() => setShowAddArchivedProp(false)}
+          ariaLabel="Add Old or Closed Hostel"
+        >
+          <form
+            onSubmit={(e) => void handleCreateArchivedProperty(e)}
+            className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900"
+          >
+            <div className="flex items-center justify-between pb-3">
+              <div>
+                <h3 className="font-display text-lg font-semibold">Add Old / Closed Hostel</h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Saved as archived for previous stays only — never billed or published.
+                </p>
+              </div>
+              <button type="button" onClick={() => setShowAddArchivedProp(false)} aria-label="Close modal">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium">Hostel Name *</label>
+                <input
+                  required
+                  value={archivedForm.name}
+                  onChange={(e) => setArchivedForm({ ...archivedForm, name: e.target.value })}
+                  placeholder="e.g., Old Venkateswara Branch"
+                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium">City *</label>
+                  <input
+                    required
+                    value={archivedForm.city}
+                    onChange={(e) => setArchivedForm({ ...archivedForm, city: e.target.value })}
+                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium">Locality</label>
+                  <input
+                    value={archivedForm.locality}
+                    onChange={(e) => setArchivedForm({ ...archivedForm, locality: e.target.value })}
+                    placeholder="Area / Street"
+                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-medium">Type</label>
+                <Select
+                  value={archivedForm.genderType}
+                  onChange={(e) => setArchivedForm({ ...archivedForm, genderType: e.target.value as 'BOYS' | 'GIRLS' | 'COED' })}
+                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                >
+                  <option value="COED">Co-Ed / Mixed</option>
+                  <option value="BOYS">Boys Hostel</option>
+                  <option value="GIRLS">Girls Hostel</option>
+                </Select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium">Archive Notes (optional)</label>
+                <input
+                  value={archivedForm.description}
+                  onChange={(e) => setArchivedForm({ ...archivedForm, description: e.target.value })}
+                  placeholder="e.g., Closed lease in March 2025"
+                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                />
+              </div>
+            </div>
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowAddArchivedProp(false)}
+                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium dark:border-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingArchivedProp}
+                className="rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
+              >
+                {savingArchivedProp ? 'Saving...' : 'Save Closed Hostel'}
+              </button>
+            </div>
+          </form>
+        </AccessibleModal>
+      )}
+
+      <ConfirmDialog
+        open={Boolean(archiveTarget)}
+        title={`Move "${archiveTarget?.name}" to Old / Closed Hostels?`}
+        description="All historical stays and payment records remain viewable in your Logbook, while active billing, public listings, and subscription property counts exclude it."
+        confirmLabel="Move to Closed Hostels"
+        loading={archiving}
+        onConfirm={handleArchiveProperty}
+        onCancel={() => setArchiveTarget(null)}
+      />
+
       <ConfirmDialog
         open={Boolean(deleteTarget)}
-        title={`Archive "${deleteTarget?.name}"?`}
-        description="This hostel will be removed from active operations and public listings. Hostels with active students cannot be archived."
-        confirmLabel="Archive Hostel"
+        title={`Delete "${deleteTarget?.name}"?`}
+        description="This permanently hides the hostel from active operations and public listings. Use Move to Closed Hostels if you want to keep past stay records visible."
+        confirmLabel="Delete Hostel"
         destructive
         loading={deleting}
         onConfirm={handleDeleteProperty}

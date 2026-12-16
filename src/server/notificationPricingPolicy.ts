@@ -1,19 +1,14 @@
 import { z } from 'zod';
-
-const CHARGEABLE_EXTERNAL_CATEGORIES = new Set([
-  'RENT_DUE_REMINDER',
-  'RENT_OVERDUE_REMINDER',
-  'RENT_REMINDER',
-]);
+import { isEmailNotificationCategoryAllowed } from './notificationPolicy.ts';
 
 export function isCategoryEligibleForOwnerPricing(channel: string, messageCategory: string): boolean {
   const normalizedChannel = channel.trim().toUpperCase();
   const normalizedCategory = messageCategory.trim().toUpperCase();
-  if (normalizedChannel === 'IN_APP') return false;
+  if (normalizedChannel === 'IN_APP' || normalizedChannel === 'EMAIL') return false;
   if (normalizedChannel === 'WHATSAPP') {
     return normalizedCategory === 'RENT_DUE_REMINDER' || normalizedCategory === 'RENT_OVERDUE_REMINDER' || normalizedCategory === 'RENT_REMINDER';
   }
-  return CHARGEABLE_EXTERNAL_CATEGORIES.has(normalizedCategory);
+  return false;
 }
 
 const paise = z.string().regex(/^(0|[1-9]\d{0,17})$/, 'Enter a non-negative amount in paise.')
@@ -34,8 +29,9 @@ export const notificationPricingRuleSchema = z.object({
   reason: z.string().trim().min(3).max(500),
 }).strict().superRefine((rule,ctx)=>{
   if ((rule.channel==='EMAIL'&&rule.provider!=='RESEND')||(rule.channel==='WHATSAPP'&&rule.provider!=='META_WHATSAPP')||(rule.channel==='IN_APP'&&rule.provider!=='IN_APP')) ctx.addIssue({code:'custom',path:['provider'],message:'Provider must match the selected channel.'});
+  if(rule.channel==='EMAIL'&&!isEmailNotificationCategoryAllowed(rule.messageCategory))ctx.addIssue({code:'custom',path:['messageCategory'],message:'Routine operational and rent reminder notifications are not eligible for Email (Resend is reserved for auth, invitations, password resets, and subscription notices).'});
   if(rule.channel==='IN_APP'&&(rule.fundingSource!=='FREE'||rule.unitCostPaise!=='0'||rule.customerChargePaise!=='0'))ctx.addIssue({code:'custom',path:['fundingSource'],message:'In-app notifications must remain free.'});
   if(rule.fundingSource!=='OWNER'&&rule.customerChargePaise!=='0')ctx.addIssue({code:'custom',path:['customerChargePaise'],message:'Platform-funded and free messages cannot carry an owner charge.'});
-  if(!isCategoryEligibleForOwnerPricing(rule.channel, rule.messageCategory)&&(rule.fundingSource==='OWNER'||rule.customerChargePaise!=='0'))ctx.addIssue({code:'custom',path:['fundingSource'],message:'Only rent due and overdue reminders may carry a hostel owner wallet charge.'});
+  if(!isCategoryEligibleForOwnerPricing(rule.channel, rule.messageCategory)&&(rule.fundingSource==='OWNER'||rule.customerChargePaise!=='0'))ctx.addIssue({code:'custom',path:['fundingSource'],message:'Only WhatsApp rent due and overdue reminders may carry a hostel owner wallet charge.'});
   if(rule.organizationId!==null&&(!Number.isSafeInteger(rule.organizationId)||rule.organizationId<1))ctx.addIssue({code:'custom',path:['organizationId'],message:'Invalid organization.'});
 });

@@ -14,6 +14,8 @@ export function createOrganizationDetailsHandler() {
         email: schema.organizations.email, phone: schema.organizations.phone, address: schema.organizations.address,
         createdAt: schema.organizations.createdAt, updatedAt: schema.organizations.updatedAt,
         planTier: schema.organizations.planTier, subscriptionStatus: schema.organizations.subscriptionStatus,
+        commercialClassification: schema.organizations.commercialClassification,
+        pilotEntitlement: schema.organizations.pilotEntitlement,
         trialStartedAt: schema.organizations.trialStartedAt, trialEndsAt: schema.organizations.trialEndsAt,
         renewalAt: schema.organizations.renewalAt, graceEndsAt: schema.organizations.graceEndsAt,
       }).from(schema.organizations).where(eq(schema.organizations.id, id)).limit(1);
@@ -22,11 +24,11 @@ export function createOrganizationDetailsHandler() {
       const [owners, propertyCount, roomCount, beds, tenantCount, subscription, pricing, coupons, invoices, payments, refunds, usage] = await Promise.all([
         db.select({ id: schema.users.id, name: schema.users.name, email: schema.users.email, phone: schema.users.phone, isActive: schema.users.isActive, lastLoginAt: schema.users.lastLoginAt })
           .from(schema.users).where(and(eq(schema.users.organizationId, id), eq(schema.users.role, 'OWNER'))).orderBy(desc(schema.users.isActive), schema.users.name),
-        db.select({ count: sql<number>`count(*)::int` }).from(schema.properties).where(and(eq(schema.properties.organizationId, id), isNull(schema.properties.deletedAt))),
-        db.select({ count: sql<number>`count(*)::int` }).from(schema.rooms).where(eq(schema.rooms.organizationId, id)),
+        db.select({ count: sql<number>`count(*)::int` }).from(schema.properties).where(and(eq(schema.properties.organizationId, id), isNull(schema.properties.deletedAt), eq(schema.properties.recordStatus, 'ACTIVE'))),
+        db.select({ count: sql<number>`count(*)::int` }).from(schema.rooms).innerJoin(schema.properties, eq(schema.rooms.propertyId, schema.properties.id)).where(and(eq(schema.rooms.organizationId, id), isNull(schema.properties.deletedAt), eq(schema.properties.recordStatus, 'ACTIVE'))),
         db.select({ total: sql<number>`count(*)::int`, occupied: sql<number>`count(*) filter (where ${schema.beds.status} = 'OCCUPIED')::int`, vacant: sql<number>`count(*) filter (where ${schema.beds.status} = 'VACANT')::int` })
-          .from(schema.beds).where(eq(schema.beds.organizationId, id)),
-        db.select({ count: sql<number>`count(*)::int` }).from(schema.tenants).where(and(eq(schema.tenants.organizationId, id), isNull(schema.tenants.deletedAt), sql`${schema.tenants.status} in ('ACTIVE','NOTICE')`)),
+          .from(schema.beds).innerJoin(schema.properties, eq(schema.beds.propertyId, schema.properties.id)).where(and(eq(schema.beds.organizationId, id), isNull(schema.properties.deletedAt), eq(schema.properties.recordStatus, 'ACTIVE'))),
+        db.select({ count: sql<number>`count(*)::int` }).from(schema.tenants).where(and(eq(schema.tenants.organizationId, id), isNull(schema.tenants.deletedAt), eq(schema.tenants.recordSource, 'LIVE'), sql`${schema.tenants.status} in ('ACTIVE','NOTICE')`)),
         db.select({ id: schema.subscriptions.id, planTier: schema.subscriptions.planTier, status: schema.subscriptions.status, billingPeriod: schema.subscriptions.billingPeriod, activatedAt: schema.subscriptions.activatedAt, renewalAt: schema.subscriptions.renewalAt, trialStartedAt: schema.subscriptions.trialStartedAt, trialEndsAt: schema.subscriptions.trialEndsAt, pricingRuleId: schema.subscriptions.pricingRuleId, pricingVersionId: schema.subscriptions.pricingVersionId })
           .from(schema.subscriptions).where(eq(schema.subscriptions.organizationId, id)).orderBy(desc(schema.subscriptions.id)).limit(1),
         db.select({ assignmentType: schema.organizationPricingAssignments.assignmentType, ruleId: schema.organizationPricingAssignments.ruleId, ruleName: schema.pricingRules.name, pricingModel: schema.pricingRules.pricingModel, perBedPaise: sql<string>`coalesce(${schema.organizationPricingAssignments.customPerBedPaise}, ${schema.pricingRules.perBedChargePaise})::text`, fixedPlatformPaise: sql<string>`coalesce(${schema.organizationPricingAssignments.customFixedPlatformPaise}, ${schema.pricingRules.fixedPlatformChargePaise})::text`, effectiveFrom: schema.organizationPricingAssignments.effectiveFrom, effectiveTo: schema.organizationPricingAssignments.effectiveTo })

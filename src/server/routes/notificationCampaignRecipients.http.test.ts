@@ -127,6 +127,9 @@ test('GET /api/notification-campaigns/:id/recipients enforces OWNER role, org is
           let compiledWhere: { sql: string; params: unknown[] } | null = null;
           const tableName = String((table as Record<symbol, unknown>)?.[Symbol.for('drizzle:Name')] ?? '');
           const chain = {
+            innerJoin() {
+              return chain;
+            },
             leftJoin() {
               return chain;
             },
@@ -231,6 +234,9 @@ test('GET /api/account/notification-commerce enriches usage with outboxStatus/la
         from(table: unknown) {
           const tableName = String((table as Record<symbol, unknown>)?.[Symbol.for('drizzle:Name')] ?? '');
           const chain = {
+            innerJoin() {
+              return chain;
+            },
             leftJoin() {
               return chain;
             },

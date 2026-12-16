@@ -1,0 +1,463 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { CheckCircle2, MessageSquare, X } from 'lucide-react';
+import { AccessibleModal } from '../ui/AccessibleModal';
+import { Select } from '../ui/Select';
+import { formatINR, formatTitleCase } from '../../lib/format';
+
+export type PaymentMethodOption = 'UPI' | 'CASH' | 'BANK' | 'ONLINE';
+
+export interface RecordPaymentTarget {
+  invoiceId: number;
+  invoiceNumber: string;
+  tenantName: string;
+  roomNumber?: string;
+  bedLabel?: string;
+  periodLabel?: string;
+  totalAmount: number;
+  paidAmount: number;
+  balanceDue: number;
+  tenantPhone?: string;
+  whatsappNotificationConsent?: boolean;
+  whatsappOptedOut?: boolean;
+}
+
+export interface RecordPaymentSubmitPayload {
+  invoiceId: number;
+  amount: number;
+  method: PaymentMethodOption;
+  reference: string;
+  paidAt: string;
+  notes?: string;
+  idempotencyKey: string;
+  sendWhatsappReceipt: boolean;
+}
+
+export function computePaymentModalPreview(target: RecordPaymentTarget, amountInput: number) {
+  const safeAmount = Number.isFinite(amountInput) ? Math.max(0, Math.round(amountInput)) : 0;
+  const currentBalance = Math.max(0, Math.round(target.balanceDue));
+  const remainingAfterPayment = Math.max(0, currentBalance - safeAmount);
+  const isValidAmount = safeAmount >= 1 && safeAmount <= currentBalance;
+
+  return {
+    totalRentDue: Math.max(0, Math.round(target.totalAmount)),
+    previouslyPaid: Math.max(0, Math.round(target.paidAmount)),
+    currentBalance,
+    newPaymentAmount: safeAmount,
+    remainingAfterPayment,
+    isPartialPayment: isValidAmount && remainingAfterPayment > 0,
+    isFullSettlement: isValidAmount && remainingAfterPayment === 0,
+    isValidAmount,
+  };
+}
+
+export function RecordPaymentModal({
+  target,
+  targets,
+  onSelectTarget,
+  busy = false,
+  onClose,
+  onConfirm,
+}: {
+  target: RecordPaymentTarget;
+  targets?: RecordPaymentTarget[];
+  onSelectTarget?: (invoiceId: number) => void;
+  busy?: boolean;
+  onClose: () => void;
+  onConfirm: (payload: RecordPaymentSubmitPayload) => Promise<void> | void;
+}) {
+  const [step, setStep] = useState<'FORM' | 'CONFIRM'>('FORM');
+  const [amount, setAmount] = useState<number>(Math.max(1, target.balanceDue));
+  const [method, setMethod] = useState<PaymentMethodOption>('UPI');
+  const [reference, setReference] = useState('');
+  const [paidAt, setPaidAt] = useState(() => {
+    const now = new Date();
+    const ist = new Date(now.getTime() + 330 * 60_000);
+    return ist.toISOString().slice(0, 10);
+  });
+  const [notes, setNotes] = useState('');
+  const [sendWhatsappReceipt, setSendWhatsappReceipt] = useState(true);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [submissionKey, setSubmissionKey] = useState(() =>
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? `pay-${target.invoiceId}-${crypto.randomUUID()}`
+      : `pay-${target.invoiceId}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+  );
+
+  useEffect(() => {
+    setStep('FORM');
+    setAmount(Math.max(1, target.balanceDue));
+    setMethod('UPI');
+    setReference('');
+    setNotes('');
+    setSendWhatsappReceipt(true);
+    setFormError(null);
+    setSubmissionKey(
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? `pay-${target.invoiceId}-${crypto.randomUUID()}`
+        : `pay-${target.invoiceId}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+    );
+  }, [target.invoiceId, target.balanceDue]);
+
+  const preview = useMemo(() => computePaymentModalPreview(target, amount), [target, amount]);
+
+  const roomBedText = useMemo(() => {
+    if (target.roomNumber && target.bedLabel) return `Room ${target.roomNumber} · Bed ${target.bedLabel}`;
+    if (target.roomNumber) return `Room ${target.roomNumber}`;
+    if (target.bedLabel) return `Bed ${target.bedLabel}`;
+    return 'Assigned bed';
+  }, [target.roomNumber, target.bedLabel]);
+
+  const whatsappNotice = useMemo(() => {
+    if (!target.tenantPhone?.trim()) {
+      return 'No mobile number on file — WhatsApp receipt will be marked skipped until phone is added.';
+    }
+    if (target.whatsappOptedOut) {
+      return 'Resident has opted out of WhatsApp messages — receipt will be marked skipped.';
+    }
+    if (target.whatsappNotificationConsent === false) {
+      return 'Resident has not enabled WhatsApp consent — receipt will be skipped and saved in-app/PDF.';
+    }
+    return `Receipt will include paid amount ${formatINR(preview.newPaymentAmount)} and remaining balance ${formatINR(preview.remainingAfterPayment)}.`;
+  }, [
+    target.tenantPhone,
+    target.whatsappOptedOut,
+    target.whatsappNotificationConsent,
+    preview.newPaymentAmount,
+    preview.remainingAfterPayment,
+  ]);
+
+  function handleReviewSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!preview.isValidAmount) {
+      setFormError(`Enter an amount between ₹1 and ${formatINR(preview.currentBalance)}.`);
+      return;
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(paidAt)) {
+      setFormError('Select a valid payment date.');
+      return;
+    }
+    setFormError(null);
+    setStep('CONFIRM');
+  }
+
+  async function handleFinalConfirm() {
+    if (busy || !preview.isValidAmount) return;
+    await onConfirm({
+      invoiceId: target.invoiceId,
+      amount: preview.newPaymentAmount,
+      method,
+      reference: reference.trim(),
+      paidAt,
+      notes: notes.trim() || undefined,
+      idempotencyKey: submissionKey,
+      sendWhatsappReceipt,
+    });
+  }
+
+  return (
+    <AccessibleModal
+      open
+      busy={busy}
+      onClose={onClose}
+      ariaLabel={step === 'CONFIRM' ? 'Confirm Payment' : 'Record Payment'}
+    >
+      <div className="w-full max-w-lg rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-4 dark:border-slate-800">
+          <div>
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-400">
+              {step === 'CONFIRM' ? 'Step 2 of 2 · Confirm Payment' : 'Step 1 of 2 · Payment Details'}
+            </p>
+            <h3 className="mt-0.5 font-display text-lg font-semibold text-slate-900 dark:text-slate-100">
+              {step === 'CONFIRM' ? 'Confirm Rent Payment' : 'Record Payment'}
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {formatTitleCase(target.tenantName)} · {roomBedText} · {target.periodLabel || target.invoiceNumber}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={busy}
+            aria-label="Close modal"
+            className="rounded p-1 text-slate-400 hover:bg-slate-100 disabled:opacity-50 dark:hover:bg-slate-800"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {step === 'FORM' ? (
+          <form onSubmit={handleReviewSubmit} className="mt-4 space-y-3.5">
+            {targets && targets.length > 1 && onSelectTarget && (
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Resident Invoice</label>
+                <Select
+                  value={String(target.invoiceId)}
+                  onChange={(e) => onSelectTarget(Number(e.target.value))}
+                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                >
+                  {targets.map((opt) => (
+                    <option key={opt.invoiceId} value={opt.invoiceId}>
+                      {formatTitleCase(opt.tenantName)} · {opt.periodLabel || opt.invoiceNumber} · Due{' '}
+                      {formatINR(opt.balanceDue)}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            )}
+
+            <div className="grid grid-cols-3 gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs dark:border-slate-800 dark:bg-slate-950">
+              <div>
+                <p className="text-slate-500 dark:text-slate-400">Total Rent Due</p>
+                <p className="mt-0.5 font-mono font-semibold text-slate-900 dark:text-slate-100">
+                  {formatINR(preview.totalRentDue)}
+                </p>
+              </div>
+              <div>
+                <p className="text-slate-500 dark:text-slate-400">Previously Paid</p>
+                <p className="mt-0.5 font-mono font-semibold text-emerald-700 dark:text-emerald-400">
+                  {formatINR(preview.previouslyPaid)}
+                </p>
+              </div>
+              <div>
+                <p className="text-slate-500 dark:text-slate-400">Current Balance</p>
+                <p className="mt-0.5 font-mono font-semibold text-red-600 dark:text-red-400">
+                  {formatINR(preview.currentBalance)}
+                </p>
+              </div>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between">
+                <label htmlFor="record-payment-amount" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Amount Received (₹)
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setAmount(preview.currentBalance)}
+                    className="rounded border border-slate-200 px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                  >
+                    Full ({formatINR(preview.currentBalance)})
+                  </button>
+                </div>
+              </div>
+              <input
+                id="record-payment-amount"
+                type="number"
+                required
+                min={1}
+                max={preview.currentBalance}
+                value={amount || ''}
+                onChange={(e) => {
+                  setAmount(Number(e.target.value));
+                  setFormError(null);
+                }}
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-mono text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              />
+              <div className="mt-1.5 flex items-center justify-between text-xs">
+                <span className="text-slate-500 dark:text-slate-400">Remaining balance after payment</span>
+                <span
+                  className={`font-mono font-semibold ${
+                    preview.remainingAfterPayment === 0
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : 'text-amber-700 dark:text-amber-300'
+                  }`}
+                >
+                  {formatINR(preview.remainingAfterPayment)}
+                  {preview.isFullSettlement ? ' (Paid in full)' : preview.isPartialPayment ? ' (Partial)' : ''}
+                </span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="record-payment-method" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Payment Mode
+                </label>
+                <Select
+                  id="record-payment-method"
+                  value={method}
+                  onChange={(e) => setMethod(e.target.value as PaymentMethodOption)}
+                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                >
+                  <option value="UPI">UPI</option>
+                  <option value="CASH">Cash</option>
+                  <option value="BANK">Bank / IMPS</option>
+                  <option value="ONLINE">Online</option>
+                </Select>
+              </div>
+              <div>
+                <label htmlFor="record-payment-date" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Payment Date
+                </label>
+                <input
+                  id="record-payment-date"
+                  type="date"
+                  required
+                  value={paidAt}
+                  onChange={(e) => setPaidAt(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label htmlFor="record-payment-reference" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                UTR / Receipt Reference
+              </label>
+              <input
+                id="record-payment-reference"
+                value={reference}
+                onChange={(e) => setReference(e.target.value)}
+                placeholder="e.g., UTR63119884210 (optional)"
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="record-payment-notes" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                Notes (optional)
+              </label>
+              <input
+                id="record-payment-notes"
+                maxLength={240}
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                placeholder="e.g., Paid in 2 parts"
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              />
+            </div>
+
+            <label className="flex items-start gap-2.5 rounded-lg border border-slate-200 bg-slate-50/70 p-3 text-xs dark:border-slate-800 dark:bg-slate-950/60">
+              <input
+                type="checkbox"
+                checked={sendWhatsappReceipt}
+                onChange={(e) => setSendWhatsappReceipt(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600"
+              />
+              <span className="space-y-0.5">
+                <span className="flex items-center gap-1.5 font-medium text-slate-800 dark:text-slate-200">
+                  <MessageSquare className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400" />
+                  Send payment receipt through WhatsApp
+                </span>
+                <span className="block text-[11px] text-slate-500 dark:text-slate-400">{whatsappNotice}</span>
+              </span>
+            </label>
+
+            {formError && <p className="text-xs font-medium text-red-600 dark:text-red-400">{formError}</p>}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B]"
+              >
+                Review Payment
+              </button>
+            </div>
+          </form>
+        ) : (
+          <div className="mt-4 space-y-4">
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs dark:border-slate-800 dark:bg-slate-950">
+              <dl className="space-y-2">
+                <div className="flex justify-between gap-4">
+                  <dt className="text-slate-500 dark:text-slate-400">Tenant</dt>
+                  <dd className="font-semibold text-slate-900 dark:text-slate-100">
+                    {formatTitleCase(target.tenantName)}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-4">
+                  <dt className="text-slate-500 dark:text-slate-400">Room / Bed</dt>
+                  <dd className="font-medium text-slate-800 dark:text-slate-200">{roomBedText}</dd>
+                </div>
+                <div className="flex justify-between gap-4">
+                  <dt className="text-slate-500 dark:text-slate-400">Rent Month / Invoice</dt>
+                  <dd className="font-medium text-slate-800 dark:text-slate-200">
+                    {target.periodLabel ? `${target.periodLabel} (${target.invoiceNumber})` : target.invoiceNumber}
+                  </dd>
+                </div>
+                <div className="border-t border-slate-200 pt-2 dark:border-slate-800" />
+                <div className="flex justify-between gap-4">
+                  <dt className="text-slate-500 dark:text-slate-400">Total Rent Due</dt>
+                  <dd className="font-mono font-medium text-slate-900 dark:text-slate-100">
+                    {formatINR(preview.totalRentDue)}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-4">
+                  <dt className="text-slate-500 dark:text-slate-400">Previously Paid</dt>
+                  <dd className="font-mono font-medium text-emerald-700 dark:text-emerald-400">
+                    {formatINR(preview.previouslyPaid)}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-4">
+                  <dt className="text-slate-500 dark:text-slate-400">Current Balance</dt>
+                  <dd className="font-mono font-medium text-slate-900 dark:text-slate-100">
+                    {formatINR(preview.currentBalance)}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-4 rounded-lg bg-emerald-50 px-2.5 py-2 dark:bg-emerald-950/40">
+                  <dt className="font-semibold text-emerald-900 dark:text-emerald-200">New Payment Amount</dt>
+                  <dd className="font-mono text-sm font-bold text-emerald-700 dark:text-emerald-300">
+                    {formatINR(preview.newPaymentAmount)}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-4">
+                  <dt className="font-medium text-slate-700 dark:text-slate-300">Remaining Balance</dt>
+                  <dd
+                    className={`font-mono font-semibold ${
+                      preview.remainingAfterPayment === 0
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-amber-700 dark:text-amber-300'
+                    }`}
+                  >
+                    {formatINR(preview.remainingAfterPayment)}
+                  </dd>
+                </div>
+                <div className="border-t border-slate-200 pt-2 dark:border-slate-800" />
+                <div className="flex justify-between gap-4">
+                  <dt className="text-slate-500 dark:text-slate-400">Method & Date</dt>
+                  <dd className="font-medium text-slate-800 dark:text-slate-200">
+                    {method} · {paidAt}
+                    {reference.trim() ? ` · ${reference.trim()}` : ''}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-4">
+                  <dt className="text-slate-500 dark:text-slate-400">Send WhatsApp payment receipt</dt>
+                  <dd className="font-semibold text-slate-900 dark:text-slate-100">
+                    {sendWhatsappReceipt ? 'Yes' : 'No'}
+                  </dd>
+                </div>
+              </dl>
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setStep('FORM')}
+                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300"
+              >
+                Back to Edit
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleFinalConfirm()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                {busy ? 'Recording Payment...' : 'Confirm Payment'}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </AccessibleModal>
+  );
+}

@@ -7,7 +7,9 @@ import { AuthContext, type AuthContextValue } from '../context/AuthContext.tsx';
 import { LanguageProvider } from '../context/LanguageContext.tsx';
 import { ToastProvider } from '../context/ToastContext.tsx';
 import { AccountSettingsPanel } from './account/AccountSettingsPanel.tsx';
+import { AboutPgMantraContent } from './about/AboutPgMantraContent.tsx';
 import { DashboardLayout, getVisibleMoreMenuItems, MORE_MENU_ITEMS } from './layout/DashboardLayout.tsx';
+import { PLATFORM_ADMIN_NAV_ITEMS } from './platform/PlatformAdminLayout.tsx';
 import { DemoRequestForm } from './public/DemoRequestForm.tsx';
 import { HeroProductPreview } from './public/HeroProductPreview.tsx';
 import { AccessibleModal } from './ui/AccessibleModal.tsx';
@@ -15,14 +17,17 @@ import { ConfirmDialog } from './ui/ConfirmDialog.tsx';
 import { ErrorRetryCard } from './ui/ErrorRetryCard.tsx';
 import { LanguageSwitcher } from './ui/LanguageSwitcher.tsx';
 import { Select } from './ui/Select.tsx';
+import { LoginPage } from '../pages/LoginPage.tsx';
 import { BillingPage } from '../pages/dashboard/BillingPage.tsx';
 import { ComplaintsPage } from '../pages/dashboard/ComplaintsPage.tsx';
 import { ExpensesPage } from '../pages/dashboard/ExpensesPage.tsx';
 import { LeadsPage } from '../pages/dashboard/LeadsPage.tsx';
 import { LogbookSetupPage } from '../pages/dashboard/LogbookSetupPage.tsx';
 import { NoticesPage } from '../pages/dashboard/NoticesPage.tsx';
+import { OverviewPage } from '../pages/dashboard/OverviewPage.tsx';
 import { PropertiesPage } from '../pages/dashboard/PropertiesPage.tsx';
 import { SettingsPage } from '../pages/dashboard/SettingsPage.tsx';
+import { SubscriptionBillingPage } from '../pages/dashboard/SubscriptionBillingPage.tsx';
 import { TenantsPage } from '../pages/dashboard/TenantsPage.tsx';
 
 type Listener = (event: ShimEvent) => void;
@@ -915,4 +920,311 @@ test('custom Select exposes accessible options and updates its selected value', 
     await clickEl(option);
     assert.equal(selectedValue, '12');
   });
+});
+
+test('M1: AccountSettingsPanel exposes email-change Resend Code with password/cooldown feedback and LoginPage exposes Reset Code resend', async () => {
+  const originalFetch = globalThis.fetch;
+  let resendCalls = 0;
+  try {
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/account/email-change/request') && init?.method === 'POST') {
+        resendCalls += 1;
+        return new Response(
+          JSON.stringify({ ok: true, message: 'A 6-digit verification code has been sent to next@example.com.' }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          profile: {
+            id: 2,
+            name: 'Owner A',
+            email: 'owner@example.com',
+            phone: '9876543210',
+            photoUrl: null,
+            role: 'OWNER',
+            emailVerified: true,
+            lastLoginAt: null,
+            notificationPrefs: { hostelNotices: true, rentReminders: true, complaintUpdates: true },
+            rentReminderConsent: { email: true, whatsapp: true },
+            pendingEmail: 'next@example.com',
+            pendingPhone: null,
+            hasPassword: false,
+          },
+          sessions: [],
+          securityLogs: [],
+          authPolicy: {
+            emailVerificationEnabled: true,
+            smsOtpEnabled: false,
+            passwordResetEmailEnabled: true,
+            forgotPasswordMessage: '',
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    await withMountedDom(async ({ container, clickEl, createTrackedRoot }) => {
+      const root = createTrackedRoot(container);
+      await act(async () => {
+        root.render(
+          <ToastProvider>
+            <AuthContext.Provider value={makeAuthValue('OWNER')}>
+              <AccountSettingsPanel initialSection="security" />
+            </AuthContext.Provider>
+          </ToastProvider>
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const resendBtn = container
+        .getElementsByTagName('button')
+        .find((b) => b.textContent.includes('Resend Code'));
+      assert.ok(resendBtn, 'Resend Code button must be rendered for pendingEmail');
+      await clickEl(resendBtn);
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      assert.equal(resendCalls, 1);
+      assert.ok(container.textContent.includes('Resend Code (30s)'));
+    });
+
+    await withMountedDom(async ({ container, createTrackedRoot }) => {
+      const root = createTrackedRoot(container);
+      const authVal = {
+        ...makeAuthValue('OWNER'),
+        user: null,
+        organization: null,
+        authPolicy: {
+          emailVerificationEnabled: true,
+          smsOtpEnabled: false,
+          passwordResetEmailEnabled: true,
+          forgotPasswordMessage: '',
+        },
+      };
+      await act(async () => {
+        root.render(
+          <MemoryRouter initialEntries={['/login?mode=reset']}>
+            <ToastProvider>
+              <AuthContext.Provider value={authVal}>
+                <LoginPage />
+              </AuthContext.Provider>
+            </ToastProvider>
+          </MemoryRouter>
+        );
+      });
+
+      const resetResendBtn = container
+        .getElementsByTagName('button')
+        .find((b) => b.textContent.includes('Resend Reset Code'));
+      assert.ok(resetResendBtn, 'LoginPage reset mode must render Resend Reset Code button');
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('About PGMantra renders implemented features across Owner, Tenant (without billing info), Admin, and Public navigation', async () => {
+  assert.ok(
+    MORE_MENU_ITEMS.some((item) => item.id === 'about' && item.to === '/dashboard/about'),
+    'MORE_MENU_ITEMS must expose About PGMantra'
+  );
+  assert.ok(
+    getVisibleMoreMenuItems('MANAGER').some((item) => item.id === 'about'),
+    'Managers must also have access to About PGMantra'
+  );
+  assert.ok(
+    PLATFORM_ADMIN_NAV_ITEMS.some((item) => item.id === 'about' && item.to === '/platform-admin/about'),
+    'PLATFORM_ADMIN_NAV_ITEMS must expose About PGMantra'
+  );
+
+  await withMountedDom(async ({ container, createTrackedRoot }) => {
+    const root = createTrackedRoot(container);
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <AboutPgMantraContent variant="tenant" onTenantNavigate={() => {}} />
+        </MemoryRouter>
+      );
+    });
+
+    const text = container.textContent;
+    assert.ok(text.includes('Everything you need to manage your PG or hostel, in one place.'));
+    assert.ok(
+      text.includes(
+        'PGMantra helps hostel and PG owners manage tenants, rooms, rent payments, expenses and daily operations from one simple platform.'
+      )
+    );
+    for (const heading of [
+      'Hostel & Property Management',
+      'Tenant Management',
+      'Rent & Payment Management',
+      'Digital Logbook',
+      'Expense Management',
+      'WhatsApp Notifications',
+      'Owner Dashboard',
+      'Tenant Portal',
+    ]) {
+      assert.ok(text.includes(heading), `About page must include feature card: ${heading}`);
+    }
+    assert.equal(text.includes('Pilot Tester'), false, 'Tenant About view must not show pilot billing info');
+    assert.equal(text.includes('Subscription Billing'), false, 'Tenant About view must not show subscription billing info');
+  });
+});
+
+test('Pilot Owner sees non-intrusive Pilot Tester indicator on Overview and Coming Soon experience on Subscription Billing without quote/checkout calls', async () => {
+  const originalFetch = globalThis.fetch;
+  let quoteCalledForPilot = false;
+  let billingCalls = 0;
+
+  globalThis.fetch = (async (input: string | URL) => {
+    const url = String(input);
+    if (url.includes('/api/dashboard')) {
+      return new Response(
+        JSON.stringify({
+          periodLabel: 'Dec 2026',
+          kpis: {
+            occupancyPct: 75,
+            totalBeds: 20,
+            occupiedBeds: 15,
+            vacantBeds: 5,
+            collectedThisMonth: 50000,
+            pendingThisMonth: 12000,
+            openComplaints: 1,
+            newLeads: 2,
+            pendingUpiApprovals: 0,
+          },
+          revenueSeries: [],
+          overdueTenants: [],
+          upcomingMoveOuts: [],
+          properties: [],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.includes('/api/subscription-billing/quote')) {
+      quoteCalledForPilot = true;
+      return new Response(JSON.stringify({ error: 'should not quote pilot' }), { status: 409 });
+    }
+    if (url.includes('/api/subscription-billing')) {
+      billingCalls += 1;
+      return new Response(
+        JSON.stringify({
+          organization: {
+            id: 1,
+            subscriptionStatus: 'PILOT',
+            commercialClassification: 'PILOT',
+            pilotEntitlement: true,
+            isPilot: true,
+            billingDisabledReason: 'COMING_SOON',
+          },
+          subscription: {
+            status: 'PILOT',
+            billingPeriod: 'MONTHLY',
+            renewalAt: null,
+            trialStartedAt: null,
+            trialEndsAt: null,
+            trialDaysRemaining: null,
+          },
+          invoices: [],
+          payments: [],
+          refunds: [],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }) as typeof fetch;
+
+  try {
+    const pilotAuth = makeAuthValue('OWNER');
+    pilotAuth.organization = {
+      ...pilotAuth.organization!,
+      commercialClassification: 'PILOT',
+      subscriptionStatus: 'PILOT',
+      pilotEntitlement: true,
+    };
+
+    await withMountedDom(async ({ container, createTrackedRoot }) => {
+      const root = createTrackedRoot(container);
+      await act(async () => {
+        root.render(
+          <MemoryRouter initialEntries={['/dashboard']}>
+            <ToastProvider>
+              <LanguageProvider>
+                <AuthContext.Provider value={pilotAuth}>
+                  <OverviewPage />
+                </AuthContext.Provider>
+              </LanguageProvider>
+            </ToastProvider>
+          </MemoryRouter>
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const overviewText = container.textContent;
+      assert.ok(overviewText.includes("You're an Early Pilot Tester"));
+      assert.ok(overviewText.includes('Enjoy free access during the pilot testing period.'));
+      assert.ok(overviewText.includes('Your feedback helps us build a better product.'));
+    });
+
+    await withMountedDom(async ({ container, createTrackedRoot }) => {
+      const root = createTrackedRoot(container);
+      await act(async () => {
+        root.render(
+          <MemoryRouter initialEntries={['/dashboard/subscription-billing']}>
+            <ToastProvider>
+              <AuthContext.Provider value={pilotAuth}>
+                <SubscriptionBillingPage />
+              </AuthContext.Provider>
+            </ToastProvider>
+          </MemoryRouter>
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      assert.equal(billingCalls > 0, true);
+      assert.equal(quoteCalledForPilot, false, 'Pilot Coming Soon screen must not trigger billing quote calls');
+      const subText = container.textContent;
+      assert.ok(subText.includes('Subscription Billing is Coming Soon'));
+      assert.ok(subText.includes("You're currently a PGMantra Pilot Tester."));
+      assert.equal(subText.includes('Create subscription invoice'), false);
+      assert.equal(subText.includes('Choose billing period'), false);
+    });
+
+    // Manager & Non-pilot customer Owner must NOT see the Pilot Tester banner on OverviewPage
+    const customerAuth = makeAuthValue('OWNER');
+    customerAuth.organization = {
+      ...customerAuth.organization!,
+      commercialClassification: 'CUSTOMER',
+      subscriptionStatus: 'TRIALING',
+      pilotEntitlement: false,
+    };
+    await withMountedDom(async ({ container, createTrackedRoot }) => {
+      const root = createTrackedRoot(container);
+      await act(async () => {
+        root.render(
+          <MemoryRouter initialEntries={['/dashboard']}>
+            <ToastProvider>
+              <LanguageProvider>
+                <AuthContext.Provider value={customerAuth}>
+                  <OverviewPage />
+                </AuthContext.Provider>
+              </LanguageProvider>
+            </ToastProvider>
+          </MemoryRouter>
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      assert.equal(container.textContent.includes("You're an Early Pilot Tester"), false);
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

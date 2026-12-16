@@ -31,7 +31,7 @@ export function PublicNavbar({
     { label: 'Features', href: isHome ? '#features' : '/#features', isRoute: !isHome },
     { label: 'WhatsApp', href: isHome ? '#whatsapp' : '/#whatsapp', isRoute: !isHome },
     { label: 'How It Works', href: isHome ? '#how-it-works' : '/#how-it-works', isRoute: !isHome },
-    { label: 'Cities', href: isHome ? '#cities' : '/#cities', isRoute: !isHome },
+    { label: 'About', href: '/about', isRoute: true },
     { label: 'Pricing', href: isHome ? '#pricing' : '/#pricing', isRoute: !isHome },
     { label: 'Browse Hostels', href: '/hostels', isRoute: true },
   ];

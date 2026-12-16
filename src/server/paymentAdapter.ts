@@ -477,7 +477,22 @@ export function createRazorpayPaymentAdapter(
       return { ...base, status: 'SUCCEEDED', providerPaymentId: typeof payment.id === 'string' ? payment.id : null };
     }
     if (order.status === 'created' && order.attempts === 0) return { ...base, status: 'CONFIRMED_CREATED', providerPaymentId: null };
-    // An attempted order can have failed payment attempts and still be retried.
+    const payments = await paymentsFor(orderId);
+    const captured = payments.filter((payment) => payment.status === 'captured' && payment.captured === true);
+    if (captured.length === 1) {
+      const payment = captured[0]!;
+      if (razorpayPaise(payment.amount) === expected.amountPaise && payment.currency === expected.currency && payment.order_id === orderId) {
+        return { ...base, status: 'SUCCEEDED', providerPaymentId: typeof payment.id === 'string' ? payment.id : null };
+      }
+    }
+    if (payments.length > 0 && payments.every((payment) => payment.status === 'failed')) {
+      const latestFailed = payments[payments.length - 1]!;
+      return {
+        ...base,
+        status: 'FAILED',
+        providerPaymentId: typeof latestFailed.id === 'string' ? latestFailed.id : null,
+      };
+    }
     return { ...base, status: 'PENDING', providerPaymentId: null };
   };
 
@@ -896,4 +911,92 @@ export function createPaytmSignatureForTesting(data: string, key: string, salt: 
 
 export function createPaytmCallbackSignatureForTesting(fields: Record<string, string>, key: string, salt: string): string {
   return paytmChecksum(paytmCallbackChecksumData(fields), key, salt);
+}
+
+export interface RazorpayHealthStatus {
+  configured: boolean;
+  mode: 'TEST' | 'LIVE' | 'UNCONFIGURED';
+  webhookConfigured: boolean;
+  apiReachable: boolean;
+  message: string;
+}
+
+export async function checkRazorpayApiHealth(
+  environment: Record<string, string | undefined> = process.env,
+  fetchFn: typeof fetch = fetch
+): Promise<RazorpayHealthStatus> {
+  const rawMode = (environment.RAZORPAY_MODE ?? 'test').trim().toLowerCase();
+  const mode: 'TEST' | 'LIVE' | 'UNCONFIGURED' =
+    rawMode === 'live' ? 'LIVE' : rawMode === 'test' ? 'TEST' : 'UNCONFIGURED';
+  const keyId = environment.RAZORPAY_KEY_ID?.trim() || '';
+  const keySecret = environment.RAZORPAY_KEY_SECRET?.trim() || '';
+  const webhookConfigured = Boolean(environment.RAZORPAY_WEBHOOK_SECRET?.trim());
+  const expectedPrefix = rawMode === 'live' ? 'rzp_live_' : 'rzp_test_';
+  const liveApproved =
+    rawMode !== 'live' ||
+    environment.RAZORPAY_LIVE_MODE_APPROVED?.trim().toLowerCase() === 'true';
+
+  if (!keyId || !keySecret || !keyId.startsWith(expectedPrefix) || !liveApproved) {
+    return {
+      configured: false,
+      mode: 'UNCONFIGURED',
+      webhookConfigured,
+      apiReachable: false,
+      message: 'Razorpay credentials are not configured or live approval flag is disabled.',
+    };
+  }
+  if (
+    environment.PGDESK_AUTH_TEST_MODE?.trim().toLowerCase() === 'true' ||
+    environment.NODE_ENV?.trim().toLowerCase() === 'test'
+  ) {
+    return {
+      configured: true,
+      mode,
+      webhookConfigured,
+      apiReachable: false,
+      message: `Razorpay ${mode} mode configured (live API calls disabled in test mode).`,
+    };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const res = await fetchFn('https://api.razorpay.com/v1/orders?count=1', {
+      method: 'GET',
+      headers: {
+        Authorization: `Basic ${Buffer.from(`${keyId}:${keySecret}`).toString('base64')}`,
+        Accept: 'application/json',
+      },
+      signal: controller.signal,
+    });
+    await res.body?.cancel();
+    if (res.status === 401 || res.status === 403) {
+      return {
+        configured: true,
+        mode,
+        webhookConfigured,
+        apiReachable: false,
+        message: 'Razorpay API rejected the configured Key ID / Key Secret.',
+      };
+    }
+    return {
+      configured: true,
+      mode,
+      webhookConfigured,
+      apiReachable: res.ok,
+      message: res.ok
+        ? `Razorpay ${mode} API connectivity verified.`
+        : `Razorpay API returned HTTP ${res.status}.`,
+    };
+  } catch {
+    return {
+      configured: true,
+      mode,
+      webhookConfigured,
+      apiReachable: false,
+      message: 'Razorpay API health check timed out or failed.',
+    };
+  } finally {
+    clearTimeout(timer);
+  }
 }

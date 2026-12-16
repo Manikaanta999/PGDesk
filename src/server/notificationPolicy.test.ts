@@ -67,42 +67,45 @@ test('retry schedule uses bounded exponential backoff and eventually stops', () 
   assert.equal(getRetrySchedule(8, now).status, 'FAILED');
 });
 
-test('notification delivery requires explicit channel consent and no opt-out', () => {
-  const consent = {
-    channel: 'EMAIL' as const,
+test('notification delivery rejects EMAIL rent reminders and enforces explicit WHATSAPP consent without opt-out', () => {
+  const whatsappConsent = {
+    channel: 'WHATSAPP' as const,
     emailConsent: true,
     emailConsentAt: new Date('2026-03-01T00:00:00.000Z'),
     emailOptOutAt: null,
-    whatsappConsent: false,
-    whatsappConsentAt: null,
+    whatsappConsent: true,
+    whatsappConsentAt: new Date('2026-03-01T00:00:00.000Z'),
     whatsappOptOutAt: null,
     rentRemindersEnabled: true,
   };
-  assert.equal(isReminderConsentAllowed(consent), true);
-  assert.equal(isReminderConsentAllowed({ ...consent, emailConsent: false }), false);
+  assert.equal(isReminderConsentAllowed({ ...whatsappConsent, channel: 'EMAIL' }), false);
+  assert.equal(isReminderConsentAllowed(whatsappConsent), true);
+  assert.equal(isReminderConsentAllowed({ ...whatsappConsent, whatsappConsent: false }), false);
   assert.equal(
-    isReminderConsentAllowed({ ...consent, emailOptOutAt: new Date() }),
+    isReminderConsentAllowed({ ...whatsappConsent, whatsappOptOutAt: new Date() }),
     false
   );
   assert.equal(
-    isReminderConsentAllowed({ ...consent, rentRemindersEnabled: false }),
+    isReminderConsentAllowed({ ...whatsappConsent, rentRemindersEnabled: false }),
     false
   );
 });
 
-test('notification providers keep email delivery and dispatch rent reminders to the WhatsApp adapter', async () => {
-  const emailResult = { kind: 'accepted', channel: 'resend', messageId: 'resend-message-7' } as const;
+test('notification providers block prohibited email rent reminders while allowing auth emails and WhatsApp rent reminders', async () => {
+  let emailCalls = 0;
   let whatsappInput: unknown;
+  const emailResult = { kind: 'accepted', channel: 'resend', messageId: 'resend-auth-7' } as const;
   const providers = createNotificationProviders(async (_input, options) => {
-    assert.equal(options?.idempotencyKey, 'rent-reminder:42:before_due:email');
+    emailCalls += 1;
+    assert.equal(options?.idempotencyKey, 'auth-otp:42:email');
     return emailResult;
   }, async (input) => {
     whatsappInput = input;
     return { kind: 'unavailable', channel: 'none', reason: 'WhatsApp is not configured.' };
   });
-  const input = {
+  const rentInput = {
     outboxId: 7,
-    idempotencyKey: 'rent-reminder:42:before_due:email',
+    idempotencyKey: 'rent-reminder:42:before_due:whatsapp',
     recipient: 'local-test@example.invalid',
     propertyName: 'Maple House',
     invoiceNumber: 'PGD-TEST-1',
@@ -110,8 +113,24 @@ test('notification providers keep email delivery and dispatch rent reminders to 
     dueDate: '2026-03-10',
     reminderKind: 'BEFORE_DUE' as const,
   };
-  assert.deepEqual(await providers.email(input), emailResult);
-  assert.deepEqual(await providers.whatsapp(input), {
+  const rejectedEmail = await providers.email({
+    ...rentInput,
+    idempotencyKey: 'rent-reminder:42:before_due:email',
+    notificationType: 'RENT_REMINDER',
+  });
+  assert.equal(rejectedEmail.kind, 'rejected');
+  assert.equal(emailCalls, 0);
+
+  const authEmail = await providers.email({
+    ...rentInput,
+    notificationType: 'AUTH_OTP',
+    idempotencyKey: 'auth-otp:42:email',
+    payloadJson: { subject: 'Login OTP', text: 'Code 123456' },
+  });
+  assert.deepEqual(authEmail, emailResult);
+  assert.equal(emailCalls, 1);
+
+  assert.deepEqual(await providers.whatsapp(rentInput), {
     kind: 'unavailable',
     channel: 'none',
     reason: 'WhatsApp is not configured.',

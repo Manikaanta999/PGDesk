@@ -50,7 +50,10 @@ import {
 import { logServerError } from '../safeLogger.ts';
 import { logAudit } from '../audit.ts';
 import { rejectPublicRegistration } from '../publicRegistration.ts';
-import { isEmailDeliveryConfigured, sendTransactionalEmail } from '../mailer.ts';
+import { isEmailDeliveryConfigured, sendOutboxEmail, sendTransactionalEmail } from '../mailer.ts';
+import { emailTemplates } from '../emailTemplates.ts';
+import { validateEmailForAccountFlow } from '../emailValidation.ts';
+import { enqueueOutboxNotificationSafe, formatIstTimestamp } from '../transactionalOutbox.ts';
 import {
   createDbOtpGuardStore,
   formatLockoutResponse,
@@ -65,6 +68,7 @@ export interface AuthRouterDeps {
   env?: NodeJS.ProcessEnv;
   ensureReady?: () => Promise<void>;
   sendEmail?: typeof sendTransactionalEmail;
+  sendOutboxEmail?: typeof sendOutboxEmail;
   isEmailConfigured?: (env?: NodeJS.ProcessEnv) => boolean;
   revokeFirebaseTokens?: typeof revokeFirebaseRefreshTokens;
   resolveAuth?: typeof resolveAuthUser;
@@ -73,6 +77,9 @@ export interface AuthRouterDeps {
   revokeAllUserSessions?: (userId: number, now: Date, tx?: OtpGuardTransaction) => Promise<void>;
   loadOrganization?: (organizationId: number) => Promise<typeof schema.organizations.$inferSelect | null>;
   recordAudit?: typeof logAudit;
+  validateEmail?: typeof validateEmailForAccountFlow;
+  enqueueSecurityNotification?: typeof enqueueOutboxNotificationSafe;
+  findLoginCandidates?: (identifier: string, normalizedPhone: string) => Promise<(typeof schema.users.$inferSelect)[]>;
 }
 
 async function defaultEnsureAppReady(): Promise<void> {
@@ -107,7 +114,8 @@ export function createAuthRouter(deps: AuthRouterDeps = {}) {
   const getNow = deps.now ?? (() => new Date());
   const getEnv = () => deps.env ?? process.env;
   const ensureReady = deps.ensureReady ?? defaultEnsureAppReady;
-  const sendEmail = deps.sendEmail ?? sendTransactionalEmail;
+  const sendEmail = deps.sendEmail;
+  const dispatchOutboxEmail = deps.sendOutboxEmail ?? sendOutboxEmail;
   const isEmailConfigured = deps.isEmailConfigured ?? isEmailDeliveryConfigured;
   const revokeFirebaseTokens = deps.revokeFirebaseTokens ?? revokeFirebaseRefreshTokens;
   const resolveAuth = deps.resolveAuth ?? resolveAuthUser;
@@ -145,6 +153,21 @@ export function createAuthRouter(deps: AuthRouterDeps = {}) {
       return org ?? null;
     });
   const recordAudit = deps.recordAudit ?? logAudit;
+  const validateEmail = deps.validateEmail ?? validateEmailForAccountFlow;
+  const findLoginCandidates =
+    deps.findLoginCandidates ??
+    (async (identifier: string, normalizedPhone: string) =>
+      db
+        .select()
+        .from(schema.users)
+        .where(
+          normalizedPhone.length === 10
+            ? or(eq(schema.users.email, identifier), eq(schema.users.phone, normalizedPhone))
+            : eq(schema.users.email, identifier)
+        ));
+  const enqueueSecurityNotification =
+    deps.enqueueSecurityNotification ??
+    (deps.otpGuard ? async () => null : enqueueOutboxNotificationSafe);
 
   const clearSessionCookie = (req: Request, res: Response) => {
     const opts = getCookieOptions(req);
@@ -189,7 +212,7 @@ export function createAuthRouter(deps: AuthRouterDeps = {}) {
 
       await db
         .update(schema.users)
-        .set({ lastLoginAt: getNow(), updatedAt: getNow() })
+        .set({ lastLoginAt: getNow(), emailVerified: true, updatedAt: getNow() })
         .where(eq(schema.users.id, resolved.user.id));
 
       const org = await loadOrganization(resolved.user.organizationId);
@@ -212,6 +235,29 @@ export function createAuthRouter(deps: AuthRouterDeps = {}) {
         undefined,
         'GOOGLE'
       );
+
+      if (resolved.user.email) {
+        const loginEmail = emailTemplates.loginSecurityNotification({
+          recipientName: resolved.user.name,
+          method: 'GOOGLE',
+          occurredAt: formatIstTimestamp(getNow()),
+          ipAddress: req.ip,
+        });
+        await enqueueSecurityNotification({
+          organizationId: resolved.user.organizationId,
+          userId: resolved.user.id,
+          channel: 'EMAIL',
+          notificationType: 'AUTH_OTP',
+          idempotencyKey: `login-sec:${resolved.user.id}:${sessionResult.sessionId}`,
+          payloadJson: {
+            recipient: resolved.user.email,
+            subject: loginEmail.subject,
+            text: loginEmail.text,
+            html: loginEmail.html,
+          },
+          now: getNow(),
+        });
+      }
 
       return res.json({
         token: sessionResult.cookieOnly ? undefined : sessionResult.token,
@@ -284,7 +330,7 @@ export function createAuthRouter(deps: AuthRouterDeps = {}) {
         logServerError('auth.request_otp_config_invalid', err, { req, res });
         return res.status(503).json({ error: 'Verification is temporarily unavailable. Please contact support.' });
       }
-      if (!deps.sendEmail && !isEmailConfigured(env)) {
+      if (!sendEmail && !deps.sendOutboxEmail && !isEmailConfigured(env)) {
         return res.status(503).json({ error: 'Verification email delivery is unavailable. Please contact support.' });
       }
 
@@ -303,7 +349,11 @@ export function createAuthRouter(deps: AuthRouterDeps = {}) {
         return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Valid email is required' });
       }
 
-      const emailLower = parsed.data.email.trim().toLowerCase();
+      const emailCheck = await validateEmail(parsed.data.email, { env });
+      if (!emailCheck.ok) {
+        return res.status(400).json({ code: emailCheck.code, error: emailCheck.error });
+      }
+      const emailLower = emailCheck.normalizedEmail;
       if (!(await otpGuard.checkRateLimit(`request-otp-acct:${emailLower}`, 5, 15 * 60 * 1000))) {
         return res.json({
           ok: true,
@@ -314,6 +364,9 @@ export function createAuthRouter(deps: AuthRouterDeps = {}) {
       const currentNow = getNow();
       const outcome = await otpGuard.withLockedUser({ kind: 'email', email: emailLower }, async (user, updateUser) => {
         if (!user || !user.isActive) {
+          return { kind: 'NOOP' as const };
+        }
+        if (!(await otpGuard.checkRateLimit(`request-otp-cooldown:user:${user.id}`, 1, 30 * 1000))) {
           return { kind: 'NOOP' as const };
         }
         if (!(await otpGuard.checkRateLimit(`request-otp-acct:user:${user.id}`, 5, 15 * 60 * 1000))) {
@@ -340,17 +393,28 @@ export function createAuthRouter(deps: AuthRouterDeps = {}) {
           otpExpiresAt: new Date(currentNow.getTime() + 15 * 60 * 1000),
           ...(otpLockoutExpired ? { otpFailedAttempts: 0, otpLockedUntil: null } : {}),
         });
-        return { kind: 'PREPARED' as const, userId: user.id, email: user.email, code, codeHash };
+        return { kind: 'PREPARED' as const, userId: user.id, name: user.name, email: user.email, code, codeHash };
       });
 
       if (outcome.kind === 'PREPARED') {
-        const delivery = await sendEmail({
-          to: outcome.email,
-          subject: 'Your PGDesk verification code',
-          text: `Your PGDesk verification code is ${outcome.code}. It expires in 15 minutes.`,
-          html: `<p>Your PGDesk verification code is <strong>${outcome.code}</strong>.</p><p>It expires in 15 minutes.</p>`,
+        const rendered = emailTemplates.accountVerificationOtp({
+          code: outcome.code,
+          recipientName: outcome.name,
+          expiresMinutes: 15,
         });
-        if (!delivery.sent) {
+        const emailPayload = {
+          to: outcome.email,
+          subject: rendered.subject,
+          text: rendered.text,
+          html: rendered.html,
+        };
+        const outboxResult = sendEmail
+          ? null
+          : await dispatchOutboxEmail(emailPayload);
+        const deliverySent = sendEmail
+          ? (await sendEmail(emailPayload)).sent
+          : outboxResult?.kind === 'accepted';
+        if (!deliverySent) {
           await otpGuard.withLockedUser({ kind: 'id', userId: outcome.userId }, async (u, updateUser) => {
             if (u && u.otpCodeHash === outcome.codeHash) {
               await updateUser({ otpCodeHash: null, otpExpiresAt: null });
@@ -360,7 +424,17 @@ export function createAuthRouter(deps: AuthRouterDeps = {}) {
             req,
             res,
             actorId: outcome.userId,
+            context: outboxResult ? { outcome: outboxResult.kind } : undefined,
           });
+          if (outboxResult) {
+            return res.status(503).json({
+              code: outboxResult.kind === 'rejected' ? 'EMAIL_DELIVERY_REJECTED' : 'EMAIL_DELIVERY_FAILED',
+              error:
+                outboxResult.kind === 'rejected'
+                  ? 'Verification email was rejected by the mail provider. Please verify email sender configuration or try again later.'
+                  : 'Verification email could not be delivered right now. Please try again later.',
+            });
+          }
         }
       }
 
@@ -411,6 +485,9 @@ export function createAuthRouter(deps: AuthRouterDeps = {}) {
       const outcome = await otpGuard.withLockedUser({ kind: 'email', email: emailLower }, async (user, updateUser) => {
         if (!user) {
           return { kind: 'INVALID' as const };
+        }
+        if (!user.isActive) {
+          return { kind: 'DISABLED' as const };
         }
         if (!(await otpGuard.checkRateLimit(`verify-otp-acct:user:${user.id}`, 10, 15 * 60 * 1000))) {
           return { kind: 'RATE_LIMITED' as const };
@@ -472,6 +549,12 @@ export function createAuthRouter(deps: AuthRouterDeps = {}) {
 
       if (outcome.kind === 'RATE_LIMITED') {
         return formatLockoutResponse(res, 900, 'Too many OTP attempts for this account. Please wait and try again.');
+      }
+      if (outcome.kind === 'DISABLED') {
+        return res.status(403).json({
+          code: 'ACCOUNT_DISABLED',
+          error: 'This account has been deactivated. Please contact your administrator.',
+        });
       }
       if (outcome.kind === 'LOCKED') {
         return formatLockoutResponse(
@@ -589,7 +672,7 @@ export function createAuthRouter(deps: AuthRouterDeps = {}) {
           ) {
             return { kind: 'NOOP' as const };
           }
-          if (!user.isActive) {
+          if (!user.isActive || user.emailVerified === false) {
             return { kind: 'NOOP' as const };
           }
 
@@ -615,19 +698,30 @@ export function createAuthRouter(deps: AuthRouterDeps = {}) {
               ? { resetFailedAttempts: 0, resetLockedUntil: null }
               : {}),
           });
-          return { kind: 'PREPARED' as const, userId: user.id, email: user.email, code, codeHash };
+          return { kind: 'PREPARED' as const, userId: user.id, name: user.name, email: user.email, code, codeHash };
         }
       );
 
       if (outcome.kind === 'PREPARED') {
         const prepared = outcome;
-        const delivery = await sendEmail({
-          to: prepared.email,
-          subject: 'Reset your PGDesk password',
-          text: `Your password reset code is ${prepared.code}. It expires in 15 minutes.`,
-          html: `<p>Your PGDesk password reset code is <strong>${prepared.code}</strong>.</p><p>It expires in 15 minutes.</p>`,
+        const rendered = emailTemplates.passwordResetOtp({
+          code: prepared.code,
+          recipientName: prepared.name,
+          expiresMinutes: 15,
         });
-        if (!delivery.sent) {
+        const emailPayload = {
+          to: prepared.email,
+          subject: rendered.subject,
+          text: rendered.text,
+          html: rendered.html,
+        };
+        const outboxResult = sendEmail
+          ? null
+          : await dispatchOutboxEmail(emailPayload);
+        const deliverySent = sendEmail
+          ? (await sendEmail(emailPayload)).sent
+          : outboxResult?.kind === 'accepted';
+        if (!deliverySent) {
           await otpGuard.withLockedUser({ kind: 'id', userId: prepared.userId }, async (u, updateUser) => {
             if (u && u.resetTokenHash === prepared.codeHash) {
               await updateUser({ resetTokenHash: null, resetTokenExpiresAt: null });
@@ -637,7 +731,17 @@ export function createAuthRouter(deps: AuthRouterDeps = {}) {
             req,
             res,
             actorId: prepared.userId,
+            context: outboxResult ? { outcome: outboxResult.kind } : undefined,
           });
+          if (outboxResult) {
+            return res.status(503).json({
+              code: outboxResult.kind === 'rejected' ? 'EMAIL_DELIVERY_REJECTED' : 'EMAIL_DELIVERY_FAILED',
+              error:
+                outboxResult.kind === 'rejected'
+                  ? 'Password reset email was rejected by the mail provider. Please verify email sender configuration or try again later.'
+                  : 'Password reset email could not be delivered right now. Please try again later.',
+            });
+          }
         }
       }
 
@@ -798,6 +902,23 @@ export function createAuthRouter(deps: AuthRouterDeps = {}) {
         });
       }
 
+      if (resetUser.email) {
+        await enqueueSecurityNotification({
+          organizationId: resetUser.organizationId,
+          userId: resetUser.id,
+          channel: 'EMAIL',
+          notificationType: 'PASSWORD_RESET',
+          idempotencyKey: `pwd-reset-alert:${resetUser.id}:${resetUser.tokenVersion ?? 1}`,
+          payloadJson: {
+            recipient: resetUser.email,
+            recipientName: resetUser.name,
+            changedAt: formatIstTimestamp(currentNow),
+            actionLabelText: 'Your PGMantra password was reset',
+          },
+          now: currentNow,
+        });
+      }
+
       return res.json({
         ok: true,
         message: 'Password updated successfully. You can now sign in with your new password.',
@@ -823,8 +944,8 @@ export function createAuthRouter(deps: AuthRouterDeps = {}) {
 
       const { identifier, normalizedPhone } = normalizeLoginIdentifier(parsed.data.identifier);
       if (
-        !(await checkRateLimit(`login:${ip}:${identifier}`, 25, 10 * 60 * 1000)) ||
-        !(await checkRateLimit(`login-ip:${ip}`, 150, 10 * 60 * 1000))
+        !(await otpGuard.checkRateLimit(`login:${ip}:${identifier}`, 25, 10 * 60 * 1000)) ||
+        !(await otpGuard.checkRateLimit(`login-ip:${ip}`, 150, 10 * 60 * 1000))
       ) {
         return res.status(429).json({
           code: 'RATE_LIMITED',
@@ -832,14 +953,7 @@ export function createAuthRouter(deps: AuthRouterDeps = {}) {
         });
       }
 
-      const candidates = await db
-        .select()
-        .from(schema.users)
-        .where(
-          normalizedPhone.length === 10
-            ? or(eq(schema.users.email, identifier), eq(schema.users.phone, normalizedPhone))
-            : eq(schema.users.email, identifier)
-        );
+      const candidates = await findLoginCandidates(identifier, normalizedPhone);
 
       if (candidates.length === 0) {
         return res.status(401).json({
@@ -914,12 +1028,12 @@ export function createAuthRouter(deps: AuthRouterDeps = {}) {
 
       if (
         isEmailVerificationEnabled(getEnv()) &&
-        matchedRole === 'TENANT' &&
+        (matchedRole === 'OWNER' || matchedRole === 'MANAGER' || matchedRole === 'TENANT') &&
         passwordMatchedUser.emailVerified === false
       ) {
         return res.status(403).json({
           code: 'EMAIL_NOT_VERIFIED',
-          error: 'Please verify your email address before accessing your resident portal.',
+          error: 'Please verify your email address before accessing your account.',
           requiresOtp: true,
           email: passwordMatchedUser.email,
         });

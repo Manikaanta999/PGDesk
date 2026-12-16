@@ -28,7 +28,7 @@ type ProviderAttempt =
 export type OutboxEmailResult =
   | { kind: 'accepted'; channel: EmailProviderChannel; messageId?: string }
   | { kind: 'unavailable'; channel: 'none' }
-  | { kind: 'rejected'; channel: EmailProviderChannel; status: number }
+  | { kind: 'rejected'; channel: EmailProviderChannel; status: number; reason?: string }
   | { kind: 'retryable'; channel: EmailProviderChannel; status: number }
   | {
       kind: 'ambiguous';
@@ -39,6 +39,16 @@ export type OutboxEmailResult =
 
 export interface OutboxEmailOptions {
   idempotencyKey?: string;
+}
+
+export interface ResendDomainHealth {
+  configured: boolean;
+  fromAddress: string;
+  fromDomain: string | null;
+  apiReachable: boolean;
+  domainVerified: boolean | null;
+  domainStatus: 'VERIFIED' | 'PENDING' | 'NOT_FOUND' | 'UNCONFIGURED' | 'UNKNOWN';
+  message: string;
 }
 
 export function isEmailDeliveryConfigured(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -230,7 +240,112 @@ export function resolveEmailFromAddress(env: NodeJS.ProcessEnv = process.env): s
     const resendFromName = env.RESEND_FROM_NAME?.trim();
     return resendFromName ? `${resendFromName} <${resendFromEmail}>` : resendFromEmail;
   }
-  return 'PGDesk <noreply@pgdesk.in>';
+  return 'PGMantra <noreply@pgmantra.in>';
+}
+
+export function extractEmailDomain(address: string): string | null {
+  const bracketMatch = /<([^>]+)>/.exec(address);
+  const candidate = (bracketMatch ? bracketMatch[1] : address).trim().toLowerCase();
+  const atIndex = candidate.lastIndexOf('@');
+  if (atIndex <= 0 || atIndex === candidate.length - 1) return null;
+  return candidate.slice(atIndex + 1);
+}
+
+export async function checkResendDomainHealth(
+  env: NodeJS.ProcessEnv = process.env,
+  fetchFn: typeof fetch = fetch
+): Promise<ResendDomainHealth> {
+  const fromAddress = resolveEmailFromAddress(env);
+  const fromDomain = extractEmailDomain(fromAddress);
+  const resendKey = env.RESEND_API_KEY?.trim() || '';
+  if (!resendKey) {
+    return {
+      configured: false,
+      fromAddress,
+      fromDomain,
+      apiReachable: false,
+      domainVerified: null,
+      domainStatus: 'UNCONFIGURED',
+      message: 'RESEND_API_KEY is not configured.',
+    };
+  }
+  if (isLocalAuthTestMode() || isLocalAuthTestMode(env)) {
+    return {
+      configured: true,
+      fromAddress,
+      fromDomain,
+      apiReachable: false,
+      domainVerified: null,
+      domainStatus: 'UNKNOWN',
+      message: 'Resend live API calls are disabled in local authentication test mode.',
+    };
+  }
+
+  try {
+    return await withEmailRequestTimeout(async (signal) => {
+      const response = await fetchFn('https://api.resend.com/domains', {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${resendKey}` },
+        signal,
+      });
+      if (!response.ok) {
+        await response.body?.cancel();
+        return {
+          configured: true,
+          fromAddress,
+          fromDomain,
+          apiReachable: response.status !== 401 && response.status !== 403,
+          domainVerified: null,
+          domainStatus: 'UNKNOWN',
+          message: `Resend API check returned HTTP ${response.status}.`,
+        };
+      }
+      const payload = (await response.json()) as {
+        data?: Array<{ name?: string; status?: string }>;
+      };
+      const domains = Array.isArray(payload?.data) ? payload.data : [];
+      const matched = fromDomain
+        ? domains.find(
+            (d) =>
+              typeof d.name === 'string' &&
+              (d.name.toLowerCase() === fromDomain || fromDomain.endsWith(`.${d.name.toLowerCase()}`))
+          )
+        : undefined;
+      if (!matched) {
+        return {
+          configured: true,
+          fromAddress,
+          fromDomain,
+          apiReachable: true,
+          domainVerified: false,
+          domainStatus: 'NOT_FOUND',
+          message: `Sender domain ${fromDomain ?? 'unknown'} was not found in Resend domains.`,
+        };
+      }
+      const verified = String(matched.status || '').toLowerCase() === 'verified';
+      return {
+        configured: true,
+        fromAddress,
+        fromDomain,
+        apiReachable: true,
+        domainVerified: verified,
+        domainStatus: verified ? 'VERIFIED' : 'PENDING',
+        message: verified
+          ? `Resend domain ${matched.name} is verified.`
+          : `Resend domain ${matched.name} status is ${matched.status ?? 'pending'}.`,
+      };
+    });
+  } catch {
+    return {
+      configured: true,
+      fromAddress,
+      fromDomain,
+      apiReachable: false,
+      domainVerified: null,
+      domainStatus: 'UNKNOWN',
+      message: 'Could not reach Resend domains API within timeout.',
+    };
+  }
 }
 
 export async function sendOutboxEmail(

@@ -146,7 +146,7 @@ test('failed and unknown preflight output, nonzero exits, and signal termination
 });
 
 function expectedJournal() {
-  const rows = Array.from({ length: 31 }, (_, index) => ({
+  const rows = Array.from({ length: 32 }, (_, index) => ({
     tag: `${String(index).padStart(4, '0')}_fixture_entry`,
     when: 1_800_000_000_000 + index,
     hash: `hash-${index}`,
@@ -162,12 +162,17 @@ function expectedJournal() {
 const TARGET_0028 = APPROVED_MIGRATION_TARGETS['0028_razorpay_notification_wallet_provider'];
 const TARGET_0029 = APPROVED_MIGRATION_TARGETS['0029_uploaded_files_delete_pending'];
 const TARGET_0030 = APPROVED_MIGRATION_TARGETS['0030_organization_whatsapp_configs'];
+const TARGET_0031 = APPROVED_MIGRATION_TARGETS['0031_historical_logbook_records'];
 
-test('accepts the exact journal through 0030 and clean 21-row prefix', () => {
+test('accepts the exact journal through 0031 and clean 21-row prefix', () => {
   const entries = expectedJournal();
   const actualRows = entries.slice(0, 21).map(({ hash, when }) => ({ hash, created_at: when }));
-  const pending = assertApprovedMigrationHistory(entries, actualRows, TARGET_0030);
+  const pending = assertApprovedMigrationHistory(entries, actualRows, TARGET_0031);
   assert.deepEqual(pending.map((entry) => entry.tag), [...APPROVED_PENDING_MIGRATIONS]);
+
+  const pending0030 = assertApprovedMigrationHistory(entries, actualRows, TARGET_0030);
+  assert.deepEqual(pending0030.map((entry) => entry.tag), [...TARGET_0030.pendingTags]);
+  assert.equal(pending0030.some((entry) => entry.tag === '0031_historical_logbook_records'), false);
 
   const pending0029 = assertApprovedMigrationHistory(entries, actualRows, TARGET_0029);
   assert.deepEqual(pending0029.map((entry) => entry.tag), [...TARGET_0029.pendingTags]);
@@ -178,10 +183,10 @@ test('accepts the exact journal through 0030 and clean 21-row prefix', () => {
   assert.equal(pending0028.some((entry) => entry.tag === '0029_uploaded_files_delete_pending'), false);
 });
 
-test('distinguishes through-0025, through-0026, through-0027, through-0028, through-0029, and through-0030 histories cleanly per target', () => {
+test('distinguishes through-0025, through-0026, through-0027, through-0028, through-0029, through-0030, and through-0031 histories cleanly per target', () => {
   const entries = expectedJournal();
   const actualRows = entries.slice(0, 21).map(({ hash, when }) => ({ hash, created_at: when }));
-  const pending = assertApprovedMigrationHistory(entries, actualRows, TARGET_0030);
+  const pending = assertApprovedMigrationHistory(entries, actualRows, TARGET_0031);
   assert.deepEqual(pending.map((entry) => entry.tag), [...APPROVED_PENDING_MIGRATIONS]);
 
   const through0025Rows = entries.slice(0, 26).map(({ hash, when }) => ({ hash, created_at: when }));
@@ -235,13 +240,25 @@ test('distinguishes through-0025, through-0026, through-0027, through-0028, thro
     () => assertApprovedMigrationHistory(entries, through0029Rows, TARGET_0028),
     /must be an approved clean prefix/
   );
-  const through0030Rows = entries.map(({ hash, when }) => ({ hash, created_at: when }));
+  const through0030Rows = entries.slice(0, 31).map(({ hash, when }) => ({ hash, created_at: when }));
+  assert.deepEqual(assertApprovedMigrationHistory(entries, through0030Rows, TARGET_0031).map((entry) => entry.tag), [
+    '0031_historical_logbook_records',
+  ]);
   assert.throws(
     () => assertApprovedMigrationHistory(entries, through0030Rows, TARGET_0030),
     /already applied/
   );
   assert.throws(
     () => assertApprovedMigrationHistory(entries, through0030Rows, TARGET_0029),
+    /must be an approved clean prefix/
+  );
+  const through0031Rows = entries.map(({ hash, when }) => ({ hash, created_at: when }));
+  assert.throws(
+    () => assertApprovedMigrationHistory(entries, through0031Rows, TARGET_0031),
+    /already applied/
+  );
+  assert.throws(
+    () => assertApprovedMigrationHistory(entries, through0031Rows, TARGET_0030),
     /must be an approved clean prefix/
   );
 });
@@ -258,7 +275,8 @@ test('rejects earlier, partial, missing-target, and complete migration histories
     assert.throws(() => assertApprovedMigrationHistory(entries, rows, TARGET_0029), /must be an approved clean prefix/);
   }
   const completeHistory = entries.map(({ hash, when }) => ({ hash, created_at: when }));
-  assert.throws(() => assertApprovedMigrationHistory(entries, completeHistory, TARGET_0030), /already applied/);
+  assert.throws(() => assertApprovedMigrationHistory(entries, completeHistory, TARGET_0031), /already applied/);
+  assert.throws(() => assertApprovedMigrationHistory(entries, completeHistory, TARGET_0030), /must be an approved clean prefix/);
   assert.throws(() => assertApprovedMigrationHistory(entries, completeHistory, TARGET_0029), /must be an approved clean prefix/);
 
   const wrongHash = structuredClone(cleanRows);
@@ -274,17 +292,17 @@ test('rejects earlier, partial, missing-target, and complete migration histories
   assert.throws(() => assertApprovedMigrationHistory(entries, reordered, TARGET_0029), /hash, timestamp, or order/);
 });
 
-test('rejects unauthorized, missing, duplicate, out-of-order, or post-0030 journal entries before Drizzle', () => {
+test('rejects unauthorized, missing, duplicate, out-of-order, or post-0031 journal entries before Drizzle', () => {
   const entries = expectedJournal();
-  assert.equal(assertApprovedMigrationJournal(entries).length, 10);
-  assert.throws(() => assertApprovedMigrationJournal(entries.slice(0, 30)), /exactly 31 entries through 0030/);
+  assert.equal(assertApprovedMigrationJournal(entries).length, 11);
+  assert.throws(() => assertApprovedMigrationJournal(entries.slice(0, 31)), /exactly 32 entries through 0031/);
 
-  const after0030 = [...structuredClone(entries), { tag: '0031_unapproved', when: 1_800_000_000_031 }];
-  assert.throws(() => assertApprovedMigrationJournal(after0030), /exactly 31 entries through 0030/);
+  const after0031 = [...structuredClone(entries), { tag: '0032_unapproved', when: 1_800_000_000_032 }];
+  assert.throws(() => assertApprovedMigrationJournal(after0031), /exactly 32 entries through 0031/);
 
   const unexpectedPending = structuredClone(entries);
   unexpectedPending[21].tag = '0021_unapproved';
-  assert.throws(() => assertApprovedMigrationJournal(unexpectedPending), /Only the exact approved migrations 0021–0030/);
+  assert.throws(() => assertApprovedMigrationJournal(unexpectedPending), /Only the exact approved migrations 0021–0031/);
 
   const duplicate = structuredClone(entries);
   duplicate[22].tag = duplicate[21].tag;
@@ -349,8 +367,8 @@ test('rejects a missing migration file and detects a database migration hash mis
   }
 });
 
-test('rejects a history through 0030 instead of invoking Drizzle as a no-op', () => {
+test('rejects a history through 0031 instead of invoking Drizzle as a no-op', () => {
   const entries = expectedJournal();
-  const completeThrough0030 = entries.map(({ hash, when }) => ({ hash, created_at: when }));
-  assert.throws(() => assertApprovedMigrationHistory(entries, completeThrough0030, TARGET_0030), /already applied/);
+  const completeThrough0031 = entries.map(({ hash, when }) => ({ hash, created_at: when }));
+  assert.throws(() => assertApprovedMigrationHistory(entries, completeThrough0031, TARGET_0031), /already applied/);
 });

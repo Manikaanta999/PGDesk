@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { and, asc, count, eq, inArray, isNull } from 'drizzle-orm';
 import { db, schema } from '../db/index.ts';
 import { checkPlanBedLimit } from '../lib/billing.ts';
+import { isActiveHostelProperty } from './historicalLogbookPolicy.ts';
 import { bedLabelForNumber, MAX_ROOM_CAPACITY } from './roomCapacityPolicy.ts';
 
 export { bedLabelForNumber, MAX_ROOM_CAPACITY } from './roomCapacityPolicy.ts';
@@ -20,6 +21,7 @@ interface RoomCapacityInput {
   roomId: number;
   organizationId: number;
   canAccessProperty: (propertyId: number) => boolean;
+  database?: typeof db;
 }
 
 async function changeCapacity(
@@ -27,7 +29,8 @@ async function changeCapacity(
   requestedCapacity: number | ((currentCapacity: number) => number),
   monthlyRentOverride: number | null = null
 ) {
-  return db.transaction(async (tx) => {
+  const database = input.database ?? db;
+  return database.transaction(async (tx) => {
     const [room] = await tx
       .select()
       .from(schema.rooms)
@@ -43,6 +46,26 @@ async function changeCapacity(
     if (!room) throw new RoomCapacityError(404, 'Room not found.');
     if (!input.canAccessProperty(room.propertyId)) {
       throw new RoomCapacityError(403, 'Access denied.');
+    }
+
+    const [parentProperty] = await tx
+      .select({
+        id: schema.properties.id,
+        recordStatus: schema.properties.recordStatus,
+        deletedAt: schema.properties.deletedAt,
+      })
+      .from(schema.properties)
+      .where(
+        and(
+          eq(schema.properties.id, room.propertyId),
+          eq(schema.properties.organizationId, input.organizationId)
+        )
+      )
+      .for('update')
+      .limit(1);
+
+    if (!parentProperty || !isActiveHostelProperty(parentProperty)) {
+      throw new RoomCapacityError(409, 'Archived or deleted hostels cannot add or modify rooms and beds.');
     }
 
     const roomBeds = await tx
@@ -73,6 +96,7 @@ async function changeCapacity(
               eq(schema.tenants.organizationId, input.organizationId),
               inArray(schema.tenants.bedId, bedIds),
               inArray(schema.tenants.status, ['ACTIVE', 'NOTICE']),
+              eq(schema.tenants.recordSource, 'LIVE'),
               isNull(schema.tenants.deletedAt)
             )
           )
@@ -106,7 +130,14 @@ async function changeCapacity(
         const [bedCount] = await tx
           .select({ total: count() })
           .from(schema.beds)
-          .where(eq(schema.beds.organizationId, input.organizationId));
+          .innerJoin(schema.properties, eq(schema.beds.propertyId, schema.properties.id))
+          .where(
+            and(
+              eq(schema.beds.organizationId, input.organizationId),
+              isNull(schema.properties.deletedAt),
+              eq(schema.properties.recordStatus, 'ACTIVE')
+            )
+          );
         const bedLimit = checkPlanBedLimit({
           planTier: organization?.planTier,
           currentBeds: bedCount?.total ?? 0,

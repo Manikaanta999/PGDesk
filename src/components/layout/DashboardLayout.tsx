@@ -10,6 +10,7 @@ import {
   HelpCircle,
   Home,
   Inbox,
+  Info,
   LayoutDashboard,
   LogOut,
   Megaphone,
@@ -53,6 +54,7 @@ const NAV_ITEMS = [
   { id: 'leads', to: '/dashboard/leads', label: 'Room Enquiries', icon: Inbox },
   { id: 'notices', to: '/dashboard/notices', label: 'Notices', icon: Megaphone },
   { id: 'settings', to: '/dashboard/settings', label: 'Settings', icon: Settings },
+  { id: 'about', to: '/dashboard/about', label: 'About PGMantra', icon: Info },
 ] as const;
 
 const CORE_NAV_IDS = new Set(['dashboard', 'hostels', 'students', 'rooms', 'billing', 'complaints']);
@@ -117,6 +119,7 @@ export const MORE_MENU_ITEMS: readonly MoreMenuItem[] = [
   },
   { id: 'settings', to: '/dashboard/settings', label: 'Settings', sub: 'UPI, rent rules & account', icon: Settings },
   { id: 'help', to: '/dashboard/settings?tab=help', label: 'Help', sub: 'How to use PGMantra', icon: HelpCircle },
+  { id: 'about', to: '/dashboard/about', label: 'About PGMantra', sub: 'Product features & overview', icon: Info },
 ];
 
 export function getVisibleMoreMenuItems(role: string | undefined): readonly MoreMenuItem[] {
@@ -208,6 +211,8 @@ export function DashboardLayout({ title, breadcrumb, actions, children }: Dashbo
         return path.startsWith('/dashboard/settings') && tab !== 'help';
       case 'help':
         return path.startsWith('/dashboard/settings') && tab === 'help';
+      case 'about':
+        return path.startsWith('/dashboard/about');
     }
   };
 
@@ -328,6 +333,17 @@ export function DashboardLayout({ title, breadcrumb, actions, children }: Dashbo
             </div>
 
             <div className="mt-8 space-y-2 border-t border-slate-200 pt-4 dark:border-slate-800">
+              <Link
+                to="/dashboard/about"
+                className={`flex min-h-[40px] w-full items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
+                  isNavItemActive('about')
+                    ? 'bg-emerald-50 font-semibold text-[#065F46] dark:bg-emerald-950/60 dark:text-emerald-300'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100'
+                }`}
+              >
+                <Info className="h-4 w-4 shrink-0" />
+                <span>About PGMantra</span>
+              </Link>
               <button
                 type="button"
                 onClick={toggleDarkMode}
@@ -495,15 +511,33 @@ export function DashboardLayout({ title, breadcrumb, actions, children }: Dashbo
                     <span>Security</span>
                   </Link>
                   {user?.role === 'OWNER' && (
-                    <Link
-                      to="/dashboard/settings?tab=hostel"
-                      onClick={() => setAccountMenuOpen(false)}
-                      className="flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
-                    >
-                      <Building2 className="h-3.5 w-3.5" />
-                      <span>Hostel Settings</span>
-                    </Link>
+                    <>
+                      <Link
+                        to="/dashboard/settings?tab=hostel"
+                        onClick={() => setAccountMenuOpen(false)}
+                        className="flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                      >
+                        <Building2 className="h-3.5 w-3.5" />
+                        <span>Hostel Settings</span>
+                      </Link>
+                      <Link
+                        to="/dashboard/subscription-billing"
+                        onClick={() => setAccountMenuOpen(false)}
+                        className="flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                      >
+                        <CreditCard className="h-3.5 w-3.5" />
+                        <span>Subscription Billing</span>
+                      </Link>
+                    </>
                   )}
+                  <Link
+                    to="/dashboard/about"
+                    onClick={() => setAccountMenuOpen(false)}
+                    className="flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                  >
+                    <Info className="h-3.5 w-3.5" />
+                    <span>About PGMantra</span>
+                  </Link>
                   <button
                     type="button"
                     onClick={handleLogout}

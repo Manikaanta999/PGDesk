@@ -24,6 +24,7 @@ import {
 import { AuthRequest, requireAuth, requireRole } from '../../middleware/auth.ts';
 import { logAudit } from '../audit.ts';
 import { findOrgPaymentConflict } from '../paymentDeduplication.ts';
+import { enqueueOutboxNotificationSafe } from '../transactionalOutbox.ts';
 import { logServerError } from '../safeLogger.ts';
 
 export async function fetchScopedComplaintComments(
@@ -818,6 +819,36 @@ router.post('/payments', authenticate, requireRole('TENANT'), async (req: AuthRe
       return res.status(result.errorStatus).json({ error: result.error });
     }
 
+    if (!deps.db) {
+      const owners = await database
+        .select({ id: schema.users.id })
+        .from(schema.users)
+        .where(
+          and(
+            eq(schema.users.organizationId, tenant.organizationId),
+            eq(schema.users.role, 'OWNER'),
+            eq(schema.users.isActive, true)
+          )
+        )
+        .limit(10);
+      for (const owner of owners) {
+        await enqueueOutboxNotificationSafe({
+          organizationId: tenant.organizationId,
+          propertyId: tenant.propertyId,
+          userId: owner.id,
+          invoiceId: result.payment.invoiceId,
+          channel: 'IN_APP',
+          notificationType: 'PAYMENT_RECEIPT',
+          idempotencyKey: `tenant-upi-submit:${result.payment.id}:owner:${owner.id}:in_app`,
+          payloadJson: {
+            subject: `UPI payment proof pending verification`,
+            body: `${tenant.name} submitted ₹${result.payment.amount.toLocaleString('en-IN')} for verification.`,
+            linkUrl: '/dashboard/billing',
+          },
+        });
+      }
+    }
+
     return res.status(201).json({
       payment: result.payment,
       message: 'UPI payment proof submitted for owner verification.',
@@ -909,6 +940,53 @@ router.post('/complaints', authenticate, requireRole('TENANT'), async (req: Auth
     }
     if ('conflict' in complaintTxResult && complaintTxResult.conflict) {
       return res.status(409).json({ error: 'Complaint photo is no longer available. Please upload again.' });
+    }
+
+    if (!deps.db) {
+      const [propRow] = await database
+        .select({ name: schema.properties.name })
+        .from(schema.properties)
+        .where(eq(schema.properties.id, tenant.propertyId))
+        .limit(1);
+      await enqueueOutboxNotificationSafe({
+        organizationId: tenant.organizationId,
+        propertyId: tenant.propertyId,
+        tenantId: tenant.id,
+        userId: user.id,
+        channel: 'IN_APP',
+        notificationType: 'COMPLAINT_UPDATE',
+        idempotencyKey: `complaint-ack:${complaintTxResult.created.id}:in_app`,
+        payloadJson: {
+          subject: `Complaint #${complaintTxResult.created.id} received`,
+          body: `Your maintenance request "${complaintTxResult.created.title}" is now OPEN.`,
+        },
+      });
+      const owners = await database
+        .select({ id: schema.users.id })
+        .from(schema.users)
+        .where(
+          and(
+            eq(schema.users.organizationId, tenant.organizationId),
+            eq(schema.users.role, 'OWNER'),
+            eq(schema.users.isActive, true)
+          )
+        )
+        .limit(10);
+      for (const owner of owners) {
+        await enqueueOutboxNotificationSafe({
+          organizationId: tenant.organizationId,
+          propertyId: tenant.propertyId,
+          userId: owner.id,
+          channel: 'IN_APP',
+          notificationType: 'COMPLAINT_UPDATE',
+          idempotencyKey: `complaint-new:${complaintTxResult.created.id}:owner:${owner.id}:in_app`,
+          payloadJson: {
+            subject: `New complaint: ${complaintTxResult.created.title}`,
+            body: `${tenant.name} logged a ${complaintTxResult.created.priority} complaint (#${complaintTxResult.created.id}).`,
+            linkUrl: '/dashboard/complaints',
+          },
+        });
+      }
     }
 
     return res.status(201).json({ complaint: complaintTxResult.created });
@@ -1037,6 +1115,49 @@ router.post('/move-out-request', authenticate, requireRole('TENANT'), async (req
         requestedLeaveDate: parsed.data.requestedLeaveDate,
       },
     });
+
+    if (!deps.db) {
+      await enqueueOutboxNotificationSafe({
+        organizationId: tenant.organizationId,
+        propertyId: tenant.propertyId,
+        tenantId: tenant.id,
+        userId: user.id,
+        channel: 'IN_APP',
+        notificationType: 'NOTICE_BROADCAST',
+        idempotencyKey: `moveout-req:${createdRequest.id}:tenant:in_app`,
+        payloadJson: {
+          subject: 'Move-out request received',
+          body: `Your vacate request for ${parsed.data.requestedLeaveDate} has been submitted for owner review.`,
+          linkUrl: '/tenant',
+        },
+      });
+      const owners = await database
+        .select({ id: schema.users.id })
+        .from(schema.users)
+        .where(
+          and(
+            eq(schema.users.organizationId, tenant.organizationId),
+            eq(schema.users.role, 'OWNER'),
+            eq(schema.users.isActive, true)
+          )
+        )
+        .limit(10);
+      for (const owner of owners) {
+        await enqueueOutboxNotificationSafe({
+          organizationId: tenant.organizationId,
+          propertyId: tenant.propertyId,
+          userId: owner.id,
+          channel: 'IN_APP',
+          notificationType: 'NOTICE_BROADCAST',
+          idempotencyKey: `moveout-req:${createdRequest.id}:owner:${owner.id}:in_app`,
+          payloadJson: {
+            subject: `Move-out request from ${tenant.name}`,
+            body: `Requested leave date: ${parsed.data.requestedLeaveDate}.`,
+            linkUrl: `/dashboard/tenants/${tenant.id}`,
+          },
+        });
+      }
+    }
 
     return res.status(201).json({
       moveOutRequest: createdRequest,

@@ -58,6 +58,26 @@ export const APPROVED_MIGRATION_TARGETS = Object.freeze({
       '0030_organization_whatsapp_configs',
     ]),
   }),
+  '0031_historical_logbook_records': Object.freeze({
+    tag: '0031_historical_logbook_records',
+    entryCount: 32,
+    finalSnapshot: '0031_snapshot.json',
+    expectedIndexCount: 176,
+    allowedPreMigrationCounts: Object.freeze([21, 26, 27, 28, 29, 30, 31]),
+    pendingTags: Object.freeze([
+      '0021_smooth_moonstone',
+      '0022_skinny_shadow_king',
+      '0023_notification_delivery_reservations',
+      '0024_notification_reconciliation_audit',
+      '0025_notification_capture_link_reconciliation',
+      '0026_paytm_subscription_gateway',
+      '0027_early_sphinx',
+      '0028_razorpay_notification_wallet_provider',
+      '0029_uploaded_files_delete_pending',
+      '0030_organization_whatsapp_configs',
+      '0031_historical_logbook_records',
+    ]),
+  }),
 });
 
 /**
@@ -1161,6 +1181,9 @@ export function assertApprovedMigrationHistoryCount(entries, actualRows, expecte
   }
   if (expectedCount === 31 && entries[30]?.tag !== '0030_organization_whatsapp_configs') {
     fail('Repository migration journal does not end at the approved 0030 organization WhatsApp configs migration.');
+  }
+  if (expectedCount === 32 && entries[31]?.tag !== '0031_historical_logbook_records') {
+    fail('Repository migration journal does not end at the approved 0031 historical logbook records migration.');
   }
   if (actualRows.length !== expectedCount) {
     fail(`Migration history must contain exactly ${expectedCount} verified entries.`);

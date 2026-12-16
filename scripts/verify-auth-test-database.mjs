@@ -45,10 +45,10 @@ function checkAuthTestEnvironment(environment) {
 export function readExpectedMigrationEntries(projectRoot, target) {
   const journalPath = resolve(projectRoot, 'drizzle', 'meta', '_journal.json');
   const journal = JSON.parse(readFileSync(journalPath, 'utf8'));
-  const latestTag = '0030_organization_whatsapp_configs';
-  if (!Array.isArray(journal.entries) || journal.entries.length !== 31 ||
-      journal.entries[30]?.tag !== latestTag) {
-    throw new Error(`Repository migration journal must end at ${latestTag} with 31 entries.`);
+  const latestTag = '0031_historical_logbook_records';
+  if (!Array.isArray(journal.entries) || journal.entries.length !== 32 ||
+      journal.entries[31]?.tag !== latestTag) {
+    throw new Error(`Repository migration journal must end at ${latestTag} with 32 entries.`);
   }
   const allEntries = journal.entries.map((entry, index) => {
     if (entry.idx !== index || !entry.tag.startsWith(`${String(index).padStart(4, '0')}_`) ||

@@ -172,8 +172,14 @@ export function createNotificationCampaignRouter(deps: NotificationCampaignRoute
 
   router.post('/rent-reminders/preview', async (req: AuthRequest, res) => {
     const channel = req.body?.channel;
-    if (channel !== 'EMAIL' && channel !== 'WHATSAPP') {
-      return res.status(400).json({ error: 'Choose email or WhatsApp.' });
+    if (channel !== 'WHATSAPP') {
+      return res.status(400).json({
+        code: 'EMAIL_CATEGORY_NOT_ALLOWED',
+        error:
+          channel === 'EMAIL'
+            ? 'Rent reminder campaigns are available via WhatsApp only. Email is reserved for authentication, invitations, and account security.'
+            : 'Choose WhatsApp to preview rent reminder campaigns.',
+      });
     }
     try {
       return res.status(201).json(

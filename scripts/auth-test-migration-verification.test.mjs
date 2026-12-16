@@ -20,7 +20,7 @@ import {
 } from './auth-test-migration-verification.mjs';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const snapshot = JSON.parse(readFileSync(path.join(projectRoot, 'drizzle/meta/0030_snapshot.json'), 'utf8'));
+const snapshot = JSON.parse(readFileSync(path.join(projectRoot, 'drizzle/meta/0031_snapshot.json'), 'utf8'));
 const journal = JSON.parse(readFileSync(path.join(projectRoot, 'drizzle/meta/_journal.json'), 'utf8'));
 const entries = journal.entries.map((entry, index) => ({
   tag: entry.tag,
@@ -189,6 +189,12 @@ test('resolveApprovedMigrationTarget fails closed by default and isolates auth-t
   assert.equal(t30.entryCount, 31);
   assert.equal(t30.finalSnapshot, '0030_snapshot.json');
   assert.equal(t30.expectedIndexCount, 174);
+
+  const t31 = resolveApprovedMigrationTarget({ argv: ['--target', '0031_historical_logbook_records'], environment: {} });
+  assert.equal(t31, APPROVED_MIGRATION_TARGETS['0031_historical_logbook_records']);
+  assert.equal(t31.entryCount, 32);
+  assert.equal(t31.finalSnapshot, '0031_snapshot.json');
+  assert.equal(t31.expectedIndexCount, 176);
 });
 
 test('accepts the full expected schema snapshot including constraints, indexes, and foreign keys', () => {

@@ -141,7 +141,6 @@ export function LandingPage() {
   const [calcHostels, setCalcHostels] = useState(1);
   const [calcBeds, setCalcBeds] = useState(50);
   const [calcWhatsappMsgs, setCalcWhatsappMsgs] = useState(50);
-  const [calcEmailMsgs, setCalcEmailMsgs] = useState(100);
 
   const pricingEstimate = useMemo(() => {
     const propsCount = Math.max(1, Math.min(25, calcHostels));
@@ -156,11 +155,9 @@ export function LandingPage() {
     const effectiveMonthlySub =
       calcBilling === 'ANNUAL' ? Math.round(monthlySubtotal * (1 - annualDiscountPct / 100)) : monthlySubtotal;
 
-    const freeEmailsIncluded = bedsCount * 10;
-    const billableEmails = Math.max(0, calcEmailMsgs - freeEmailsIncluded);
-    const emailWalletRupees = Number((billableEmails * 0.1).toFixed(2));
-    const whatsappWalletRupees = Number((Math.max(0, calcWhatsappMsgs) * 0.18).toFixed(2));
-    const totalNotificationsRupees = Number((emailWalletRupees + whatsappWalletRupees).toFixed(2));
+    const emailWalletRupees = 0;
+    const whatsappWalletRupees = Number((Math.max(0, calcWhatsappMsgs) * 0.118).toFixed(2));
+    const totalNotificationsRupees = Number(whatsappWalletRupees.toFixed(2));
     const combinedMonthlyRupees = Math.round((effectiveMonthlySub + totalNotificationsRupees) * 100) / 100;
     const perBedEffective = Number((effectiveMonthlySub / bedsCount).toFixed(2));
 
@@ -168,8 +165,6 @@ export function LandingPage() {
       monthlySubtotal,
       effectiveMonthlySub,
       annualDiscountPct,
-      freeEmailsIncluded,
-      billableEmails,
       emailWalletRupees,
       whatsappWalletRupees,
       totalNotificationsRupees,
@@ -179,7 +174,7 @@ export function LandingPage() {
       perBedRupees,
       minMonthly,
     };
-  }, [calcOffer, calcBilling, calcHostels, calcBeds, calcWhatsappMsgs, calcEmailMsgs]);
+  }, [calcOffer, calcBilling, calcHostels, calcBeds, calcWhatsappMsgs]);
 
   const { logout, user } = useAuth();
   const { tHeading } = useLanguage();
@@ -1186,7 +1181,7 @@ export function LandingPage() {
                       className="mt-3 w-full accent-[#065F46]"
                     />
                     <p className="mt-1 text-[11px] text-slate-500">
-                      Estimated ₹0.18/WhatsApp alert via wallet (In-app notifications free)
+                      Estimated ₹0.118/WhatsApp alert via wallet (In-app notifications free)
                     </p>
                     <p className="mt-1 text-[10px] leading-4 text-amber-700 dark:text-amber-300">
                       This may vary according to Meta&apos;s current WhatsApp policies, pricing, and message category rules.
@@ -1195,21 +1190,11 @@ export function LandingPage() {
 
                   <div className="rounded-2xl border border-slate-200/80 bg-[#FAFCFB] p-4 dark:border-slate-800 dark:bg-slate-950">
                     <div className="flex items-center justify-between text-xs font-semibold">
-                      <span className="text-slate-700 dark:text-slate-300">Email Invoices &amp; Alerts / mo</span>
-                      <span className="font-mono text-sm text-[#065F46] dark:text-emerald-400">{calcEmailMsgs} emails</span>
+                      <span className="text-slate-700 dark:text-slate-300">Auth &amp; Activation Emails / mo</span>
+                      <span className="font-mono text-sm text-[#065F46] dark:text-emerald-400">₹0.00</span>
                     </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={1000}
-                      step={25}
-                      value={calcEmailMsgs}
-                      onChange={(e) => setCalcEmailMsgs(Number(e.target.value))}
-                      aria-label="Monthly Email notifications"
-                      className="mt-3 w-full accent-[#065F46]"
-                    />
-                    <p className="mt-1 text-[11px] text-slate-500">
-                      Includes {pricingEstimate.freeEmailsIncluded} free emails/mo (10/bed) · ₹0.10 after
+                    <p className="mt-2 text-[11px] leading-relaxed text-slate-500">
+                      OTPs, owner &amp; resident invitations, password resets, and security alerts stay free via Resend. Rent reminders &amp; hostel operational updates run via WhatsApp &amp; In-App.
                     </p>
                   </div>
                 </div>
@@ -1246,10 +1231,10 @@ export function LandingPage() {
                     </div>
                     <div className="flex items-center justify-between">
                       <span className="text-emerald-100/80">
-                        Email Overage ({pricingEstimate.billableEmails} billed / {pricingEstimate.freeEmailsIncluded} free)
+                        Account &amp; Security Emails (Resend)
                       </span>
                       <span className="font-mono font-semibold text-white">
-                        ₹{pricingEstimate.emailWalletRupees.toFixed(2)}
+                        ₹0.00
                       </span>
                     </div>
                   </div>

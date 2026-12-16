@@ -143,7 +143,7 @@ function accepted(messageId: string) {
 }
 
 test('dispatch fence affecting zero rows prevents the provider request', async () => {
-  const harness = repositoryHarness({ fence: false });
+  const harness = repositoryHarness({ items: [authEmailItem()], fence: false });
   let providerCalls = 0;
   const providers = {
     email: async () => {
@@ -178,10 +178,26 @@ test('a duplicate worker that loses the conditional claim never reaches the fenc
   assert.equal(providerCalls, 0);
 });
 
+function authEmailItem(
+  overrides: Partial<NotificationOutboxWorkItem> = {}
+): NotificationOutboxWorkItem {
+  return outboxItem({
+    notificationType: 'AUTH_OTP',
+    propertyId: null,
+    tenantId: null,
+    invoiceId: null,
+    channel: 'EMAIL',
+    idempotencyKey: 'auth-otp:11:email',
+    payload: null,
+    payloadJson: { recipient: 'tenant@example.invalid', subject: 'Verification OTP', text: 'Your OTP is 123456' },
+    ...overrides,
+  });
+}
+
 test('accepted email is recorded as SENT with only the real provider ID and stable key', async () => {
-  const harness = repositoryHarness();
+  const harness = repositoryHarness({ items: [authEmailItem()] });
   const provider = createNotificationProviders(async (_input, options) => {
-    assert.equal(options?.idempotencyKey, 'rent-reminder:11:before_due:email');
+    assert.equal(options?.idempotencyKey, 'auth-otp:11:email');
     return accepted('resend-actual-id');
   });
   const result = await processNotificationOutboxWithRepository(harness.repository, provider, now);
@@ -192,7 +208,7 @@ test('accepted email is recorded as SENT with only the real provider ID and stab
 });
 
 test('retryable provider rejection schedules only the bounded retry', async () => {
-  const harness = repositoryHarness();
+  const harness = repositoryHarness({ items: [authEmailItem()] });
   const providers = {
     email: async () => ({ kind: 'retryable', channel: 'resend', status: 429 } as const),
     whatsapp: async () => ({ kind: 'unavailable', channel: 'none', reason: 'not configured' } as const),
@@ -239,7 +255,7 @@ test('UNKNOWN rows are never reclaimed while stale PROCESSING rows remain reclai
 
 test('stale PROCESSING is reclaimed only after the prior run could not pass the fence', async () => {
   const harness = repositoryHarness({
-    items: [outboxItem({ status: 'PROCESSING', attemptCount: 1, updatedAt: old })],
+    items: [authEmailItem({ status: 'PROCESSING', attemptCount: 1, updatedAt: old })],
   });
   let providerCalls = 0;
   const providers = {
@@ -255,11 +271,11 @@ test('stale PROCESSING is reclaimed only after the prior run could not pass the 
   assert.equal(harness.updates[0]?.update.status, 'SENT');
 });
 
-test('WhatsApp unavailability is not success and does not block email processing', async () => {
+test('WhatsApp unavailability is not success and does not block allowed email processing', async () => {
   const harness = repositoryHarness({
     items: [
       outboxItem({ id: 7, channel: 'WHATSAPP', idempotencyKey: 'wa-7' }),
-      outboxItem({ id: 8, channel: 'EMAIL', idempotencyKey: 'email-8' }),
+      authEmailItem({ id: 8, idempotencyKey: 'email-8' }),
     ],
   });
   const providers = createNotificationProviders(async () => accepted('email-accepted'));
@@ -274,21 +290,24 @@ test('consent revocation and organization mismatch stop dispatch before the fenc
   const optedOutContext = context({
     tenant: {
       ...context().tenant!,
-      emailNotificationOptOutAt: now,
+      whatsappNotificationOptOutAt: now,
     },
   });
   const mismatchedContext = context({
     invoice: { ...context().invoice!, organizationId: 99 },
   });
   for (const invalidContext of [optedOutContext, mismatchedContext]) {
-    const harness = repositoryHarness({ context: invalidContext });
+    const harness = repositoryHarness({
+      items: [outboxItem({ channel: 'WHATSAPP', idempotencyKey: 'rent-reminder:11:before_due:whatsapp' })],
+      context: invalidContext,
+    });
     let providerCalls = 0;
     const providers = {
-      email: async () => {
+      email: async () => accepted('unused'),
+      whatsapp: async () => {
         providerCalls += 1;
-        return accepted('should-not-send');
+        return { kind: 'accepted' as const, channel: 'whatsapp' as const, messageId: 'should-not-send' };
       },
-      whatsapp: async () => ({ kind: 'unavailable', channel: 'none', reason: 'not configured' } as const),
     };
     const result = await processNotificationOutboxWithRepository(harness.repository, providers, now);
     assert.equal(result.skippedCount, 1);
@@ -348,7 +367,7 @@ test('UNKNOWN delivery remains quarantined after a crash following the fence', a
 });
 
 test('commercial gate prevents dispatch when owner funding is not authorized', async()=>{
- const h=repositoryHarness({prepareDecision:{allowed:false,reason:'INSUFFICIENT_BALANCE'}});let calls=0;
+ const h=repositoryHarness({items:[outboxItem({channel:'WHATSAPP',idempotencyKey:'rent-reminder:11:before_due:whatsapp'})],prepareDecision:{allowed:false,reason:'INSUFFICIENT_BALANCE'}});let calls=0;
  const providers={email:async()=>{calls+=1;return accepted('should-not-send');},whatsapp:async()=>{calls+=1;return {kind:'accepted' as const,channel:'whatsapp' as const,messageId:'should-not-send'};}};
  const result=await processNotificationOutboxWithRepository(h.repository,providers,now);
  assert.equal(calls,0);assert.equal(result.skippedCount,1);assert.equal(h.updates.length,0);
@@ -356,7 +375,7 @@ test('commercial gate prevents dispatch when owner funding is not authorized', a
 
 test('commercial reservation snapshot is forwarded to outcome accounting',async()=>{
  const billing:Extract<DispatchDecision,{allowed:true}>={allowed:true,fundingSource:'OWNER',pricingRuleId:19,providerCostPaise:5n,customerChargePaise:8n,billingStatus:'DEDUCTED'};
- const h=repositoryHarness({prepareDecision:billing});const providers={email:async()=>accepted('msg-commercial'),whatsapp:async()=>({kind:'accepted' as const,channel:'whatsapp' as const,messageId:'msg-commercial'})};
+ const h=repositoryHarness({items:[outboxItem({channel:'WHATSAPP',idempotencyKey:'rent-reminder:11:before_due:whatsapp'})],prepareDecision:billing});const providers={email:async()=>accepted('msg-commercial'),whatsapp:async()=>({kind:'accepted' as const,channel:'whatsapp' as const,messageId:'msg-commercial'})};
  await processNotificationOutboxWithRepository(h.repository,providers,now);
  assert.equal(h.updates[0]?.billing?.pricingRuleId,19);assert.equal(h.updates[0]?.billing?.customerChargePaise,8n);
 });
@@ -367,7 +386,7 @@ test('in-app reminder is recorded without external provider calls or consent dep
  assert.equal(result.sentCount,1);assert.equal(calls,0);assert.equal(h.updates[0]?.update.status,'SENT');
 });
 
-test('non-rent notifications (PAYMENT_RECEIPT, AUTH_OTP, SEASONAL) dispatch without rent invoice or logbook gates and bill zero to hostel', async () => {
+test('M1 policy: PAYMENT_RECEIPT on WhatsApp and AUTH_OTP on Email send for ₹0, while SEASONAL and RENT_REMINDER on Email are SKIPPED', async () => {
   const sentWhatsAppTypes: string[] = [];
   const sentEmails: string[] = [];
   const items = [
@@ -403,6 +422,12 @@ test('non-rent notifications (PAYMENT_RECEIPT, AUTH_OTP, SEASONAL) dispatch with
       payload: null,
       payloadJson: { recipient: 'tenant@example.invalid', subject: 'Happy Ugadi', text: 'Warm wishes!' },
     }),
+    outboxItem({
+      id: 24,
+      notificationType: 'RENT_REMINDER',
+      channel: 'EMAIL',
+      idempotencyKey: 'rent-reminder:11:before_due:email',
+    }),
   ];
 
   const nonRentContext = context({ property: null, invoice: null, tenant: null });
@@ -413,7 +438,7 @@ test('non-rent notifications (PAYMENT_RECEIPT, AUTH_OTP, SEASONAL) dispatch with
       allowed: true,
       fundingSource: 'PLATFORM',
       pricingRuleId: 0,
-      providerCostPaise: 80n,
+      providerCostPaise: 14n,
       customerChargePaise: 0n,
       billingStatus: 'PLATFORM_FUNDED',
     },
@@ -431,9 +456,10 @@ test('non-rent notifications (PAYMENT_RECEIPT, AUTH_OTP, SEASONAL) dispatch with
   );
 
   const result = await processNotificationOutboxWithRepository(h.repository, providers, now);
-  assert.equal(result.sentCount, 3);
+  assert.equal(result.sentCount, 2);
+  assert.equal(result.skippedCount, 2);
   assert.deepEqual(sentWhatsAppTypes, ['PAYMENT_CONFIRMATION']);
-  assert.deepEqual(sentEmails, ['Login OTP', 'Happy Ugadi']);
+  assert.deepEqual(sentEmails, ['Login OTP']);
   for (const row of h.updates) {
     assert.equal(row.update.status, 'SENT');
     assert.equal(row.billing?.customerChargePaise, 0n);
@@ -489,4 +515,109 @@ test('UNKNOWN is included in the persisted outbox status constraint', async () =
   );
   assert.match(migration, /ADD CONSTRAINT "notification_outbox_status_check"/);
   assert.match(migration, /'PROCESSING', 'UNKNOWN', 'SENT'/);
+});
+
+test('M1: createNotificationProviders preserves pre-rendered HTML for tenantWelcomeEmail, loginSecurityNotification, payoutSettingsSecurityAlert, and email-change alerts', async () => {
+  const { emailTemplates } = await import('./emailTemplates.ts');
+  const sentPayloads: Array<{ to: string; subject: string; text: string; html?: string }> = [];
+  const providers = createNotificationProviders(
+    async (input) => {
+      sentPayloads.push(input);
+      return { kind: 'accepted', channel: 'resend', messageId: 're_test_1' };
+    },
+    async () => ({ kind: 'unavailable', channel: 'none', skipped: true, reason: 'unused' })
+  );
+
+  const welcome = emailTemplates.tenantWelcomeEmail({
+    tenantName: 'Anitha',
+    propertyName: 'Sri Sai PG',
+    portalUrl: 'https://pgmantra.in/tenant',
+  });
+  const loginAlert = emailTemplates.loginSecurityNotification({
+    recipientName: 'Ramesh',
+    method: 'GOOGLE',
+    occurredAt: '14/12/2026, 11:00 PM',
+    ipAddress: '203.0.113.10',
+  });
+  const payoutAlert = emailTemplates.payoutSettingsSecurityAlert({
+    organizationName: 'Sri Sai PG',
+    changedFields: ['upiId', 'gstin'],
+    changedAt: '14/12/2026, 11:05 PM',
+    actorName: 'Ramesh',
+  });
+
+  await providers.email({
+    outboxId: 1,
+    organizationId: 10,
+    notificationType: 'TENANT_INVITATION',
+    idempotencyKey: 'welcome-1',
+    recipient: 'anitha@example.com',
+    propertyName: 'Sri Sai PG',
+    invoiceNumber: '',
+    amountDue: 0,
+    dueDate: '',
+    reminderKind: 'BEFORE_DUE',
+    payloadJson: { recipient: 'anitha@example.com', subject: welcome.subject, text: welcome.text, html: welcome.html },
+  });
+  const blockedAdmission = await providers.email({
+    outboxId: 11,
+    organizationId: 10,
+    notificationType: 'TENANT_ADMISSION',
+    idempotencyKey: 'adm-11',
+    recipient: 'anitha@example.com',
+    propertyName: 'Sri Sai PG',
+    invoiceNumber: '',
+    amountDue: 0,
+    dueDate: '',
+    reminderKind: 'BEFORE_DUE',
+    payloadJson: { recipient: 'anitha@example.com', subject: 'Admitted', text: 'Routine admission' },
+  });
+  assert.equal(blockedAdmission.kind, 'rejected');
+  await providers.email({
+    outboxId: 2,
+    organizationId: 10,
+    notificationType: 'AUTH_OTP',
+    idempotencyKey: 'login-2',
+    recipient: 'ramesh@example.com',
+    propertyName: 'Sri Sai PG',
+    invoiceNumber: '',
+    amountDue: 0,
+    dueDate: '',
+    reminderKind: 'BEFORE_DUE',
+    payloadJson: { recipient: 'ramesh@example.com', subject: loginAlert.subject, text: loginAlert.text, html: loginAlert.html },
+  });
+  await providers.email({
+    outboxId: 3,
+    organizationId: 10,
+    notificationType: 'AUTH_OTP',
+    idempotencyKey: 'payout-3',
+    recipient: 'ramesh@example.com',
+    propertyName: 'Sri Sai PG',
+    invoiceNumber: '',
+    amountDue: 0,
+    dueDate: '',
+    reminderKind: 'BEFORE_DUE',
+    payloadJson: { recipient: 'ramesh@example.com', subject: payoutAlert.subject, text: payoutAlert.text, html: payoutAlert.html },
+  });
+  await providers.email({
+    outboxId: 4,
+    organizationId: 10,
+    notificationType: 'AUTH_OTP',
+    idempotencyKey: 'legacy-4',
+    recipient: 'legacy@example.com',
+    propertyName: 'Sri Sai PG',
+    invoiceNumber: '',
+    amountDue: 0,
+    dueDate: '',
+    reminderKind: 'BEFORE_DUE',
+    payloadJson: { recipient: 'legacy@example.com', subject: 'Legacy notice', text: 'Fallback plain text' },
+  });
+
+  assert.equal(sentPayloads[0]?.html, welcome.html);
+  assert.ok(sentPayloads[0]?.html?.includes('Open Resident Portal'));
+  assert.equal(sentPayloads[1]?.html, loginAlert.html);
+  assert.ok(sentPayloads[1]?.html?.includes('203.0.113.10'));
+  assert.equal(sentPayloads[2]?.html, payoutAlert.html);
+  assert.ok(sentPayloads[2]?.html?.includes('upiId, gstin'));
+  assert.ok(sentPayloads[3]?.html?.includes('Fallback plain text'));
 });

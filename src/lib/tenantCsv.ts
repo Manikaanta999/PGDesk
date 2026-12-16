@@ -11,7 +11,7 @@ export interface TenantCsvRow {
   roomNumber: string;
   roomType?: string;
   status: 'ACTIVE' | 'NOTICE' | 'LEFT';
-  monthlyRent: number;
+  monthlyRent: number | null;
   securityDeposit: number;
   joinDate: string;
   balanceDue: number;
@@ -60,7 +60,8 @@ export function formatRoomAssignment(
 export function buildTenantsCsv(tenants: TenantCsvRow[]): string {
   const rows = tenants.map((t) => {
     const dueBalance = Number.isFinite(t.balanceDue) ? Math.max(0, Math.round(t.balanceDue)) : 0;
-    const monthlyRent = Number.isFinite(t.monthlyRent) ? Math.max(0, Math.round(t.monthlyRent)) : 0;
+    const monthlyRent =
+      t.monthlyRent !== null && Number.isFinite(t.monthlyRent) ? Math.max(0, Math.round(t.monthlyRent)) : 0;
     const securityDeposit = Number.isFinite(t.securityDeposit) ? Math.max(0, Math.round(t.securityDeposit)) : 0;
     const occupationText = t.companyOrCollege?.trim()
       ? `${t.occupation} (${t.companyOrCollege.trim()})`

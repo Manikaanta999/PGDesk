@@ -38,3 +38,24 @@ test('platform demo request accepts the optional spam honeypot field', () => {
   assert.equal(result.success, true);
   if (result.success) assert.equal(result.data.website, 'bot-filled-field');
 });
+
+test('platform demo request validates currentManagementMethod, message, and consent fields', () => {
+  const withNotes = platformDemoRequestSchema.safeParse({
+    ...valid,
+    currentManagementMethod: 'Registers / Notebooks',
+    message: 'Prefer call after 6 PM IST',
+    consent: true,
+  });
+  assert.equal(withNotes.success, true);
+  if (withNotes.success) {
+    assert.equal(withNotes.data.currentManagementMethod, 'Registers / Notebooks');
+    assert.equal(withNotes.data.message, 'Prefer call after 6 PM IST');
+    assert.equal(withNotes.data.consent, true);
+  }
+
+  const tooLongMessage = platformDemoRequestSchema.safeParse({
+    ...valid,
+    message: 'x'.repeat(501),
+  });
+  assert.equal(tooLongMessage.success, false);
+});

@@ -13,8 +13,10 @@ import { AuthRequest, requireAuth, requirePlatformAdmin } from '../../middleware
 import {
   createInvitation,
   deliverInvitation,
+  InvitationConflictError,
   revokeInvitation,
 } from '../invitations.ts';
+import type { InvitationRole } from '../../lib/invitationPolicy.ts';
 import {
   createPricingPreviewHandler,
   createPricingPublicationChallengeHandler,
@@ -38,6 +40,8 @@ import { createPlatformNotificationReconciliationHandlers } from './platformNoti
 import { reconcileSubscriptionRefundStatus } from '../subscriptionBilling.ts';
 import { getSubscriptionPaymentAdapter } from '../paymentAdapter.ts';
 import { NotificationWalletRechargeError, reconcileNotificationWalletRechargeRefund, requestNotificationWalletRechargeRefund } from '../notificationWalletRecharge.ts';
+import { validateEmailForAccountFlow } from '../emailValidation.ts';
+import { createPlatformIntegrationsHandlers } from './platformIntegrations.ts';
 import { logServerError } from '../safeLogger.ts';
 
 export const platformRouter = Router();
@@ -49,6 +53,14 @@ platformRouter.use('/coupons', platformCouponsRouter);
 platformRouter.get('/pricing-versions', createPricingVersionHistoryHandler());
 platformRouter.get('/organizations', createOrganizationDirectoryHandler());
 platformRouter.get('/invitations', createPlatformInvitationListHandler());
+const integrationsHandlers = createPlatformIntegrationsHandlers();
+platformRouter.get('/integrations/health', integrationsHandlers.health);
+platformRouter.post('/integrations/test-email', integrationsHandlers.testEmail);
+platformRouter.post('/integrations/test-whatsapp', integrationsHandlers.testWhatsApp);
+platformRouter.post(
+  '/integrations/subscription-notifications/:outboxId/retry',
+  integrationsHandlers.retrySubscriptionNotification
+);
 const notificationPricingHandlers = createPlatformNotificationPricingHandlers();
 const notificationCommerceHandlers = createPlatformNotificationCommerceHandlers();
 const notificationReconciliationHandlers = createPlatformNotificationReconciliationHandlers();
@@ -139,6 +151,7 @@ async function deliverOwnerInvitation(
       email,
       role: 'OWNER',
       token: invitation.token,
+      organizationName: invitation.organization.name,
     });
     return delivery;
   } catch (err) {
@@ -168,6 +181,10 @@ platformRouter.post('/organizations', async (req: AuthRequest, res: Response) =>
     const parsed = platformOrganizationInvitationSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid organization invitation.' });
+    }
+    const ownerEmailCheck = await validateEmailForAccountFlow(parsed.data.ownerEmail);
+    if (!ownerEmailCheck.ok) {
+      return res.status(400).json({ code: ownerEmailCheck.code, error: ownerEmailCheck.error });
     }
     const onboardingIdempotencyKey = req.header('idempotency-key')?.trim() || null;
     if (onboardingIdempotencyKey && (onboardingIdempotencyKey.length < 8 || onboardingIdempotencyKey.length > 128)) {
@@ -224,6 +241,9 @@ platformRouter.post('/organizations', async (req: AuthRequest, res: Response) =>
       ...(delivery.invitationUrl ? { invitationUrl: delivery.invitationUrl } : {}),
     });
   } catch (err) {
+    if (err instanceof InvitationConflictError) {
+      return res.status(err.status).json({ error: err.message });
+    }
     logServerError('platform.organization_create_failed', err, {
       req,
       res,
@@ -243,6 +263,10 @@ platformRouter.post('/organizations/:organizationId/owner-invitations', async (r
     const parsed = platformOwnerInvitationSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid owner invitation.' });
+    }
+    const emailCheck = await validateEmailForAccountFlow(parsed.data.email);
+    if (!emailCheck.ok) {
+      return res.status(400).json({ code: emailCheck.code, error: emailCheck.error });
     }
 
     const organizationId = Number(req.params.organizationId);
@@ -277,15 +301,15 @@ platformRouter.post('/organizations/:organizationId/owner-invitations', async (r
       ...(delivery.invitationUrl ? { invitationUrl: delivery.invitationUrl } : {}),
     });
   } catch (err) {
+    if (err instanceof InvitationConflictError) {
+      return res.status(err.status).json({ error: err.message });
+    }
     logServerError('platform.owner_invitation_issue_failed', err, {
       req,
       res,
       actorId: actor.id,
       organizationId: actor.organizationId,
     });
-    if (err instanceof Error && err.message.includes('account already exists')) {
-      return res.status(409).json({ error: err.message });
-    }
     return res.status(500).json({ error: 'Owner invitation could not be issued.' });
   }
 });
@@ -326,5 +350,88 @@ platformRouter.post('/invitations/:invitationId/revoke', async (req: AuthRequest
       context: { invitationId },
     });
     return res.status(500).json({ error: 'Invitation could not be revoked.' });
+  }
+});
+
+platformRouter.post('/invitations/:invitationId/resend', async (req: AuthRequest, res: Response) => {
+  const actor = req.user!;
+  if (!(await checkRateLimit(`platform-invites:${actor.id}`, 20, 15 * 60 * 1000))) {
+    return res.status(429).json({ error: 'Too many invitation requests. Please try again later.' });
+  }
+  const invitationId = Number(req.params.invitationId);
+  if (!Number.isSafeInteger(invitationId) || invitationId < 1) {
+    return res.status(404).json({ error: 'Invitation not found.' });
+  }
+
+  try {
+    const [existing] = await db
+      .select()
+      .from(schema.invitations)
+      .where(eq(schema.invitations.id, invitationId))
+      .limit(1);
+    if (!existing) return res.status(404).json({ error: 'Invitation not found.' });
+    if (existing.acceptedAt) {
+      return res.status(409).json({ error: 'Accepted invitations cannot be resent.' });
+    }
+    const role = existing.role as InvitationRole;
+    if (role !== 'OWNER' && role !== 'MANAGER' && role !== 'TENANT') {
+      return res.status(400).json({ error: 'Unsupported invitation role.' });
+    }
+
+    const created = await createInvitation({
+      organizationId: existing.organizationId,
+      createdByUserId: actor.id,
+      actorName: actor.name,
+      actorRole: 'ADMIN',
+      name: existing.name,
+      email: existing.email,
+      phone: existing.phone,
+      role,
+      tenantId: existing.tenantId,
+      assignedPropertyIds: existing.assignedPropertyIds,
+    });
+
+    try {
+      const delivery = await deliverInvitation({
+        name: existing.name,
+        email: existing.email,
+        role,
+        token: created.token,
+        organizationName: created.organization.name,
+      });
+      return res.status(202).json({
+        message: 'Replacement invitation issued with a fresh 24-hour token.',
+        ...(delivery.invitationUrl ? { invitationUrl: delivery.invitationUrl } : {}),
+      });
+    } catch (deliveryError) {
+      await revokeInvitation({
+        invitationId: created.invitation.id,
+        organizationId: created.organization.id,
+        actorUserId: actor.id,
+        actorName: actor.name,
+        actorRole: 'ADMIN',
+        reason: 'Resend email delivery failed',
+      });
+      logServerError('platform.invitation_resend_delivery_failed', deliveryError, {
+        req,
+        res,
+        actorId: actor.id,
+        organizationId: created.organization.id,
+        context: { invitationId: created.invitation.id },
+      });
+      return res.status(503).json({ error: 'Invitation email delivery failed. Please try again.' });
+    }
+  } catch (err) {
+    if (err instanceof InvitationConflictError) {
+      return res.status(409).json({ error: err.message });
+    }
+    logServerError('platform.invitation_resend_failed', err, {
+      req,
+      res,
+      actorId: actor.id,
+      organizationId: actor.organizationId,
+      context: { invitationId },
+    });
+    return res.status(500).json({ error: 'Invitation could not be resent.' });
   }
 });

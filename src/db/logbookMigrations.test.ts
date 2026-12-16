@@ -304,3 +304,45 @@ test('migration 0030 prepares organization_whatsapp_configs and notification_out
   assert.ok(configTable.indexes.organization_whatsapp_configs_phone_unique_idx);
   assert.equal(snapshot.tables['public.notification_outbox']?.columns.provider_error_code?.notNull, false);
 });
+
+test('migration 0031 adds historical_logbook columns and enforces non-occupying, non-notifying historical stay invariants', () => {
+  const sql = migration('0031_historical_logbook_records.sql');
+  assert.match(sql, /ALTER TABLE "tenants" ALTER COLUMN "monthly_rent" DROP NOT NULL/i);
+  assert.match(sql, /ALTER TABLE "properties" ADD COLUMN "record_status" text DEFAULT 'ACTIVE' NOT NULL/i);
+  assert.match(sql, /ALTER TABLE "tenants" ADD COLUMN "record_source" text DEFAULT 'LIVE' NOT NULL/i);
+  assert.match(sql, /ADD COLUMN "historical_room_number" text/i);
+  assert.match(sql, /ADD COLUMN "historical_bed_label" text/i);
+  assert.match(sql, /ADD COLUMN "notes" text/i);
+  assert.match(sql, /ADD COLUMN "historical_payment_notes" text/i);
+  assert.match(sql, /properties_record_status_check/i);
+  assert.match(sql, /tenants_historical_record_check/i);
+
+  const journal = JSON.parse(readFileSync(new URL('../../drizzle/meta/_journal.json', import.meta.url), 'utf8')) as {
+    entries: Array<{ idx: number; tag: string; when: number }>;
+  };
+  const prev = journal.entries.find((entry) => entry.tag === '0030_organization_whatsapp_configs');
+  const next = journal.entries.find((entry) => entry.tag === '0031_historical_logbook_records');
+  assert.ok(prev && next);
+  assert.ok(next.idx > prev.idx);
+  assert.ok(next.when > prev.when);
+
+  const snapshot = JSON.parse(readFileSync(new URL('../../drizzle/meta/0031_snapshot.json', import.meta.url), 'utf8')) as {
+    tables: Record<
+      string,
+      {
+        columns: Record<string, { default?: string | boolean | number; notNull: boolean }>;
+        indexes: Record<string, unknown>;
+        checkConstraints: Record<string, { value: string }>;
+      }
+    >;
+  };
+  const propTable = snapshot.tables['public.properties'];
+  const tenantTable = snapshot.tables['public.tenants'];
+  assert.equal(propTable.columns.record_status.notNull, true);
+  assert.equal(propTable.columns.record_status.default, "'ACTIVE'");
+  assert.ok(propTable.checkConstraints.properties_record_status_check);
+  assert.equal(tenantTable.columns.monthly_rent.notNull, false);
+  assert.equal(tenantTable.columns.record_source.notNull, true);
+  assert.equal(tenantTable.columns.record_source.default, "'LIVE'");
+  assert.ok(tenantTable.checkConstraints.tenants_historical_record_check);
+});

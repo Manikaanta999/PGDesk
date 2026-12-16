@@ -7,6 +7,9 @@ import { checkRateLimit, isDemoModeEnabled } from '../../lib/security.ts';
 import { PLATFORM_ORG_SLUG } from '../../lib/platformAuth.ts';
 import { platformDemoRequestSchema, publicEnquirySchema } from '../../lib/validation.ts';
 import { isPublicEnquiryEligible } from './authorization.ts';
+import { emailTemplates, resolvePublicAppOrigin } from '../emailTemplates.ts';
+import { validateEmailForAccountFlow } from '../emailValidation.ts';
+import { isEmailDeliveryConfigured, sendTransactionalEmail } from '../mailer.ts';
 import { logServerError } from '../safeLogger.ts';
 
 export const publicRouter = Router();
@@ -20,10 +23,24 @@ publicRouter.post('/demo-requests', async (req, res) => {
     }
     const parsed = platformDemoRequestSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid demo request.' });
+    if (parsed.data.consent === false) {
+      return res.status(400).json({ error: 'Please confirm consent so our onboarding team can contact you.' });
+    }
     if (parsed.data.website.trim()) return res.status(202).json(acknowledgement);
     const phoneDigits = parsed.data.phone.replace(/\D/g, '');
     const phone = phoneDigits.length === 12 && phoneDigits.startsWith('91') ? phoneDigits.slice(2) : phoneDigits.slice(-10);
-    const email = parsed.data.email.trim().toLowerCase();
+    let email = parsed.data.email.trim().toLowerCase();
+    if (email) {
+      const emailCheck = await validateEmailForAccountFlow(email);
+      if (!emailCheck.ok) {
+        return res.status(400).json({ code: emailCheck.code, error: emailCheck.error });
+      }
+      email = emailCheck.normalizedEmail;
+    }
+    const noteLines = [
+      parsed.data.currentManagementMethod ? `Current management method: ${parsed.data.currentManagementMethod}` : '',
+      parsed.data.message ? `Message: ${parsed.data.message}` : '',
+    ].filter(Boolean);
     const fingerprint = createHash('sha256').update(`${parsed.data.hostelName.toLowerCase()}|${email}|${phone}`).digest('hex');
     const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000);
     const created = await db.transaction(async (tx) => {
@@ -31,14 +48,76 @@ publicRouter.post('/demo-requests', async (req, res) => {
       const [existing] = await tx.select({ id: schema.platformDemoLeads.id }).from(schema.platformDemoLeads)
         .where(and(eq(schema.platformDemoLeads.submissionFingerprint, fingerprint), gt(schema.platformDemoLeads.createdAt, cutoff))).limit(1);
       if (existing) return false;
-      await tx.insert(schema.platformDemoLeads).values({
+      const [leadRow] = await tx.insert(schema.platformDemoLeads).values({
         hostelName: parsed.data.hostelName, contactName: parsed.data.contactName, email, phone,
         city: parsed.data.city, estimatedBedCount: parsed.data.estimatedBedCount,
         contactPreference: parsed.data.contactPreference, status: 'NEW', followUpStatus: 'PENDING',
+        internalNotes: noteLines.join('\n'),
         source: 'PUBLIC_DEMO_FORM', submissionFingerprint: fingerprint,
-      });
+      }).returning({ id: schema.platformDemoLeads.id });
+      if (leadRow) {
+        await tx.insert(schema.platformDemoLeadEvents).values({
+          leadId: leadRow.id,
+          eventType: 'CREATED',
+          toStatus: 'NEW',
+          note: noteLines.join(' | ') || 'Submitted via public demo request form.',
+        });
+      }
       return true;
     });
+
+    if (created && isEmailDeliveryConfigured()) {
+      const origin = resolvePublicAppOrigin();
+      if (email) {
+        const confirmation = emailTemplates.demoRequestConfirmation({
+          contactName: parsed.data.contactName,
+          hostelName: parsed.data.hostelName,
+          city: parsed.data.city,
+          bedCount: parsed.data.estimatedBedCount,
+        });
+        await sendTransactionalEmail({
+          to: email,
+          subject: confirmation.subject,
+          text: confirmation.text,
+          html: confirmation.html,
+        }).catch(() => {});
+      }
+      const adminUsers = await db
+        .select({ email: schema.users.email })
+        .from(schema.users)
+        .innerJoin(schema.organizations, eq(schema.users.organizationId, schema.organizations.id))
+        .where(
+          and(
+            eq(schema.organizations.slug, PLATFORM_ORG_SLUG),
+            eq(schema.users.role, 'ADMIN'),
+            eq(schema.users.isActive, true)
+          )
+        )
+        .limit(5);
+      const adminAlert = emailTemplates.adminNewLeadNotification({
+        hostelName: parsed.data.hostelName,
+        contactName: parsed.data.contactName,
+        email: email || undefined,
+        phone,
+        city: parsed.data.city,
+        bedCount: parsed.data.estimatedBedCount,
+        contactPreference: parsed.data.contactPreference,
+        managementMethod: parsed.data.currentManagementMethod || undefined,
+        message: parsed.data.message || undefined,
+        adminUrl: `${origin}/platform-admin/leads`,
+      });
+      for (const admin of adminUsers) {
+        if (admin.email?.trim()) {
+          await sendTransactionalEmail({
+            to: admin.email.trim(),
+            subject: adminAlert.subject,
+            text: adminAlert.text,
+            html: adminAlert.html,
+          }).catch(() => {});
+        }
+      }
+    }
+
     return res.status(created ? 201 : 202).json(acknowledgement);
   } catch (err) {
     logServerError('public.demo_requests_failed', err, { req, res });
@@ -61,11 +140,13 @@ publicRouter.get('/properties', async (req, res) => {
         demoEnabled
           ? and(
               eq(schema.properties.isPublic, true),
+              eq(schema.properties.recordStatus, 'ACTIVE'),
               isNull(schema.properties.deletedAt),
               ne(schema.organizations.slug, PLATFORM_ORG_SLUG)
             )
           : and(
               eq(schema.properties.isPublic, true),
+              eq(schema.properties.recordStatus, 'ACTIVE'),
               isNull(schema.properties.deletedAt),
               ne(schema.organizations.slug, PLATFORM_ORG_SLUG),
               ne(schema.organizations.slug, 'sharma-residency')
@@ -147,6 +228,7 @@ publicRouter.get('/properties/:slug', async (req, res) => {
         and(
           eq(schema.properties.slug, req.params.slug),
           eq(schema.properties.isPublic, true),
+          eq(schema.properties.recordStatus, 'ACTIVE'),
           isNull(schema.properties.deletedAt)
         )
       )
@@ -253,7 +335,7 @@ publicRouter.post('/enquiries', async (req, res) => {
       })
       .from(schema.properties)
       .innerJoin(schema.organizations, eq(schema.organizations.id, schema.properties.organizationId))
-      .where(and(eq(schema.properties.id, parsed.data.propertyId), isNull(schema.properties.deletedAt)))
+      .where(and(eq(schema.properties.id, parsed.data.propertyId), eq(schema.properties.recordStatus, 'ACTIVE'), isNull(schema.properties.deletedAt)))
       .limit(1);
 
     if (

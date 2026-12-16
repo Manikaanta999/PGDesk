@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { addOneCalendarMonth, resolveSubscriptionAccess } from './subscriptionPolicy.ts';
+import { addOneCalendarMonth, isPilotOrganization, resolveSubscriptionAccess } from './subscriptionPolicy.ts';
 
 test('one-month trial end clamps to the last day of shorter months', () => {
   assert.equal(addOneCalendarMonth(new Date('2026-01-31T12:00:00.000Z')).toISOString(), '2026-02-28T12:00:00.000Z');
@@ -100,6 +100,59 @@ test('suspended status is blocked and past-due access depends on graceEndsAt win
       },
       now
     ).accessAllowed,
+    false
+  );
+});
+
+test('isPilotOrganization allows only explicitly eligible pilot accounts and excludes commercial/test/unclassified orgs', () => {
+  assert.equal(
+    isPilotOrganization({
+      subscriptionStatus: 'PILOT',
+      pilotEntitlement: true,
+      commercialClassification: 'PILOT',
+    }),
+    true
+  );
+  assert.equal(
+    isPilotOrganization({
+      subscriptionStatus: 'PILOT',
+      pilotEntitlement: true,
+      commercialClassification: 'DEMO',
+    }),
+    true
+  );
+  assert.equal(
+    isPilotOrganization({
+      subscriptionStatus: 'PILOT',
+      pilotEntitlement: false,
+      commercialClassification: 'PILOT',
+    }),
+    false
+  );
+  assert.equal(
+    isPilotOrganization({
+      subscriptionStatus: 'PILOT',
+      pilotEntitlement: true,
+      commercialClassification: 'CUSTOMER',
+    }),
+    false
+  );
+  for (const classification of ['TEST', 'INTERNAL', 'UNCLASSIFIED']) {
+    assert.equal(
+      isPilotOrganization({
+        subscriptionStatus: 'PILOT',
+        pilotEntitlement: true,
+        commercialClassification: classification,
+      }),
+      false
+    );
+  }
+  assert.equal(
+    isPilotOrganization({
+      subscriptionStatus: 'TRIALING',
+      pilotEntitlement: true,
+      commercialClassification: 'PILOT',
+    }),
     false
   );
 });

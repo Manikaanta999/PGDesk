@@ -24,6 +24,9 @@ export const platformDemoRequestSchema = z.object({
   city: z.string().trim().min(2).max(100),
   estimatedBedCount: z.coerce.number().int().min(0).max(100000).default(0),
   contactPreference: z.enum(['PHONE', 'WHATSAPP', 'EMAIL']).default('PHONE'),
+  currentManagementMethod: z.string().trim().max(80).optional().default(''),
+  message: z.string().trim().max(500).optional().default(''),
+  consent: z.boolean().optional().default(true),
   website: z.string().max(200).optional().default(''),
 });
 
@@ -143,7 +146,7 @@ export const createTenantSchema = z
 const logbookDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD format');
 
 export const logbookSetupSchema = z.object({
-  mode: z.enum(['IMPORT', 'ADOPT_EXISTING']).default('IMPORT'),
+  mode: z.enum(['IMPORT', 'ADOPT_EXISTING', 'START_EMPTY']).default('IMPORT'),
   tenants: z
     .array(
       z.object({
@@ -189,6 +192,13 @@ export const logbookSetupSchema = z.object({
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
       message: 'Existing records cannot be imported again during adoption.',
+      path: ['mode'],
+    });
+  }
+  if (data.mode === 'START_EMPTY' && (data.tenants.length > 0 || data.payments.length > 0)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Cannot pass resident or payment rows when starting an empty hostel.',
       path: ['mode'],
     });
   }
@@ -258,6 +268,7 @@ export const recordPaymentSchema = z.object({
   paidAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   notes: z.string().trim().max(240).optional(),
   idempotencyKey: z.string().trim().min(8).max(120),
+  sendWhatsappReceipt: z.boolean().default(true),
 });
 
 export const reversePaymentSchema = z.object({

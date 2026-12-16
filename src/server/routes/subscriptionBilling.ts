@@ -2,16 +2,20 @@ import { Router } from 'express';
 import { and, count, desc, eq, inArray, isNull } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import { db, schema } from '../../db/index.ts';
+import { isPilotOrganization } from '../../lib/subscriptionPolicy.ts';
 import { AuthRequest, requireAuth, requireRole } from '../../middleware/auth.ts';
 import { getSubscriptionPaymentAdapter, PaymentAdapterError } from '../paymentAdapter.ts';
 import {
   buildSubscriptionQuotePreview,
+  cancelRazorpayCheckoutAttempt,
   generateSubscriptionInvoice,
   initiateSubscriptionPayment,
   reconcileSubscriptionPaymentOrder,
   verifyRazorpayCheckoutAndReconcile,
   SubscriptionBillingError,
 } from '../subscriptionBilling.ts';
+import { createDbCouponRepository, toCouponRecord } from '../coupons/couponService.ts';
+import { evaluateCouponEligibility, type CouponBillingPeriod, type CouponEvaluationResult } from '../coupons/couponPolicy.ts';
 import { toOrgPricingAssignmentRecord, toPricingRuleRecord } from '../pricing/pricingRulesService.ts';
 import type { BillingPeriod } from '../pricing/rulesEngine.ts';
 import { logServerError } from '../safeLogger.ts';
@@ -42,20 +46,31 @@ function addBillingMonths(date: Date, months: number): Date {
   return result;
 }
 
-async function loadOwnerPricingContext(organizationId: number, billingPeriod: BillingPeriod, now = new Date()) {
+async function loadOwnerPricingContext(
+  organizationId: number,
+  billingPeriod: BillingPeriod,
+  now = new Date(),
+  rawCouponCode?: string | null
+) {
   const [organizations, subscriptions, propertyCounts, bedCounts, tenantCounts, rules, assignments, cohorts] = await Promise.all([
-    db.select({ id: schema.organizations.id, planTier: schema.organizations.planTier, commercialClassification: schema.organizations.commercialClassification })
+    db.select({
+      id: schema.organizations.id,
+      planTier: schema.organizations.planTier,
+      commercialClassification: schema.organizations.commercialClassification,
+      subscriptionStatus: schema.organizations.subscriptionStatus,
+      pilotEntitlement: schema.organizations.pilotEntitlement,
+    })
       .from(schema.organizations).where(eq(schema.organizations.id, organizationId)).limit(1),
     db.select({ id: schema.subscriptions.id, isFirstSubscription: schema.subscriptions.isFirstSubscription, currentPeriodEnd: schema.subscriptions.currentPeriodEnd })
       .from(schema.subscriptions).where(eq(schema.subscriptions.organizationId, organizationId))
       .orderBy(desc(schema.subscriptions.createdAt)).limit(1),
     db.select({ value: count() }).from(schema.properties)
-      .where(and(eq(schema.properties.organizationId, organizationId), isNull(schema.properties.deletedAt))),
+      .where(and(eq(schema.properties.organizationId, organizationId), isNull(schema.properties.deletedAt), eq(schema.properties.recordStatus, 'ACTIVE'))),
     db.select({ value: count() }).from(schema.beds)
       .innerJoin(schema.properties, eq(schema.beds.propertyId, schema.properties.id))
-      .where(and(eq(schema.beds.organizationId, organizationId), eq(schema.beds.status, 'OCCUPIED'), isNull(schema.properties.deletedAt))),
+      .where(and(eq(schema.beds.organizationId, organizationId), eq(schema.beds.status, 'OCCUPIED'), isNull(schema.properties.deletedAt), eq(schema.properties.recordStatus, 'ACTIVE'))),
     db.select({ value: count() }).from(schema.tenants)
-      .where(and(eq(schema.tenants.organizationId, organizationId), inArray(schema.tenants.status, ['ACTIVE', 'NOTICE']), isNull(schema.tenants.deletedAt))),
+      .where(and(eq(schema.tenants.organizationId, organizationId), eq(schema.tenants.recordSource, 'LIVE'), inArray(schema.tenants.status, ['ACTIVE', 'NOTICE']), isNull(schema.tenants.deletedAt))),
     db.select().from(schema.pricingRules).where(eq(schema.pricingRules.status, 'PUBLISHED')),
     db.select().from(schema.organizationPricingAssignments).where(eq(schema.organizationPricingAssignments.organizationId, organizationId)),
     db.select({cohortPosition:schema.organizationStandardCohorts.cohortPosition,assignedPlatformFeePaise:schema.organizationStandardCohorts.assignedPlatformFeePaise})
@@ -63,6 +78,13 @@ async function loadOwnerPricingContext(organizationId: number, billingPeriod: Bi
   ]);
   const organization = organizations[0];
   if (!organization) throw new SubscriptionBillingError(404, 'ORGANIZATION_NOT_FOUND', 'Organization not found.');
+  if (isPilotOrganization(organization)) {
+    throw new SubscriptionBillingError(
+      409,
+      'PILOT_BILLING_DISABLED',
+      'Subscription billing is coming soon. Your organization currently has free pilot access.'
+    );
+  }
   const cohort = cohorts[0] ?? null;
   if (organization.commercialClassification !== 'CUSTOMER' || !cohort) {
     throw new SubscriptionBillingError(409, 'COHORT_ASSIGNMENT_REQUIRED', 'A reviewed customer classification and immutable Standard cohort assignment are required before subscription pricing can be quoted.');
@@ -73,6 +95,57 @@ async function loadOwnerPricingContext(organizationId: number, billingPeriod: Bi
   const activeTenantCount = Number(tenantCounts[0]?.value ?? 0);
   const effectiveDate = now.toISOString().slice(0, 10);
   const isNewOrganization = subscription?.isFirstSubscription ?? true;
+  const couponCode = rawCouponCode?.trim().toUpperCase() || '';
+  let couponEval: CouponEvaluationResult | null = null;
+  if (couponCode) {
+    const preCoupon = buildSubscriptionQuotePreview({
+      organizationId,
+      planTier: organization.planTier,
+      isNewOrganization,
+      isRenewal: !isNewOrganization,
+      isFirstYear: isNewOrganization,
+      propertyCount,
+      billableBedCount,
+      activeTenantCount,
+      cohortPosition: cohort.cohortPosition,
+      cohortAssignedPlatformFeePaise: Number(cohort.assignedPlatformFeePaise),
+      billingPeriod,
+      effectiveDate,
+      now,
+      rules: rules.map(toPricingRuleRecord),
+      assignments: assignments.map(toOrgPricingAssignmentRecord),
+    });
+    const couponRepo = createDbCouponRepository();
+    couponEval = await couponRepo.transaction(async (cTx) => {
+      const couponRow = await cTx.findCouponByCode(couponCode);
+      if (!couponRow) {
+        throw new SubscriptionBillingError(400, 'COUPON_NOT_FOUND', 'Promo or coupon code was not found.');
+      }
+      const coupon = toCouponRecord(couponRow);
+      const [orgRedemptionCount, isOrgAssigned] = await Promise.all([
+        cTx.countOrganizationRedemptions(coupon.id, organizationId),
+        cTx.isOrganizationAssignedToCoupon(organizationId, coupon.id),
+      ]);
+      const evaluation = evaluateCouponEligibility(coupon, {
+        organizationId,
+        planTier: organization.planTier,
+        billingPeriod: billingPeriod as CouponBillingPeriod,
+        subtotalPaise: preCoupon.quote.subscriptionAfterAnnualDiscountPaise,
+        billableBedCount,
+        activeTenantCount,
+        isNewCustomer: isNewOrganization,
+        isFirstSubscription: isNewOrganization,
+        isRenewal: !isNewOrganization,
+        orgRedemptionCount,
+        isOrgAssigned,
+        now,
+      });
+      if (!evaluation.eligible) {
+        throw new SubscriptionBillingError(400, evaluation.reasonCode ?? 'COUPON_INELIGIBLE', evaluation.reason);
+      }
+      return evaluation;
+    });
+  }
   const resolved = buildSubscriptionQuotePreview({
     organizationId,
     planTier: organization.planTier,
@@ -89,8 +162,9 @@ async function loadOwnerPricingContext(organizationId: number, billingPeriod: Bi
     now,
     rules: rules.map(toPricingRuleRecord),
     assignments: assignments.map(toOrgPricingAssignmentRecord),
+    coupon: couponEval,
   });
-  return { ...resolved, organization, cohort, subscription, propertyCount, billableBedCount, activeTenantCount, effectiveDate, now };
+  return { ...resolved, couponCode: couponCode || null, organization, cohort, subscription, propertyCount, billableBedCount, activeTenantCount, effectiveDate, now };
 }
 
 function quoteResponse(context: Awaited<ReturnType<typeof loadOwnerPricingContext>>) {
@@ -120,9 +194,10 @@ function quoteResponse(context: Awaited<ReturnType<typeof loadOwnerPricingContex
 subscriptionBillingRouter.get('/quote', async (req: AuthRequest, res) => {
   const billingPeriod = parseBillingPeriod(req.query.billingPeriod ?? 'MONTHLY');
   if (!billingPeriod) return res.status(400).json({ error: 'Choose monthly, quarterly, or annual billing.' });
+  const couponCode = typeof req.query.couponCode === 'string' ? req.query.couponCode.trim() : undefined;
   try {
-    const context = await loadOwnerPricingContext(req.user!.organizationId, billingPeriod, new Date());
-    return res.json(quoteResponse(context));
+    const context = await loadOwnerPricingContext(req.user!.organizationId, billingPeriod, new Date(), couponCode);
+    return res.json({ ...quoteResponse(context), appliedCouponCode: context.couponCode });
   } catch (error) {
     if (error instanceof SubscriptionBillingError) return res.status(error.statusCode).json({ code: error.code, error: error.message });
     logServerError('subscription_billing.quote_failed', error, {
@@ -138,10 +213,11 @@ subscriptionBillingRouter.get('/quote', async (req: AuthRequest, res) => {
 subscriptionBillingRouter.post('/invoices', async (req: AuthRequest, res) => {
   const billingPeriod = parseBillingPeriod(req.body?.billingPeriod);
   if (!billingPeriod) return res.status(400).json({ error: 'Choose monthly, quarterly, or annual billing.' });
+  const couponCode = typeof req.body?.couponCode === 'string' ? req.body.couponCode.trim() : undefined;
   const organizationId = req.user!.organizationId;
   const actor = { id: req.user!.id, name: req.user!.name, role: req.user!.role };
   try {
-    const context = await loadOwnerPricingContext(organizationId, billingPeriod, new Date());
+    const context = await loadOwnerPricingContext(organizationId, billingPeriod, new Date(), couponCode);
     if (!context.rule.commercialRuleConfirmed) {
       throw new SubscriptionBillingError(409, 'PRICING_AWAITING_CONFIRMATION', 'This subscription price is awaiting platform confirmation and cannot be invoiced yet.');
     }
@@ -167,6 +243,7 @@ subscriptionBillingRouter.post('/invoices', async (req: AuthRequest, res) => {
       isNewOrganization: context.subscription?.isFirstSubscription ?? true,
       isRenewal: !(context.subscription?.isFirstSubscription ?? true),
       isFirstYear: context.subscription?.isFirstSubscription ?? true,
+      couponCode: couponCode || null,
       idempotencyKey,
       requireConfirmedPricing: true,
       preventOutstandingInvoice: true,
@@ -204,7 +281,18 @@ subscriptionBillingRouter.post('/invoices', async (req: AuthRequest, res) => {
 subscriptionBillingRouter.get('/', async (req: AuthRequest, res) => {
   const organizationId = req.user!.organizationId;
   try {
-    const [subscriptions, invoices, attempts, refunds] = await Promise.all([
+    const [organizations, subscriptions, invoices, attempts, refunds] = await Promise.all([
+      db.select({
+        id: schema.organizations.id,
+        subscriptionStatus: schema.organizations.subscriptionStatus,
+        commercialClassification: schema.organizations.commercialClassification,
+        pilotEntitlement: schema.organizations.pilotEntitlement,
+        trialStartedAt: schema.organizations.trialStartedAt,
+        trialEndsAt: schema.organizations.trialEndsAt,
+      })
+        .from(schema.organizations)
+        .where(eq(schema.organizations.id, organizationId))
+        .limit(1),
       db.select({
         id: schema.subscriptions.id,
         planTier: schema.subscriptions.planTier,
@@ -234,7 +322,21 @@ subscriptionBillingRouter.get('/', async (req: AuthRequest, res) => {
           .where(inArray(schema.subscriptionInvoiceLineItems.subscriptionInvoiceId, invoices.map((invoice) => invoice.id)))
           .orderBy(schema.subscriptionInvoiceLineItems.sortOrder)
       : [];
+    const org = organizations[0] ?? null;
+    const isPilot = isPilotOrganization(org);
     return res.json({
+      organization: org
+        ? {
+            id: org.id,
+            subscriptionStatus: org.subscriptionStatus,
+            commercialClassification: org.commercialClassification,
+            pilotEntitlement: org.pilotEntitlement,
+            isPilot,
+            billingDisabledReason: isPilot ? 'COMING_SOON' : null,
+            trialStartedAt: org.trialStartedAt,
+            trialEndsAt: org.trialEndsAt,
+          }
+        : null,
       subscription: subscriptions[0] ? {
         ...subscriptions[0],
         trialDaysRemaining: subscriptions[0].trialEndsAt && subscriptions[0].status === 'TRIALING'
@@ -287,9 +389,24 @@ subscriptionBillingRouter.post('/invoices/:invoiceId/checkout', async (req: Auth
   const requestedKey = typeof req.body?.idempotencyKey === 'string' ? req.body.idempotencyKey.trim() : '';
   const idempotencyKey = requestedKey || randomUUID();
   if (idempotencyKey.length > 128) return res.status(400).json({ error: 'Payment request reference is too long.' });
-  const adapter = getSubscriptionPaymentAdapter('RAZORPAY');
-  if (!adapter.isConfigured()) return res.status(503).json({ error: 'Razorpay Test Mode checkout is not configured.' });
   try {
+    const [org] = await db
+      .select({
+        subscriptionStatus: schema.organizations.subscriptionStatus,
+        commercialClassification: schema.organizations.commercialClassification,
+        pilotEntitlement: schema.organizations.pilotEntitlement,
+      })
+      .from(schema.organizations)
+      .where(eq(schema.organizations.id, req.user!.organizationId))
+      .limit(1);
+    if (org && isPilotOrganization(org)) {
+      return res.status(409).json({
+        code: 'PILOT_BILLING_DISABLED',
+        error: 'Subscription checkout is disabled while your organization is on free pilot access.',
+      });
+    }
+    const adapter = getSubscriptionPaymentAdapter('RAZORPAY');
+    if (!adapter.isConfigured()) return res.status(503).json({ error: 'Razorpay Test Mode checkout is not configured.' });
     const result = await initiateSubscriptionPayment({
       organizationId: req.user!.organizationId,
       subscriptionInvoiceId,
@@ -363,5 +480,39 @@ subscriptionBillingRouter.post('/attempts/:attemptId/reconcile', async (req: Aut
       context: { paymentAttemptId },
     });
     return res.status(500).json({ error: 'Payment status reconciliation is temporarily unavailable.' });
+  }
+});
+
+subscriptionBillingRouter.post('/attempts/:attemptId/cancel', async (req: AuthRequest, res) => {
+  const paymentAttemptId = Number(req.params.attemptId);
+  if (!Number.isSafeInteger(paymentAttemptId) || paymentAttemptId < 1) {
+    return res.status(400).json({ error: 'Invalid payment attempt reference.' });
+  }
+  const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 200) : undefined;
+  try {
+    const result = await cancelRazorpayCheckoutAttempt({
+      organizationId: req.user!.organizationId,
+      paymentAttemptId,
+      reason,
+      actor: { id: req.user!.id, name: req.user!.name, role: req.user!.role },
+      requestId: typeof res.locals?.requestId === 'string' ? res.locals.requestId : undefined,
+    });
+    return res.json({
+      cancelled: result.cancelled,
+      state: result.state,
+      attempt: { id: result.attempt.id, status: result.attempt.status },
+    });
+  } catch (error) {
+    if (error instanceof SubscriptionBillingError || error instanceof PaymentAdapterError) {
+      return res.status(error.statusCode).json({ code: error.code, error: error.message });
+    }
+    logServerError('subscription_billing.razorpay_cancel_failed', error, {
+      req,
+      res,
+      actorId: req.user?.id,
+      organizationId: req.user?.organizationId,
+      context: { paymentAttemptId },
+    });
+    return res.status(503).json({ error: 'Checkout cancellation could not be verified.' });
   }
 });

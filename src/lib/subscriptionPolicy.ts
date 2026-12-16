@@ -100,6 +100,34 @@ export function addCalendarMonths(date: Date, months: number): Date {
   return cursor;
 }
 
+export interface PilotStatusSnapshot {
+  subscriptionStatus?: string | null;
+  pilotEntitlement?: boolean | null;
+  commercialClassification?: string | null;
+}
+
+/**
+ * Explicit pilot free-access check. Only organizations explicitly holding
+ * `PILOT` subscription status + `pilotEntitlement: true` (excluding commercial
+ * `CUSTOMER`, `TEST`, `INTERNAL`, and `UNCLASSIFIED` records) qualify.
+ */
+export function isPilotOrganization(org: PilotStatusSnapshot | null | undefined): boolean {
+  if (!org) return false;
+  if (org.subscriptionStatus !== 'PILOT' || org.pilotEntitlement !== true) {
+    return false;
+  }
+  const classification = org.commercialClassification;
+  if (
+    classification === 'CUSTOMER' ||
+    classification === 'TEST' ||
+    classification === 'INTERNAL' ||
+    classification === 'UNCLASSIFIED'
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export function resolveSubscriptionAccess(
   subscription: SubscriptionSnapshot,
   now: Date = new Date()

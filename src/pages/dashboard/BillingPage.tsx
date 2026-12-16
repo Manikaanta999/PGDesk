@@ -3,6 +3,8 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { ColumnDef } from '@tanstack/react-table';
 import { Check, Download, Eye, MessageCircle, Plus, Receipt, X } from 'lucide-react';
+import { RecordPaymentModal, type RecordPaymentSubmitPayload } from '../../components/billing/RecordPaymentModal';
+import { WhatsappReceiptBadge, type WhatsappReceiptInfo } from '../../components/billing/WhatsappReceiptBadge';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { AccessibleModal } from '../../components/ui/AccessibleModal';
 import { AuthorizedImage } from '../../components/ui/AuthorizedImage';
@@ -12,7 +14,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { useToast } from '../../context/ToastContext';
 import { apiFetch, downloadAuthorizedFile } from '../../lib/api';
-import { formatInvoiceStatus, validatePaymentAmount } from '../../lib/dashboardHelpers';
+import { formatInvoiceStatus } from '../../lib/dashboardHelpers';
 import {
   buildWhatsAppReminderUrl,
   formatDateIN,
@@ -36,6 +38,7 @@ interface PaymentRow {
   paidAt: string;
   approvalStatus: string;
   isReversed: boolean;
+  whatsappReceipt?: WhatsappReceiptInfo | null;
 }
 
 interface InvoiceRow {
@@ -45,6 +48,8 @@ interface InvoiceRow {
   tenantId: number;
   tenantName: string;
   tenantPhone: string | null;
+  whatsappNotificationConsent?: boolean;
+  whatsappOptedOut?: boolean;
   propertyId: number;
   propertyName: string;
   roomNumber?: string;
@@ -123,12 +128,8 @@ export function BillingPage() {
 
   // Payment Modal
   const [payTarget, setPayTarget] = useState<InvoiceRow | null>(null);
-  const [payAmount, setPayAmount] = useState(0);
-  const [payMethod, setPayMethod] = useState<'UPI' | 'CASH' | 'BANK' | 'ONLINE'>('UPI');
-  const [payRef, setPayRef] = useState('');
-  const [payDate, setPayDate] = useState(new Date().toISOString().slice(0, 10));
-  const [payIdempotencyKey, setPayIdempotencyKey] = useState('');
   const [recording, setRecording] = useState(false);
+  const [retryingReceiptId, setRetryingReceiptId] = useState<number | null>(null);
   const [reversalTarget, setReversalTarget] = useState<PaymentRow | null>(null);
   const [reversalReason, setReversalReason] = useState('');
   const [reversing, setReversing] = useState(false);
@@ -226,39 +227,35 @@ export function BillingPage() {
 
   const openPayModal = (inv: InvoiceRow) => {
     setPayTarget(inv);
-    setPayAmount(inv.balanceDue);
-    setPayMethod('UPI');
-    setPayRef('');
-    setPayDate(new Date().toISOString().slice(0, 10));
-    setPayIdempotencyKey(
-      typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `pay-${inv.id}-${Date.now()}`
-    );
   };
 
-  const handleRecordPayment = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!payTarget || recording) return;
-    const check = validatePaymentAmount(payAmount, payTarget.balanceDue);
-    if (!check.valid) {
-      showToast(check.error || 'Enter a valid payment amount', 'error');
-      return;
-    }
+  const handleConfirmRecordPayment = async (payload: RecordPaymentSubmitPayload) => {
+    if (recording) return;
     setRecording(true);
     try {
-      await apiFetch('/api/billing/payments', {
+      const response = await apiFetch<{
+        payment: { id: number; amount: number };
+        whatsappReceipt?: WhatsappReceiptInfo;
+      }>('/api/billing/payments', {
         method: 'POST',
-        body: JSON.stringify({
-          invoiceId: payTarget.id,
-          amount: payAmount,
-          method: payMethod,
-          reference: payRef,
-          paidAt: payDate,
-          idempotencyKey: payIdempotencyKey || undefined,
-        }),
+        body: JSON.stringify(payload),
       });
-      showToast(`Payment of ${formatINR(payAmount)} recorded`);
+      const receipt = response.whatsappReceipt;
+      const receiptNote =
+        receipt?.status === 'SENT' || receipt?.status === 'DELIVERED' || receipt?.status === 'READ'
+          ? 'WhatsApp receipt sent.'
+          : receipt?.status === 'PENDING' || receipt?.status === 'QUEUED' || receipt?.status === 'PROCESSING'
+            ? 'WhatsApp receipt queued.'
+            : receipt?.status === 'FAILED'
+              ? `WhatsApp receipt failed${receipt.reason ? ': ' + receipt.reason : '.'}`
+              : receipt?.status === 'SKIPPED'
+                ? `WhatsApp receipt skipped${receipt.reason ? ' (' + receipt.reason + ')' : '.'}`
+                : 'WhatsApp receipt not sent.';
+      showToast(
+        `Payment of ${formatINR(payload.amount)} recorded · ${receiptNote}`,
+        receipt?.status === 'FAILED' ? 'error' : 'success'
+      );
       setPayTarget(null);
-      setPayIdempotencyKey('');
       await loadBilling();
     } catch (err: any) {
       showToast(err.message || 'Payment entry failed', 'error');
@@ -266,6 +263,38 @@ export function BillingPage() {
       setRecording(false);
     }
   };
+
+  const handleRetryWhatsappReceipt = useCallback(async (paymentId: number) => {
+    if (retryingReceiptId !== null) return;
+    setRetryingReceiptId(paymentId);
+    try {
+      const res = await apiFetch<{ ok: boolean; whatsappReceipt: WhatsappReceiptInfo }>(
+        `/api/billing/payments/${paymentId}/receipt/retry`,
+        { method: 'POST' }
+      );
+      const next = res.whatsappReceipt;
+      if (next.status === 'FAILED') {
+        showToast(next.reason || 'WhatsApp receipt retry failed', 'error');
+      } else if (next.status === 'SENT' || next.status === 'DELIVERED' || next.status === 'READ') {
+        showToast('WhatsApp payment receipt sent.');
+      } else {
+        showToast('WhatsApp payment receipt queued for delivery.');
+      }
+      setViewTarget((prev) =>
+        prev
+          ? {
+              ...prev,
+              payments: prev.payments?.map((p) => (p.id === paymentId ? { ...p, whatsappReceipt: next } : p)),
+            }
+          : null
+      );
+      await loadBilling();
+    } catch (err: any) {
+      showToast(err.message || 'Could not retry WhatsApp receipt', 'error');
+    } finally {
+      setRetryingReceiptId(null);
+    }
+  }, [retryingReceiptId, showToast, loadBilling]);
 
   const handleReviewUpi = async (paymentId: number, decision: 'APPROVE' | 'REJECT') => {
     try {
@@ -357,7 +386,22 @@ export function BillingPage() {
                 : s === 'PARTIAL'
                   ? 'text-amber-700 dark:text-amber-400'
                   : 'text-slate-600 dark:text-slate-300';
-          return <span className={`text-xs font-semibold whitespace-nowrap ${color}`}>{formatInvoiceStatus(s)}</span>;
+          const latestNormalPayment = row.original.payments?.find(
+            (p) => p.source === 'NORMAL' && p.approvalStatus === 'APPROVED' && !p.isReversed && p.amount > 0
+          );
+          return (
+            <div>
+              <span className={`text-xs font-semibold whitespace-nowrap ${color}`}>{formatInvoiceStatus(s)}</span>
+              {latestNormalPayment?.whatsappReceipt && (
+                <WhatsappReceiptBadge
+                  receipt={latestNormalPayment.whatsappReceipt}
+                  isReversed={latestNormalPayment.isReversed}
+                  retrying={retryingReceiptId === latestNormalPayment.id}
+                  onRetry={() => void handleRetryWhatsappReceipt(latestNormalPayment.id)}
+                />
+              )}
+            </div>
+          );
         },
       },
       {
@@ -426,7 +470,7 @@ export function BillingPage() {
         },
       },
     ],
-    []
+    [retryingReceiptId, handleRetryWhatsappReceipt]
   );
 
   return (
@@ -878,16 +922,24 @@ export function BillingPage() {
             {viewTarget.payments && viewTarget.payments.length > 0 && (
               <div className="mt-4 rounded-lg border border-slate-200 p-3.5 text-xs dark:border-slate-800">
                 <p className="font-semibold text-slate-700 dark:text-slate-300">Approved Payment Transactions</p>
-                <div className="mt-2 space-y-1.5">
+                <div className="mt-2 space-y-2.5">
                   {viewTarget.payments.map((p) => (
-                    <div key={p.id} className="flex items-center justify-between gap-2">
-                      <span className="text-slate-600 dark:text-slate-400">
-                        {formatDateIN(p.paidAt)} · {p.method === 'UNKNOWN' ? 'Method not recorded' : p.method}
-                        {p.source === 'HISTORICAL_IMPORT' ? ' · Imported history' : ''}
-                        {p.source === 'REVERSAL' ? ' · Reversal entry' : ''}
-                        {p.reference ? ` · ${p.reference}` : ''}
-                      </span>
-                      <div className="flex items-center gap-2">
+                    <div key={p.id} className="flex items-start justify-between gap-2 border-b border-slate-100 pb-2 last:border-b-0 last:pb-0 dark:border-slate-800">
+                      <div>
+                        <span className="text-slate-600 dark:text-slate-400">
+                          {formatDateIN(p.paidAt)} · {p.method === 'UNKNOWN' ? 'Method not recorded' : p.method}
+                          {p.source === 'HISTORICAL_IMPORT' ? ' · Imported history' : ''}
+                          {p.source === 'REVERSAL' ? ' · Reversal entry' : ''}
+                          {p.reference ? ` · ${p.reference}` : ''}
+                        </span>
+                        <WhatsappReceiptBadge
+                          receipt={p.whatsappReceipt}
+                          isReversed={p.isReversed}
+                          retrying={retryingReceiptId === p.id}
+                          onRetry={() => void handleRetryWhatsappReceipt(p.id)}
+                        />
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2">
                         {user?.role === 'OWNER' && p.source !== 'REVERSAL' && p.approvalStatus === 'APPROVED' && (
                           p.isReversed ? (
                             <span className="text-[11px] text-slate-500">Reversed</span>
@@ -1031,85 +1083,25 @@ export function BillingPage() {
 
       {/* Record Payment Modal */}
       {payTarget && (
-        <AccessibleModal
-          open
+        <RecordPaymentModal
+          target={{
+            invoiceId: payTarget.id,
+            invoiceNumber: payTarget.invoiceNumber,
+            tenantName: payTarget.tenantName,
+            roomNumber: payTarget.roomNumber,
+            bedLabel: payTarget.bedLabel,
+            periodLabel: payTarget.periodLabel,
+            totalAmount: payTarget.amount,
+            paidAmount: payTarget.paidAmount,
+            balanceDue: payTarget.balanceDue,
+            tenantPhone: payTarget.tenantPhone ?? undefined,
+            whatsappNotificationConsent: payTarget.whatsappNotificationConsent,
+            whatsappOptedOut: payTarget.whatsappOptedOut,
+          }}
           busy={recording}
           onClose={() => setPayTarget(null)}
-          ariaLabel="Record Payment"
-        >
-          <form
-            onSubmit={handleRecordPayment}
-            className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900"
-          >
-            <div className="flex items-center justify-between pb-4">
-              <div>
-                <h3 className="font-display text-lg font-semibold">Record Payment</h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {formatTitleCase(payTarget.tenantName)} · {payTarget.invoiceNumber} · Due {formatINR(payTarget.balanceDue)}
-                </p>
-              </div>
-              <button type="button" onClick={() => setPayTarget(null)} aria-label="Close modal">
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="space-y-3">
-              <div>
-                <label className="block text-xs font-medium">Amount Received (₹)</label>
-                <input
-                  type="number"
-                  required
-                  min={1}
-                  max={payTarget.balanceDue}
-                  value={payAmount}
-                  onChange={(e) => setPayAmount(Number(e.target.value))}
-                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-mono text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium">Payment Mode</label>
-                  <Select
-                    value={payMethod}
-                    onChange={(e) => setPayMethod(e.target.value as any)}
-                    className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                  >
-                    <option value="UPI">UPI</option>
-                    <option value="CASH">Cash</option>
-                    <option value="BANK">Bank / IMPS</option>
-                    <option value="ONLINE">Online</option>
-                  </Select>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium">Payment Date</label>
-                  <input
-                    type="date"
-                    required
-                    value={payDate}
-                    onChange={(e) => setPayDate(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="block text-xs font-medium">UTR / Receipt Reference</label>
-                <input
-                  value={payRef}
-                  onChange={(e) => setPayRef(e.target.value)}
-                  placeholder="e.g., UTR63119884210"
-                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                />
-              </div>
-            </div>
-            <div className="mt-6 flex justify-end gap-2">
-              <button type="button" onClick={() => setPayTarget(null)} className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium dark:border-slate-700">
-                Cancel
-              </button>
-              <button type="submit" disabled={recording} className="rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60">
-                {recording ? 'Saving...' : 'Save Payment'}
-              </button>
-            </div>
-          </form>
-        </AccessibleModal>
+          onConfirm={handleConfirmRecordPayment}
+        />
       )}
     </DashboardLayout>
   );

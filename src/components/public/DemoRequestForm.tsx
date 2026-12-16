@@ -21,6 +21,9 @@ export function DemoRequestForm({ embeddedInSplit = false }: DemoRequestFormProp
     phone: '',
     estimatedBedCount: '',
     contactPreference: 'WHATSAPP',
+    currentManagementMethod: '',
+    message: '',
+    consent: true,
     website: '',
   });
   const [moreDetailsOpen, setMoreDetailsOpen] = useState(false);
@@ -28,15 +31,19 @@ export function DemoRequestForm({ embeddedInSplit = false }: DemoRequestFormProp
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const update = (key: keyof typeof form, value: string) =>
+  const update = (key: keyof typeof form, value: string | boolean) =>
     setForm((current) => ({ ...current, [key]: value }));
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    if (!form.consent) {
+      setError('Please agree to allow PGMantra to contact you about onboarding.');
+      return;
+    }
     const [hostelName, ...cityParts] = form.hostelDetails.split(',').map((part) => part.trim());
     const city = cityParts.join(', ');
-    if (!hostelName || !city) {
-      setError('Enter the hostel name and city, separated by a comma.');
+    if (hostelName.length < 2 || city.length < 2) {
+      setError('Enter both hostel name and city (at least 2 characters each), separated by a comma.');
       return;
     }
     setBusy(true);
@@ -61,6 +68,9 @@ export function DemoRequestForm({ embeddedInSplit = false }: DemoRequestFormProp
         phone: '',
         estimatedBedCount: '',
         contactPreference: 'WHATSAPP',
+        currentManagementMethod: '',
+        message: '',
+        consent: true,
         website: '',
       });
       setMoreDetailsOpen(false);
@@ -213,8 +223,48 @@ export function DemoRequestForm({ embeddedInSplit = false }: DemoRequestFormProp
                     })}
                   </div>
                 </div>
+
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  Current Management Method
+                  <select
+                    value={form.currentManagementMethod}
+                    onChange={(e) => update('currentManagementMethod', e.target.value)}
+                    className={input}
+                  >
+                    <option value="">Select current method (optional)</option>
+                    <option value="Registers / Notebooks">Registers / Notebooks</option>
+                    <option value="Excel / Google Sheets">Excel / Google Sheets</option>
+                    <option value="WhatsApp + Manual UPI">WhatsApp + Manual UPI</option>
+                    <option value="Another Software">Another Software</option>
+                    <option value="New Hostel">Launching a New Hostel</option>
+                  </select>
+                </label>
+
+                <label className="block text-xs font-semibold text-slate-700 sm:col-span-2 dark:text-slate-200">
+                  Message or Requirements
+                  <textarea
+                    rows={2}
+                    maxLength={500}
+                    placeholder="Share timing preference, number of hostels, or migration questions..."
+                    value={form.message}
+                    onChange={(e) => update('message', e.target.value)}
+                    className={`${input} min-h-[72px]`}
+                  />
+                </label>
             </div>
           </div>
+
+          <label className="flex items-start gap-2.5 text-xs text-slate-600 sm:col-span-2 dark:text-slate-300">
+            <input
+              type="checkbox"
+              checked={form.consent}
+              onChange={(e) => update('consent', e.target.checked)}
+              className="mt-0.5 h-4 w-4 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600"
+            />
+            <span>
+              I agree to be contacted by PGMantra regarding hostel onboarding via phone, WhatsApp, or email.
+            </span>
+          </label>
 
           <input
             tabIndex={-1}

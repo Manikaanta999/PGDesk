@@ -127,6 +127,8 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
   const [emailPassword, setEmailPassword] = useState('');
   const [emailCode, setEmailCode] = useState('');
   const [emailBusy, setEmailBusy] = useState(false);
+  const [emailResendCooldown, setEmailResendCooldown] = useState(0);
+  const [emailChangeFeedback, setEmailChangeFeedback] = useState<{ kind: 'error' | 'info'; message: string } | null>(null);
 
   // Two-step Phone Change state
   const [phoneChangeOpen, setPhoneChangeOpen] = useState(false);
@@ -175,6 +177,14 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
     loadAccount();
   }, [loadAccount]);
 
+  useEffect(() => {
+    if (emailResendCooldown <= 0) return;
+    const timer = globalThis.setInterval(() => {
+      setEmailResendCooldown((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => globalThis.clearInterval(timer);
+  }, [emailResendCooldown > 0]);
+
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     if (savingProfile || uploadingPhoto) return;
@@ -197,6 +207,7 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
   const handleRequestEmailChange = async (e: React.FormEvent) => {
     e.preventDefault();
     setEmailBusy(true);
+    setEmailChangeFeedback(null);
     try {
       const res = await apiFetch<{ message: string; directUpdate?: boolean }>('/api/account/email-change/request', {
         method: 'POST',
@@ -208,12 +219,61 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
         setEmailChangeOpen(false);
         setNewEmail('');
         setEmailPassword('');
+        setEmailResendCooldown(0);
         await Promise.all([refreshSession(), loadAccount()]);
       } else {
+        setEmailResendCooldown(30);
+        setEmailChangeFeedback({ kind: 'info', message: res.message });
         await loadAccount();
       }
     } catch (err: any) {
-      showToast(err.message || 'Could not update email address', 'error');
+      const msg = err.message || 'Could not update email address';
+      setEmailChangeFeedback({ kind: 'error', message: msg });
+      showToast(msg, 'error');
+    } finally {
+      setEmailBusy(false);
+    }
+  };
+
+  const handleResendEmailChangeOtp = async () => {
+    if (emailBusy || emailResendCooldown > 0) return;
+    const targetEmail = (newEmail.trim() || data?.profile.pendingEmail || '').trim();
+    if (!targetEmail) {
+      const msg = 'Enter your new email address before requesting a verification code.';
+      setEmailChangeFeedback({ kind: 'error', message: msg });
+      showToast(msg, 'error');
+      return;
+    }
+    if (data?.profile.hasPassword && !emailPassword) {
+      setNewEmail(targetEmail);
+      setEmailChangeOpen(true);
+      const msg = 'Enter your current password above to resend the email verification code.';
+      setEmailChangeFeedback({ kind: 'error', message: msg });
+      showToast(msg, 'error');
+      window.setTimeout(() => {
+        document.getElementById('acc-email-cur-pwd')?.focus();
+      }, 0);
+      return;
+    }
+
+    setEmailBusy(true);
+    setEmailChangeFeedback(null);
+    try {
+      const res = await apiFetch<{ message: string; directUpdate?: boolean }>('/api/account/email-change/request', {
+        method: 'POST',
+        body: JSON.stringify({ currentPassword: emailPassword, newEmail: targetEmail }),
+      });
+      showToast(res.message, 'info');
+      setEmailCode('');
+      if (!res.directUpdate) {
+        setEmailResendCooldown(30);
+        setEmailChangeFeedback({ kind: 'info', message: res.message });
+      }
+      await loadAccount();
+    } catch (err: any) {
+      const msg = err.message || 'Could not resend verification code';
+      setEmailChangeFeedback({ kind: 'error', message: msg });
+      showToast(msg, 'error');
     } finally {
       setEmailBusy(false);
     }
@@ -222,6 +282,7 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
   const handleConfirmEmailChange = async (e: React.FormEvent) => {
     e.preventDefault();
     setEmailBusy(true);
+    setEmailChangeFeedback(null);
     try {
       const res = await apiFetch<{ message: string }>('/api/account/email-change/confirm', {
         method: 'POST',
@@ -232,9 +293,12 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
       setNewEmail('');
       setEmailPassword('');
       setEmailCode('');
+      setEmailResendCooldown(0);
       await Promise.all([refreshSession(), loadAccount()]);
     } catch (err: any) {
-      showToast(err.message || 'Invalid verification code', 'error');
+      const msg = err.message || 'Invalid verification code';
+      setEmailChangeFeedback({ kind: 'error', message: msg });
+      showToast(msg, 'error');
     } finally {
       setEmailBusy(false);
     }
@@ -622,6 +686,19 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
                     </button>
                   </form>
 
+                  {emailChangeFeedback && (
+                    <div
+                      role={emailChangeFeedback.kind === 'error' ? 'alert' : 'status'}
+                      className={`rounded-lg border px-3 py-2 text-xs ${
+                        emailChangeFeedback.kind === 'error'
+                          ? 'border-red-200 bg-red-50 text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300'
+                          : 'border-teal-200 bg-teal-50 text-teal-900 dark:border-teal-900/60 dark:bg-teal-950/40 dark:text-teal-200'
+                      }`}
+                    >
+                      {emailChangeFeedback.message}
+                    </div>
+                  )}
+
                   {emailVerificationEnabled && profile.pendingEmail && (
                     <form
                       onSubmit={handleConfirmEmailChange}
@@ -646,6 +723,18 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
                           className="rounded-lg bg-[#065F46] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
                         >
                           Confirm New Email
+                        </button>
+                        <button
+                          type="button"
+                          disabled={emailBusy || emailResendCooldown > 0}
+                          onClick={() => void handleResendEmailChangeOtp()}
+                          className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                        >
+                          {emailBusy
+                            ? 'Sending...'
+                            : emailResendCooldown > 0
+                              ? `Resend Code (${emailResendCooldown}s)`
+                              : 'Resend Code'}
                         </button>
                       </div>
                     </form>

@@ -144,7 +144,11 @@ export async function issueUserSession(
   return { token, cookieOnly, sessionId };
 }
 
-async function loadUserById(userId: number, expectedTokenVersion?: number): Promise<AuthUser | null> {
+async function loadUserById(
+  userId: number,
+  expectedTokenVersion?: number,
+  options: { skipEmailVerificationCheck?: boolean } = {}
+): Promise<AuthUser | null> {
   const rows = await db
     .select()
     .from(schema.users)
@@ -161,7 +165,14 @@ async function loadUserById(userId: number, expectedTokenVersion?: number): Prom
       .limit(1);
     if (organization?.slug !== PLATFORM_ORG_SLUG) return null;
   }
-  if (isEmailVerificationEnabled() && u.role === 'TENANT' && u.emailVerified === false) return null;
+  if (
+    !options.skipEmailVerificationCheck &&
+    isEmailVerificationEnabled() &&
+    (u.role === 'OWNER' || u.role === 'MANAGER' || u.role === 'TENANT') &&
+    u.emailVerified === false
+  ) {
+    return null;
+  }
   const currentTokenVersion = u.tokenVersion;
   if (
     !Number.isSafeInteger(currentTokenVersion) ||
@@ -311,7 +322,8 @@ export async function resolveFirebaseSessionUser(
 
     const user = await loadUserById(
       firebaseAccount.account.id,
-      firebaseAccount.account.tokenVersion ?? 1
+      firebaseAccount.account.tokenVersion ?? 1,
+      { skipEmailVerificationCheck: Boolean(decoded.email_verified) }
     );
     return user ? { user } : googleDemoAccessRequired();
   } catch (err) {

@@ -13,6 +13,7 @@ import {
   HelpCircle,
   History,
   Home,
+  Info,
   Link2,
   LogOut,
   Mail,
@@ -30,6 +31,7 @@ import {
   X,
 } from 'lucide-react';
 import { AccountSettingsPanel } from '../../components/account/AccountSettingsPanel';
+import { AboutPgMantraContent } from '../../components/about/AboutPgMantraContent';
 import { PgMantraaLogo } from '../../components/brand/PgMantraaLogo';
 import { AccessibleModal } from '../../components/ui/AccessibleModal';
 import { AuthorizedImage } from '../../components/ui/AuthorizedImage';
@@ -75,7 +77,8 @@ type PortalTab =
   | 'inbox'
   | 'settings'
   | 'security'
-  | 'help';
+  | 'help'
+  | 'about';
 
 const VALID_TABS: PortalTab[] = [
   'dashboard',
@@ -91,6 +94,7 @@ const VALID_TABS: PortalTab[] = [
   'settings',
   'security',
   'help',
+  'about',
 ];
 
 export function TenantPortalPage() {
@@ -288,6 +292,7 @@ export function TenantPortalPage() {
     { id: 'complaints', label: 'Complaints', icon: MessageSquareWarning },
     { id: 'inbox', label: 'Inbox', icon: Bell },
     { id: 'room', label: 'My Stay', icon: BedDouble },
+    { id: 'about', label: 'About PGMantra', icon: Info },
   ];
 
   const inputClass =
@@ -576,6 +581,17 @@ export function TenantPortalPage() {
                   </button>
                   <button
                     type="button"
+                    onClick={() => {
+                      setAccountMenuOpen(false);
+                      setActiveTab('about');
+                    }}
+                    className="flex min-h-[40px] w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                  >
+                    <Info className="h-3.5 w-3.5" />
+                    <span>About PGMantra</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={handleSignOut}
                     className="mt-1 flex w-full items-center gap-2 rounded-lg border-t border-slate-100 px-3 py-2 text-xs font-medium text-red-600 hover:bg-red-50 dark:border-slate-800 dark:text-red-400 dark:hover:bg-red-950/40"
                   >
@@ -764,6 +780,23 @@ export function TenantPortalPage() {
                     <span className="block text-sm font-semibold text-slate-900 dark:text-slate-100">Help</span>
                     <span className="block text-xs text-slate-600 dark:text-slate-300">
                       How to pay rent, download receipts &amp; contact owner
+                    </span>
+                  </span>
+                </span>
+                <ChevronRight className="h-4 w-4 shrink-0 text-slate-400" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('about')}
+                className="flex min-h-[56px] w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-slate-50 dark:hover:bg-slate-800/50"
+              >
+                <span className="flex items-center gap-3">
+                  <Info className="h-5 w-5 text-[#065F46] dark:text-emerald-400" />
+                  <span>
+                    <span className="block text-sm font-semibold text-slate-900 dark:text-slate-100">About PGMantra</span>
+                    <span className="block text-xs text-slate-600 dark:text-slate-300">
+                      Learn how PGMantra supports your hostel stay
                     </span>
                   </span>
                 </span>
@@ -1054,6 +1087,21 @@ export function TenantPortalPage() {
                 </div>
               </div>
             )}
+          </div>
+        ) : activeTab === 'about' ? (
+          <div className="space-y-4">
+            <button
+              type="button"
+              onClick={() => setActiveTab('dashboard')}
+              className="inline-flex min-h-[44px] items-center gap-1.5 text-xs font-semibold text-[#065F46] hover:underline dark:text-emerald-400"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              <span>Back to Home</span>
+            </button>
+            <AboutPgMantraContent
+              variant="tenant"
+              onTenantNavigate={(tab) => setActiveTab(tab)}
+            />
           </div>
         ) : activeTab === 'inbox' ? (
           <NotificationInbox audience="tenant" />

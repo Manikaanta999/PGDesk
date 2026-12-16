@@ -11,6 +11,12 @@ const journal = JSON.parse(readFileSync(path.join(projectRoot, 'drizzle/meta/_jo
 const allEntries = journal.entries.map((entry, index) => ({ tag: entry.tag, when: entry.when, hash: `hash-${index}` }));
 const migrations = {
   entries: allEntries,
+  targetEntries: allEntries.slice(0, 32),
+  target: APPROVED_MIGRATION_TARGETS['0031_historical_logbook_records'],
+  finalSnapshot: '0031_snapshot.json',
+};
+const migrations0030 = {
+  entries: allEntries,
   targetEntries: allEntries.slice(0, 31),
   target: APPROVED_MIGRATION_TARGETS['0030_organization_whatsapp_configs'],
   finalSnapshot: '0030_snapshot.json',

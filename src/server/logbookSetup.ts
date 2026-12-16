@@ -66,6 +66,9 @@ export async function activateLogbookSetup(params: {
       .for('update')
       .limit(1);
     if (!property) throw new LogbookSetupError('Property not found.', 404);
+    if ((property.recordStatus ?? 'ACTIVE') !== 'ACTIVE') {
+      throw new LogbookSetupError('Archived or closed hostels cannot activate live billing logbooks.', 409);
+    }
     if (isLogbookAutomationActive(property)) {
       return { activatedAt: property.logbookActivatedAt, alreadyActivated: true, review: null };
     }
@@ -134,6 +137,21 @@ export async function activateLogbookSetup(params: {
         'Existing residents or financial records were found. Review and adopt those records instead of importing them again.',
         409
       );
+    }
+
+    if (params.input.mode === 'START_EMPTY') {
+      const activatedAt = new Date();
+      await tx
+        .update(schema.properties)
+        .set({
+          automationEnabled: true,
+          logbookActivatedAt: activatedAt,
+          logbookActivatedByUserId: params.userId,
+          updatedAt: activatedAt,
+        })
+        .where(eq(schema.properties.id, params.propertyId));
+
+      return { activatedAt, alreadyActivated: false, review: null };
     }
 
     const bedRows = await tx

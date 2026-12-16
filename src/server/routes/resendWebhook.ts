@@ -4,12 +4,13 @@ import { and, eq, inArray } from 'drizzle-orm';
 import { db, schema } from '../../db/index.ts';
 import { logServerError } from '../safeLogger.ts';
 
-export type ResendDeliveryStatus = 'sent' | 'delivered' | 'opened' | 'failed';
+export type ResendDeliveryStatus = 'sent' | 'delivered' | 'opened' | 'delayed' | 'failed';
 
 export interface ResendStatusUpdate {
   emailId: string;
   status: ResendDeliveryStatus;
   occurredAt: Date;
+  errorCode?: string | null;
   errorSummary?: string | null;
 }
 
@@ -82,18 +83,26 @@ export function verifyResendWebhookSignature(input: {
   return false;
 }
 
-function mapResendEventType(type: unknown): ResendDeliveryStatus | null {
+function mapResendEventType(
+  type: unknown
+): { status: ResendDeliveryStatus; errorCode: string | null } | null {
   switch (type) {
     case 'email.sent':
-      return 'sent';
+      return { status: 'sent', errorCode: null };
     case 'email.delivered':
-      return 'delivered';
+      return { status: 'delivered', errorCode: null };
     case 'email.opened':
-      return 'opened';
+      return { status: 'opened', errorCode: null };
+    case 'email.delivery_delayed':
+      return { status: 'delayed', errorCode: 'DELAYED' };
     case 'email.bounced':
+      return { status: 'failed', errorCode: 'BOUNCED' };
     case 'email.complained':
+      return { status: 'failed', errorCode: 'COMPLAINED' };
+    case 'email.suppressed':
+      return { status: 'failed', errorCode: 'SUPPRESSED' };
     case 'email.failed':
-      return 'failed';
+      return { status: 'failed', errorCode: 'FAILED' };
     default:
       return null;
   }
@@ -119,6 +128,7 @@ function getResendRank(status: string): number | null {
 function getTargetOutboxStatus(status: ResendDeliveryStatus): 'SENT' | 'DELIVERED' | 'READ' | 'FAILED' {
   switch (status) {
     case 'sent':
+    case 'delayed':
       return 'SENT';
     case 'delivered':
       return 'DELIVERED';
@@ -129,12 +139,18 @@ function getTargetOutboxStatus(status: ResendDeliveryStatus): 'SENT' | 'DELIVERE
   }
 }
 
-function getAllowedStatusesForTarget(status: ResendDeliveryStatus): string[] {
+function getAllowedStatusesForTarget(
+  status: ResendDeliveryStatus,
+  isPermanentFailure = false
+): string[] {
   switch (status) {
     case 'sent':
+    case 'delayed':
       return ['UNKNOWN', 'SENT'];
     case 'failed':
-      return ['UNKNOWN', 'SENT', 'FAILED'];
+      return isPermanentFailure
+        ? ['UNKNOWN', 'SENT', 'FAILED', 'DELIVERED', 'READ']
+        : ['UNKNOWN', 'SENT', 'FAILED'];
     case 'delivered':
       return ['UNKNOWN', 'SENT', 'FAILED', 'DELIVERED'];
     case 'opened':
@@ -145,8 +161,9 @@ function getAllowedStatusesForTarget(status: ResendDeliveryStatus): string[] {
 function extractResendStatusUpdate(payload: unknown): ResendStatusUpdate | null {
   if (typeof payload !== 'object' || payload === null) return null;
   const record = payload as Record<string, unknown>;
-  const status = mapResendEventType(record.type);
-  if (!status) return null;
+  const mapped = mapResendEventType(record.type);
+  if (!mapped) return null;
+  const { status, errorCode } = mapped;
 
   const data =
     typeof record.data === 'object' && record.data !== null
@@ -162,11 +179,19 @@ function extractResendStatusUpdate(payload: unknown): ResendStatusUpdate | null 
   const occurredAt = Number.isFinite(occurredAtRaw) ? new Date(occurredAtRaw) : new Date();
 
   let errorSummary: string | null = null;
-  if (status === 'failed') {
+  if (status === 'failed' || status === 'delayed') {
     const reason =
       (data && typeof data.bounce === 'object' && data.bounce !== null && typeof (data.bounce as Record<string, unknown>).message === 'string'
         ? String((data.bounce as Record<string, unknown>).message)
-        : null) ?? String(record.type);
+        : null) ??
+      (data && typeof data.failed === 'object' && data.failed !== null && typeof (data.failed as Record<string, unknown>).reason === 'string'
+        ? String((data.failed as Record<string, unknown>).reason)
+        : null) ??
+      (data && typeof data.suppressed === 'object' && data.suppressed !== null && typeof (data.suppressed as Record<string, unknown>).message === 'string'
+        ? String((data.suppressed as Record<string, unknown>).message)
+        : null) ??
+      (data && typeof data.reason === 'string' ? data.reason : null) ??
+      String(record.type);
     errorSummary = reason.slice(0, 240);
   }
 
@@ -174,6 +199,7 @@ function extractResendStatusUpdate(payload: unknown): ResendStatusUpdate | null 
     emailId,
     status,
     occurredAt,
+    errorCode,
     errorSummary,
   };
 }
@@ -185,7 +211,12 @@ export function createDatabaseResendWebhookRepository(
     applyStatusUpdate: async (update) => {
       const targetStatus = getTargetOutboxStatus(update.status);
       const targetRank = getResendRank(targetStatus)!;
-      const allowed = getAllowedStatusesForTarget(update.status);
+      const isPermanentFailure =
+        update.status === 'failed' &&
+        (update.errorCode === 'BOUNCED' ||
+          update.errorCode === 'COMPLAINED' ||
+          update.errorCode === 'SUPPRESSED');
+      const allowed = getAllowedStatusesForTarget(update.status, isPermanentFailure);
 
       const rows = await database
         .select({
@@ -203,10 +234,10 @@ export function createDatabaseResendWebhookRepository(
         )
         .limit(2);
 
-      if (rows.length === 0) return 'not_found';
+      if (rows.length !== 1) return rows.length === 0 ? 'not_found' : 'ignored';
       const current = rows[0]!;
       const currentRank = getResendRank(current.status);
-      if (currentRank === null || targetRank < currentRank) {
+      if (currentRank === null || (targetRank < currentRank && !isPermanentFailure)) {
         return 'ignored';
       }
       if (
@@ -215,14 +246,33 @@ export function createDatabaseResendWebhookRepository(
       ) {
         return 'ignored';
       }
+      if (
+        current.providerStatusAt &&
+        update.occurredAt.getTime() === current.providerStatusAt.getTime() &&
+        targetRank === currentRank &&
+        update.status !== 'delayed'
+      ) {
+        return 'ignored';
+      }
 
       const patch: Partial<typeof schema.notificationOutbox.$inferInsert> = {
         status: targetStatus,
         providerStatusAt: update.occurredAt,
         updatedAt: new Date(),
-        ...(targetStatus === 'DELIVERED' ? { deliveredAt: update.occurredAt, lastError: null } : {}),
-        ...(targetStatus === 'READ' ? { readAt: update.occurredAt, lastError: null } : {}),
-        ...(targetStatus === 'FAILED' ? { lastError: update.errorSummary ?? 'Resend delivery failed' } : {}),
+        ...(targetStatus === 'DELIVERED' ? { deliveredAt: update.occurredAt, lastError: null, providerErrorCode: null } : {}),
+        ...(targetStatus === 'READ' ? { readAt: update.occurredAt, lastError: null, providerErrorCode: null } : {}),
+        ...(update.status === 'delayed'
+          ? {
+              lastError: update.errorSummary ?? 'Delivery delayed by recipient server',
+              providerErrorCode: update.errorCode ?? 'DELAYED',
+            }
+          : {}),
+        ...(targetStatus === 'FAILED'
+          ? {
+              lastError: update.errorSummary ?? 'Resend delivery failed',
+              providerErrorCode: update.errorCode ?? 'FAILED',
+            }
+          : {}),
       };
 
       const updated = await database

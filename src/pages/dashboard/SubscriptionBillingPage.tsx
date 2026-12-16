@@ -1,15 +1,33 @@
 import { Select } from '../../components/ui/Select';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { CreditCard, RefreshCw } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { ArrowRight, CheckCircle2, CreditCard, Info, RefreshCw, Sparkles } from 'lucide-react';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { AccessibleModal } from '../../components/ui/AccessibleModal';
+import { useAuth } from '../../context/AuthContext';
 import { formatDateDDMMYYYY, formatDateTimeIST } from '../../lib/format';
 import { apiFetch } from '../../lib/api';
 import { registerRazorpayPaymentFailure } from '../../lib/razorpayCheckout.ts';
+import { isPilotOrganization } from '../../lib/subscriptionPolicy';
 
 type Invoice = { id: number; invoiceNumber: string; billingPeriod: string; status: string; currency: string; periodStart: string; periodEnd: string; dueDate: string; totalPaise: string; paidPaise: string; issuedAt: string; lineItems: Array<{ description: string; quantity: number; amountPaise: string }> };
 type Payment = { id: number; subscriptionInvoiceId: number; provider: string; providerOrderId: string | null; providerPaymentId: string | null; amountPaise: string; currency: string; status: string; attemptNumber: number; failureReason: string | null; createdAt: string; completedAt: string | null };
-type BillingData = { subscription: null | { status: string; billingPeriod: string; renewalAt: string | null; trialStartedAt: string | null; trialEndsAt: string | null; trialDaysRemaining: number | null }; invoices: Invoice[]; payments: Payment[]; refunds: Array<{ id: number; subscriptionInvoiceId: number; provider: string; providerRefundId: string | null; amountPaise: string; status: string; reason: string; createdAt: string; processedAt: string | null }> };
+type BillingData = {
+  organization?: null | {
+    id: number;
+    subscriptionStatus: string;
+    commercialClassification: string;
+    pilotEntitlement: boolean;
+    isPilot: boolean;
+    billingDisabledReason?: string | null;
+    trialStartedAt?: string | null;
+    trialEndsAt?: string | null;
+  };
+  subscription: null | { status: string; billingPeriod: string; renewalAt: string | null; trialStartedAt: string | null; trialEndsAt: string | null; trialDaysRemaining: number | null };
+  invoices: Invoice[];
+  payments: Payment[];
+  refunds: Array<{ id: number; subscriptionInvoiceId: number; provider: string; providerRefundId: string | null; amountPaise: string; status: string; reason: string; createdAt: string; processedAt: string | null }>;
+};
 type Quote = { plan: 'STANDARD'; pricingRule: { ruleId: string; name: string; revision: number; effectiveDate: string }; confirmationStatus: 'CONFIRMED' | 'AWAITING_CONFIRMATION'; billingPeriod: string; propertyCount: number; billableBedCount: number; activeTenantCount: number; lineItems: Array<{ type: string; description: string; quantity: number; unitAmountPaise: string; amountPaise: string }>; subtotalPaise: string; discountPaise: string; taxPaise: string; totalPaise: string };
 type RazorpayCheckout = { provider:'RAZORPAY';environment:'TEST'|'LIVE';feeBearerPolicy:'MERCHANT_BEARER'|'CUSTOMER_BEARER'|'DISABLED';keyId:string;orderId:string;amount:number;currency:'INR';checkoutScriptUrl:string };
 declare global { interface Window { Razorpay?: new (options:Record<string,unknown>)=>{open():void;on(event:'payment.failed',handler:(response:unknown)=>void):void} } }
@@ -36,6 +54,7 @@ function paymentStatusLabel(status: string): string {
 }
 
 export function SubscriptionBillingPage() {
+  const { organization } = useAuth();
   const [data, setData] = useState<BillingData | null>(null);
   const [loading, setLoading] = useState(true);
   const [busyInvoice, setBusyInvoice] = useState<number | null>(null);
@@ -43,6 +62,8 @@ export function SubscriptionBillingPage() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [billingPeriod, setBillingPeriod] = useState('MONTHLY');
+  const [couponInput, setCouponInput] = useState('');
+  const [appliedCouponCode, setAppliedCouponCode] = useState('');
   const [quote, setQuote] = useState<Quote | null>(null);
   const [quoteLoading, setQuoteLoading] = useState(false);
   const [creatingInvoice, setCreatingInvoice] = useState(false);
@@ -66,22 +87,33 @@ export function SubscriptionBillingPage() {
 
   useEffect(() => { void refresh(); }, [refresh]);
 
+  const isPilotTester = data?.organization
+    ? data.organization.isPilot || isPilotOrganization(data.organization)
+    : isPilotOrganization(organization);
+
   useEffect(() => {
+    if (loading || isPilotTester) {
+      setQuote(null);
+      setQuoteLoading(false);
+      return;
+    }
     let cancelled = false;
     setQuoteLoading(true);
-    apiFetch<Quote>(`/api/subscription-billing/quote?billingPeriod=${encodeURIComponent(billingPeriod)}`)
+    const params = new URLSearchParams({ billingPeriod });
+    if (appliedCouponCode) params.set('couponCode', appliedCouponCode);
+    apiFetch<Quote>(`/api/subscription-billing/quote?${params}`)
       .then((result) => { if (!cancelled) { setQuote(result); setError(''); } })
       .catch((caught) => { if (!cancelled) { setQuote(null); setError(caught instanceof Error ? caught.message : 'Subscription price could not be loaded.'); } })
       .finally(() => { if (!cancelled) setQuoteLoading(false); });
     return () => { cancelled = true; };
-  }, [billingPeriod]);
+  }, [billingPeriod, appliedCouponCode, loading, isPilotTester]);
 
   const createInvoice = async () => {
     setCreatingInvoice(true);
     setNotice('');
     try {
       const result = await apiFetch<{ invoice: { invoiceNumber: string }; idempotentReplay: boolean }>('/api/subscription-billing/invoices', {
-        method: 'POST', body: JSON.stringify({ billingPeriod }),
+        method: 'POST', body: JSON.stringify({ billingPeriod, ...(appliedCouponCode ? { couponCode: appliedCouponCode } : {}) }),
       });
       setNotice(result.idempotentReplay
         ? `Invoice ${result.invoice.invoiceNumber} is ready. Review the saved invoice total below before paying.`
@@ -125,8 +157,8 @@ export function SubscriptionBillingPage() {
         checkoutFinished=true;
         try{await apiFetch(`/api/subscription-billing/attempts/${result.attempt.id}/confirm`,{method:'POST',body:JSON.stringify(response)});setNotice('Payment received. PGMantra is verifying the provider status before updating your subscription.');await refresh();}
         catch(caught){setError(caught instanceof Error?caught.message:'Payment remains pending server verification. Use Check payment status below.');await refresh();}
-      },modal:{ondismiss:()=>{if(!checkoutFinished)setError('Checkout was closed before confirmation. Check this payment attempt before starting another one.');void refresh();}}});
-      registerRazorpayPaymentFailure(checkoutInstance,()=>{checkoutFinished=true;setError('Razorpay reported that this payment did not complete. If you were charged, check payment status before retrying.');void refresh();});
+      },modal:{ondismiss:()=>{if(!checkoutFinished){void apiFetch(`/api/subscription-billing/attempts/${result.attempt.id}/cancel`,{method:'POST',body:JSON.stringify({reason:'Checkout dismissed before payment.'})}).catch(()=>null).finally(()=>void refresh());setNotice('Checkout closed before payment. You can retry whenever ready.');}}}});
+      registerRazorpayPaymentFailure(checkoutInstance,()=>{checkoutFinished=true;void apiFetch(`/api/subscription-billing/attempts/${result.attempt.id}/cancel`,{method:'POST',body:JSON.stringify({reason:'Payment failed inside Razorpay checkout.'})}).catch(()=>null).finally(()=>void refresh());setError('Payment did not complete. Check attempt history or retry payment.');});
       checkoutInstance.open();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Checkout could not be started.');
@@ -153,6 +185,114 @@ export function SubscriptionBillingPage() {
     list.push(payment); paymentsByInvoice.set(payment.subscriptionInvoiceId, list);
   }
 
+  if (loading) {
+    return (
+      <DashboardLayout title="Subscription Billing" breadcrumb="Home / Subscription billing">
+        <div className="mx-auto max-w-4xl space-y-4">
+          <div className="h-32 animate-pulse rounded-2xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900" />
+          <div className="h-44 animate-pulse rounded-2xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900" />
+        </div>
+      </DashboardLayout>
+    );
+  }
+
+  if (isPilotTester) {
+    return (
+      <DashboardLayout title="Subscription Billing" breadcrumb="Home / Subscription billing">
+        <div className="mx-auto max-w-4xl space-y-6">
+          <section className="rounded-2xl border border-emerald-200/90 bg-gradient-to-br from-emerald-50/90 via-white to-white p-6 sm:p-8 dark:border-emerald-900/60 dark:from-emerald-950/30 dark:via-slate-900 dark:to-slate-900">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="inline-flex items-center gap-2 rounded-full border border-emerald-200 bg-white px-3 py-1 text-xs font-semibold text-[#065F46] dark:border-emerald-800 dark:bg-slate-950 dark:text-emerald-300">
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>Free Pilot Access Active</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void refresh()}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                aria-label="Refresh subscription status"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                <span>Refresh</span>
+              </button>
+            </div>
+
+            <h2 className="mt-4 font-display text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl dark:text-white">
+              Subscription Billing is Coming Soon
+            </h2>
+            <p className="mt-2.5 max-w-2xl text-sm leading-relaxed text-slate-700 sm:text-base dark:text-slate-300">
+              You&apos;re currently a PGMantra Pilot Tester. Enjoy free access while we test and improve the platform.
+            </p>
+            <p className="mt-2 max-w-2xl text-sm leading-relaxed text-slate-600 dark:text-slate-400">
+              Subscription plans and online payments will be introduced in a future release. We&apos;ll notify you when they become available.
+            </p>
+
+            <div className="mt-6 grid gap-3 sm:grid-cols-3">
+              <div className="rounded-xl border border-slate-200/90 bg-white p-4 dark:border-slate-800 dark:bg-slate-950/70">
+                <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Pilot Status</p>
+                <p className="mt-1 font-display text-base font-bold text-[#065F46] dark:text-emerald-300">
+                  You&apos;re an Early Pilot Tester
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-200/90 bg-white p-4 dark:border-slate-800 dark:bg-slate-950/70">
+                <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Platform Subscription Fee</p>
+                <p className="mt-1 font-display text-base font-bold text-slate-900 dark:text-white">
+                  ₹0 during pilot
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-200/90 bg-white p-4 dark:border-slate-800 dark:bg-slate-950/70">
+                <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Payment Setup</p>
+                <p className="mt-1 font-display text-base font-bold text-slate-900 dark:text-white">
+                  Not required right now
+                </p>
+              </div>
+            </div>
+          </section>
+
+          <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 dark:border-slate-800 dark:bg-slate-900">
+            <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+              What&apos;s included in your pilot access
+            </h3>
+            <ul className="mt-3 grid gap-2.5 text-sm text-slate-600 sm:grid-cols-2 dark:text-slate-300">
+              <li className="flex items-start gap-2">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                <span>Full access to hostels, rooms, beds, tenant records, and Digital Logbook.</span>
+              </li>
+              <li className="flex items-start gap-2">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                <span>Complete hostel rent billing, Cash/UPI payment recording, balances, and PDF receipts.</span>
+              </li>
+              <li className="flex items-start gap-2">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                <span>Expense tracking, complaints, announcements, and Tenant Portal access.</span>
+              </li>
+              <li className="flex items-start gap-2">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                <span>Your feedback helps us build a better product before paid plans roll out.</span>
+              </li>
+            </ul>
+            <div className="mt-5 flex flex-wrap gap-3 border-t border-slate-100 pt-4 dark:border-slate-800">
+              <Link
+                to="/dashboard/billing"
+                className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B]"
+              >
+                <span>Open Tenant Rent &amp; Payments</span>
+                <ArrowRight className="h-3.5 w-3.5" />
+              </Link>
+              <Link
+                to="/dashboard/about"
+                className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                <Info className="h-3.5 w-3.5" />
+                <span>About PGMantra</span>
+              </Link>
+            </div>
+          </section>
+        </div>
+      </DashboardLayout>
+    );
+  }
+
   return (
     <DashboardLayout title="Subscription Billing" breadcrumb="Home / Subscription billing">
       <div className="mx-auto max-w-5xl space-y-6">
@@ -168,7 +308,16 @@ export function SubscriptionBillingPage() {
         <section className="rounded-2xl border border-teal-200 bg-white p-5 dark:border-teal-900 dark:bg-slate-900" aria-labelledby="subscription-selection-title">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div><h2 id="subscription-selection-title" className="text-lg font-semibold text-slate-900 dark:text-white">Choose billing period</h2><p className="mt-1 text-sm text-slate-600 dark:text-slate-300">PGMantra selects the pricing rule eligible for your organization. Your property and bed counts are read from your account.</p></div>
-            <label className="grid gap-1 text-sm font-medium">Billing period<Select value={billingPeriod} onChange={(event) => { setBillingPeriod(event.target.value); setNotice(''); }} className="min-h-11 rounded-lg border border-slate-300 bg-white px-3 dark:border-slate-700 dark:bg-slate-950"><option value="MONTHLY">Monthly</option><option value="QUARTERLY">Quarterly</option><option value="ANNUAL">Annual</option></Select></label>
+            <div className="flex flex-wrap items-end gap-3">
+              <label className="grid gap-1 text-sm font-medium">Billing period<Select value={billingPeriod} onChange={(event) => { setBillingPeriod(event.target.value); setNotice(''); }} className="min-h-11 rounded-lg border border-slate-300 bg-white px-3 dark:border-slate-700 dark:bg-slate-950"><option value="MONTHLY">Monthly</option><option value="QUARTERLY">Quarterly</option><option value="ANNUAL">Annual</option></Select></label>
+              <label className="grid gap-1 text-sm font-medium">Promo / coupon code
+                <div className="flex gap-1.5">
+                  <input value={couponInput} onChange={(e) => setCouponInput(e.target.value.toUpperCase())} placeholder="Optional code" maxLength={40} className="min-h-11 w-36 rounded-lg border border-slate-300 bg-white px-3 text-sm uppercase dark:border-slate-700 dark:bg-slate-950" />
+                  <button type="button" onClick={() => setAppliedCouponCode(couponInput.trim().toUpperCase())} className="min-h-11 rounded-lg border border-slate-300 px-3 text-xs font-semibold hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800">Apply</button>
+                  {appliedCouponCode && <button type="button" onClick={() => { setCouponInput(''); setAppliedCouponCode(''); }} className="min-h-11 rounded-lg border border-slate-200 px-2.5 text-xs text-slate-500">Clear</button>}
+                </div>
+              </label>
+            </div>
           </div>
           {quoteLoading ? <p className="mt-5 text-sm text-slate-500">Calculating your applicable price…</p> : quote ? <>
             <div className="mt-4 rounded-xl bg-slate-50 p-4 text-sm dark:bg-slate-950"><p className="font-medium">Standard subscription · {quote.pricingRule.name} (revision {quote.pricingRule.revision})</p><p className="mt-1 text-slate-500">{quote.propertyCount} active {quote.propertyCount === 1 ? 'property' : 'properties'} · {quote.billableBedCount} occupied billable beds · {quote.activeTenantCount} active tenants</p></div>

@@ -1,11 +1,29 @@
-import { FormEvent, useState } from 'react';
+import { FormEvent, useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { AlertCircle, ArrowLeft } from 'lucide-react';
+import { AlertCircle, ArrowLeft, CheckCircle2 } from 'lucide-react';
 import { SeoHead } from '../components/seo/SeoHead';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
+import { apiFetch } from '../lib/api';
 import { getDashboardRouteForRole } from '../lib/authRoles';
+import { formatDateTimeIST } from '../lib/format';
 import { PASSWORD_MIN_LENGTH, validateNewPassword } from '../lib/passwordPolicy';
+
+type InvitationPreview =
+  | {
+      valid: true;
+      status: 'PENDING';
+      role: 'OWNER' | 'MANAGER' | 'TENANT';
+      name: string;
+      email: string;
+      organizationName: string;
+      expiresAt: string;
+    }
+  | {
+      valid: false;
+      status: 'INVALID' | 'EXPIRED' | 'REVOKED' | 'ACCEPTED';
+      error: string;
+    };
 
 export function AcceptInvitationPage() {
   const location = useLocation();
@@ -13,10 +31,40 @@ export function AcceptInvitationPage() {
   const { acceptInvitation } = useAuth();
   const { showToast } = useToast();
   const token = new URLSearchParams(location.hash.slice(1)).get('token') || '';
+  const [preview, setPreview] = useState<InvitationPreview | null>(null);
+  const [validating, setValidating] = useState(Boolean(token));
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!token) {
+      setPreview(null);
+      setValidating(false);
+      return;
+    }
+    let active = true;
+    setValidating(true);
+    void apiFetch<InvitationPreview>('/api/invitations/validate', {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    })
+      .then((result) => {
+        if (active) setPreview(result);
+      })
+      .catch((err: unknown) => {
+        if (!active) return;
+        const message = err instanceof Error ? err.message : 'This invitation link is invalid or expired.';
+        setPreview({ valid: false, status: 'INVALID', error: message });
+      })
+      .finally(() => {
+        if (active) setValidating(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [token]);
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
@@ -71,8 +119,29 @@ export function AcceptInvitationPage() {
             <p className="mt-5 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
               This invitation link is invalid or incomplete.
             </p>
+          ) : validating ? (
+            <p className="mt-5 text-sm text-slate-500 dark:text-slate-400">Checking invitation link...</p>
+          ) : preview && !preview.valid ? (
+            <div className="mt-5 space-y-3 rounded-lg border border-red-200 bg-red-50 px-3.5 py-3 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+              <p className="font-semibold">{preview.error}</p>
+              <p className="text-xs opacity-90">
+                Status: {preview.status}. Ask your hostel administrator or PGMantra team to issue a fresh invitation.
+              </p>
+            </div>
           ) : (
             <form onSubmit={handleSubmit} className="mt-6 space-y-4">
+              {preview && preview.valid && (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5 text-xs text-emerald-950 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-200">
+                  <div className="flex items-center gap-1.5 font-semibold">
+                    <CheckCircle2 className="h-4 w-4 text-emerald-700 dark:text-emerald-400" />
+                    <span>{preview.organizationName} · {preview.role === 'TENANT' ? 'Resident Portal' : preview.role === 'MANAGER' ? 'Manager Access' : 'Owner Account'}</span>
+                  </div>
+                  <p className="mt-1">
+                    {preview.name} ({preview.email})
+                  </p>
+                  <p className="mt-0.5 text-[11px] opacity-80">Expires: {formatDateTimeIST(preview.expiresAt)}</p>
+                </div>
+              )}
               {error && (
                 <div role="alert" className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
                   <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />

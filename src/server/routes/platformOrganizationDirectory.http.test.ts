@@ -24,7 +24,8 @@ const users: Record<string, AuthUser> = {
 };
 const sample: OrganizationDirectoryResult = {
   organizations: [{ id: 31, name: 'Demo PG', slug: 'demo-pg', email: 'contact@example.test', phone: '0000000000',
-    planTier: 'STARTER', subscriptionStatus: 'TRIALING', trialStartedAt: new Date('2026-12-01T00:00:00Z'),
+    planTier: 'STARTER', subscriptionStatus: 'TRIALING', commercialClassification: 'CUSTOMER', pilotEntitlement: false,
+    trialStartedAt: new Date('2026-12-01T00:00:00Z'),
     trialEndsAt: new Date('2026-12-15T00:00:00Z'), renewalAt: null, createdAt: new Date('2026-12-01T00:00:00Z'),
     ownerNames: ['Demo Owner'], ownerEmails: ['demo.owner@example.test'], propertyCount: 1, bedCount: 8,
     occupiedBedCount: 5, activeTenantCount: 5 }], page: 1, limit: 25, total: 1,

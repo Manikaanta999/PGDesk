@@ -218,6 +218,13 @@
       "when": 1796827685087,
       "tag": "0030_organization_whatsapp_configs",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1797400703418,
+      "tag": "0031_historical_logbook_records",
+      "breakpoints": true
     }
   ]
 }

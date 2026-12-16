@@ -335,7 +335,8 @@ export function createWhatsAppWebhookRouter(
   router.get('/', (req: Request, res: Response) => {
     const expectedToken =
       environment.META_WEBHOOK_VERIFY_TOKEN?.trim() ||
-      environment.WHATSAPP_WEBHOOK_VERIFY_TOKEN?.trim();
+      environment.WHATSAPP_WEBHOOK_VERIFY_TOKEN?.trim() ||
+      environment.WHATSAPP_VERIFY_TOKEN?.trim();
     if (!expectedToken) return res.sendStatus(503);
     const mode = getSingleQueryValue(req.query['hub.mode']);
     const token = getSingleQueryValue(req.query['hub.verify_token']);

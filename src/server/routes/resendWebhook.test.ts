@@ -176,3 +176,60 @@ test('POST /api/webhooks/resend fails closed with 503 when RESEND_WEBHOOK_SECRET
   });
   assert.equal(res.status, 503);
 });
+
+test('POST /api/webhooks/resend extracts delivery_delayed, suppressed, and complained status metadata', async () => {
+  const secret = 'whsec_dGVzdF9zZWNyZXRfMTIzNDU2Nzg=';
+  const ts = String(Math.floor(Date.now() / 1000));
+  const updates: ResendStatusUpdate[] = [];
+  const baseUrl = await startRouter(
+    {
+      applyStatusUpdate: async (update) => {
+        updates.push(update);
+        return 'applied';
+      },
+    },
+    { RESEND_WEBHOOK_SECRET: secret }
+  );
+
+  for (const [idx, evt] of [
+    {
+      type: 'email.delivery_delayed',
+      created_at: '2026-12-09T12:02:00.000Z',
+      data: { email_id: 're_delay_1', failed: { reason: 'Greylisted temporarily' } },
+    },
+    {
+      type: 'email.suppressed',
+      created_at: '2026-12-09T12:03:00.000Z',
+      data: { email_id: 're_supp_1', suppressed: { message: 'Address on suppression list' } },
+    },
+    {
+      type: 'email.complained',
+      created_at: '2026-12-09T12:04:00.000Z',
+      data: { email_id: 're_comp_1' },
+    },
+  ].entries()) {
+    const body = JSON.stringify(evt);
+    const id = `msg_extra_${idx}`;
+    const res = await fetch(`${baseUrl}/api/webhooks/resend`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'svix-id': id,
+        'svix-timestamp': ts,
+        'svix-signature': signSvix(body, secret, id, ts),
+      },
+      body,
+    });
+    assert.equal(res.status, 200);
+  }
+
+  assert.equal(updates.length, 3);
+  assert.equal(updates[0]?.status, 'delayed');
+  assert.equal(updates[0]?.errorCode, 'DELAYED');
+  assert.match(updates[0]?.errorSummary ?? '', /Greylisted/);
+  assert.equal(updates[1]?.status, 'failed');
+  assert.equal(updates[1]?.errorCode, 'SUPPRESSED');
+  assert.match(updates[1]?.errorSummary ?? '', /suppression/i);
+  assert.equal(updates[2]?.status, 'failed');
+  assert.equal(updates[2]?.errorCode, 'COMPLAINED');
+});

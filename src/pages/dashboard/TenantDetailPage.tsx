@@ -15,6 +15,9 @@ import {
   Unlink,
   X,
 } from 'lucide-react';
+import { AddHistoricalStayModal } from '../../components/tenants/AddHistoricalStayModal';
+import { RecordPaymentModal, type RecordPaymentSubmitPayload } from '../../components/billing/RecordPaymentModal';
+import { WhatsappReceiptBadge, type WhatsappReceiptInfo } from '../../components/billing/WhatsappReceiptBadge';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { AccessibleModal } from '../../components/ui/AccessibleModal';
 import { useAuth } from '../../context/AuthContext';
@@ -28,7 +31,6 @@ import {
   formatInvoiceStatus,
   formatPriorityLabel,
   formatTenantStatus,
-  validatePaymentAmount,
 } from '../../lib/dashboardHelpers';
 import { formatDateIN, formatIndianPhone, formatINR, formatMonthYear, formatTitleCase } from '../../lib/format';
 import { getKycStatusLabel, getMoveOutRequestLabel } from '../../lib/studentPortalHelpers';
@@ -57,11 +59,18 @@ interface TenantDetailResponse {
     joinDate: string;
     leaveDate: string | null;
     status: 'ACTIVE' | 'NOTICE' | 'LEFT';
-    monthlyRent: number;
+    recordSource?: 'LIVE' | 'HISTORICAL_IMPORT';
+    historicalRoomNumber?: string | null;
+    historicalBedLabel?: string | null;
+    notes?: string | null;
+    historicalPaymentNotes?: string | null;
+    monthlyRent: number | null;
     securityDeposit: number;
     depositStatus: string;
     depositDeductions: number;
     depositSettlementNote: string | null;
+    whatsappNotificationConsent?: boolean;
+    whatsappNotificationOptOutAt?: string | null;
   };
   property: { id: number; name: string } | null;
   bed: { id: number; bedLabel: string } | null;
@@ -81,10 +90,13 @@ interface TenantDetailResponse {
   payments: Array<{
     id: number;
     amount: number;
+    source?: string;
     method: string;
     reference: string;
     paidAt: string;
     approvalStatus: string;
+    isReversed?: boolean;
+    whatsappReceipt?: WhatsappReceiptInfo | null;
   }>;
   complaints: Array<{
     id: number;
@@ -129,6 +141,7 @@ export function TenantDetailPage() {
   const transferBedsRequestId = useRef(0);
 
   const [editOpen, setEditOpen] = useState(false);
+  const [editHistoricalOpen, setEditHistoricalOpen] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
   const [kycUpdating, setKycUpdating] = useState(false);
   const [reviewingReqId, setReviewingReqId] = useState<number | null>(null);
@@ -139,14 +152,13 @@ export function TenantDetailPage() {
   const [payInvoiceTarget, setPayInvoiceTarget] = useState<{
     id: number;
     invoiceNumber: string;
+    periodLabel: string;
+    amount: number;
+    paidAmount: number;
     balanceDue: number;
   } | null>(null);
-  const [payAmount, setPayAmount] = useState(0);
-  const [payMethod, setPayMethod] = useState<'UPI' | 'CASH' | 'BANK' | 'ONLINE'>('UPI');
-  const [payRef, setPayRef] = useState('');
-  const [payDate, setPayDate] = useState(new Date().toISOString().slice(0, 10));
-  const [payIdempotencyKey, setPayIdempotencyKey] = useState('');
   const [savingPayment, setSavingPayment] = useState(false);
+  const [retryingReceiptId, setRetryingReceiptId] = useState<number | null>(null);
   const [editForm, setEditForm] = useState({
     name: '',
     phone: '',
@@ -349,6 +361,10 @@ export function TenantDetailPage() {
   });
 
   const openEditModal = () => {
+    if (tenant.recordSource === 'HISTORICAL_IMPORT') {
+      setEditHistoricalOpen(true);
+      return;
+    }
     setEditForm({
       name: tenant.name,
       phone: tenant.phone || '',
@@ -500,45 +516,69 @@ export function TenantDetailPage() {
 
   const openInvoicePayModal = (inv: TenantDetailResponse['invoices'][number]) => {
     const remaining = inv.balanceDue ?? Math.max(0, inv.amount - inv.paidAmount);
-    setPayInvoiceTarget({ id: inv.id, invoiceNumber: inv.invoiceNumber, balanceDue: remaining });
-    setPayAmount(remaining);
-    setPayMethod('UPI');
-    setPayRef('');
-    setPayDate(new Date().toISOString().slice(0, 10));
-    setPayIdempotencyKey(
-      typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `td-${inv.id}-${Date.now()}`
-    );
+    setPayInvoiceTarget({
+      id: inv.id,
+      invoiceNumber: inv.invoiceNumber,
+      periodLabel: formatMonthYear(inv.periodMonth, inv.periodYear),
+      amount: inv.amount,
+      paidAmount: inv.paidAmount,
+      balanceDue: remaining,
+    });
   };
 
-  const handleRecordInvoicePayment = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!payInvoiceTarget || savingPayment) return;
-    const check = validatePaymentAmount(payAmount, payInvoiceTarget.balanceDue);
-    if (!check.valid) {
-      showToast(check.error || 'Enter a valid payment amount', 'error');
-      return;
-    }
+  const handleConfirmInvoicePayment = async (payload: RecordPaymentSubmitPayload) => {
+    if (savingPayment) return;
     setSavingPayment(true);
     try {
-      await apiFetch('/api/billing/payments', {
+      const res = await apiFetch<{ whatsappReceipt?: WhatsappReceiptInfo }>('/api/billing/payments', {
         method: 'POST',
-        body: JSON.stringify({
-          invoiceId: payInvoiceTarget.id,
-          amount: payAmount,
-          method: payMethod,
-          reference: payRef,
-          paidAt: payDate,
-          idempotencyKey: payIdempotencyKey || undefined,
-        }),
+        body: JSON.stringify(payload),
       });
-      showToast(`Payment of ${formatINR(payAmount)} recorded for ${payInvoiceTarget.invoiceNumber}`);
+      const receipt = res.whatsappReceipt;
+      const receiptNote =
+        receipt?.status === 'SENT' || receipt?.status === 'DELIVERED' || receipt?.status === 'READ'
+          ? 'WhatsApp receipt sent.'
+          : receipt?.status === 'PENDING' || receipt?.status === 'QUEUED' || receipt?.status === 'PROCESSING'
+            ? 'WhatsApp receipt queued.'
+            : receipt?.status === 'FAILED'
+              ? `WhatsApp receipt failed${receipt.reason ? ': ' + receipt.reason : '.'}`
+              : receipt?.status === 'SKIPPED'
+                ? `WhatsApp receipt skipped${receipt.reason ? ' (' + receipt.reason + ')' : '.'}`
+                : 'WhatsApp receipt not sent.';
+      showToast(
+        `Payment of ${formatINR(payload.amount)} recorded · ${receiptNote}`,
+        receipt?.status === 'FAILED' ? 'error' : 'success'
+      );
       setPayInvoiceTarget(null);
-      setPayIdempotencyKey('');
       await loadDetail();
     } catch (err: any) {
       showToast(err.message || 'Could not record payment', 'error');
     } finally {
       setSavingPayment(false);
+    }
+  };
+
+  const handleRetryPaymentReceipt = async (paymentId: number) => {
+    if (retryingReceiptId !== null) return;
+    setRetryingReceiptId(paymentId);
+    try {
+      const res = await apiFetch<{ ok: boolean; whatsappReceipt: WhatsappReceiptInfo }>(
+        `/api/billing/payments/${paymentId}/receipt/retry`,
+        { method: 'POST' }
+      );
+      const next = res.whatsappReceipt;
+      if (next.status === 'FAILED') {
+        showToast(next.reason || 'WhatsApp receipt retry failed', 'error');
+      } else if (next.status === 'SENT' || next.status === 'DELIVERED' || next.status === 'READ') {
+        showToast('WhatsApp payment receipt sent.');
+      } else {
+        showToast('WhatsApp payment receipt queued.');
+      }
+      await loadDetail();
+    } catch (err: any) {
+      showToast(err.message || 'Could not retry WhatsApp receipt', 'error');
+    } finally {
+      setRetryingReceiptId(null);
     }
   };
 
@@ -563,7 +603,7 @@ export function TenantDetailPage() {
             <Pencil className="h-3.5 w-3.5" />
             <span>Edit Student</span>
           </button>
-          {tenant.status !== 'LEFT' && (
+          {tenant.status !== 'LEFT' && tenant.recordSource !== 'HISTORICAL_IMPORT' && (
             <button
               type="button"
               onClick={() => void openTransfer()}
@@ -573,7 +613,7 @@ export function TenantDetailPage() {
               <span>Transfer Bed / Property</span>
             </button>
           )}
-          {tenant.status !== 'LEFT' && (
+          {tenant.status !== 'LEFT' && tenant.recordSource !== 'HISTORICAL_IMPORT' && (
             <button
               type="button"
               onClick={() => setMoveOutOpen(true)}
@@ -615,11 +655,23 @@ export function TenantDetailPage() {
                 <dt className="shrink-0 text-slate-500">Property</dt>
                 <dd className="min-w-0 text-right font-medium">{property?.name}</dd>
               </div>
+              {tenant.recordSource === 'HISTORICAL_IMPORT' && (
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-[11px] text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
+                  <strong>Historical Logbook Stay:</strong> Preserved for records only. Does not occupy a bed, trigger
+                  invoices, or receive notifications.
+                </div>
+              )}
               <div className="flex justify-between gap-3">
                 <dt className="shrink-0 text-slate-500">Room / Bed</dt>
                 <dd className="min-w-0 text-right font-mono font-semibold">
-                  {room ? `Room ${room.roomNumber} (${room.isAc ? 'AC' : 'Non-AC'}) · ` : ''}
-                  {bed ? `Bed ${bed.bedLabel}` : 'Unassigned'}
+                  {tenant.recordSource === 'HISTORICAL_IMPORT'
+                    ? [
+                        tenant.historicalRoomNumber ? `Room ${tenant.historicalRoomNumber}` : null,
+                        tenant.historicalBedLabel ? tenant.historicalBedLabel : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ') || 'Not specified (Historical)'
+                    : `${room ? `Room ${room.roomNumber} (${room.isAc ? 'AC' : 'Non-AC'}) · ` : ''}${bed ? `Bed ${bed.bedLabel}` : 'Unassigned'}`}
                 </dd>
               </div>
               <div className="flex justify-between gap-3">
@@ -648,8 +700,28 @@ export function TenantDetailPage() {
               )}
               <div className="flex justify-between gap-3">
                 <dt className="shrink-0 text-slate-500">Monthly Rent</dt>
-                <dd className="font-mono font-semibold tabular-nums">{formatINR(tenant.monthlyRent)}</dd>
+                <dd className="font-mono font-semibold tabular-nums">
+                  {tenant.monthlyRent !== null && tenant.monthlyRent !== undefined
+                    ? formatINR(tenant.monthlyRent)
+                    : 'Not recorded'}
+                </dd>
               </div>
+              {tenant.historicalPaymentNotes && (
+                <div>
+                  <dt className="text-slate-500">Historical Payment Notes</dt>
+                  <dd className="mt-0.5 whitespace-pre-wrap text-slate-800 dark:text-slate-200">
+                    {tenant.historicalPaymentNotes}
+                  </dd>
+                </div>
+              )}
+              {tenant.notes && (
+                <div>
+                  <dt className="text-slate-500">Stay Notes</dt>
+                  <dd className="mt-0.5 whitespace-pre-wrap text-slate-800 dark:text-slate-200">
+                    {tenant.notes}
+                  </dd>
+                </div>
+              )}
               <div className="flex justify-between gap-3">
                 <dt className="shrink-0 text-slate-500">Security Deposit</dt>
                 <dd className="text-right font-mono font-semibold tabular-nums">
@@ -774,6 +846,7 @@ export function TenantDetailPage() {
           </div>
 
           {/* Student Portal Account Link Card */}
+          {tenant.recordSource !== 'HISTORICAL_IMPORT' && (
           <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -793,9 +866,9 @@ export function TenantDetailPage() {
                     ? `An invitation will be sent to ${tenant.email}. The email link verifies the address and can only activate this resident record.`
                     : 'Add an email address to this resident record before sending a portal invitation.'}
               </p>
-              {!isOwner ? (
+              {!isOwner && tenant.userId ? (
                 <p className="text-slate-500 dark:text-slate-400">
-                  Only the hostel owner can send portal invitations or unlink student accounts.
+                  Only the hostel owner can unlink linked student accounts.
                 </p>
               ) : tenant.userId ? (
                 <button
@@ -811,7 +884,7 @@ export function TenantDetailPage() {
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    disabled={invitingTenant || !tenant.email}
+                    disabled={invitingTenant || !tenant.email || tenant.status === 'LEFT'}
                     onClick={handleInviteTenant}
                     className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#065F46] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
                   >
@@ -844,6 +917,7 @@ export function TenantDetailPage() {
               )}
             </div>
           </div>
+          )}
         </div>
 
         {/* Invoices, Move-Out Requests, Payments & Complaints */}
@@ -961,33 +1035,41 @@ export function TenantDetailPage() {
                             </span>
                           </div>
                           <div className="flex items-center gap-2">
-                            {balance > 0 && (
-                              <button
-                                type="button"
-                                onClick={() => openInvoicePayModal(inv)}
-                                className="inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-[#065F46] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[#064E3B] whitespace-nowrap"
-                              >
-                                <IndianRupee className="h-3 w-3" />
-                                <span>Record Pay</span>
-                              </button>
-                            )}
-                            {inv.paidAmount > 0 ? (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  downloadAuthorizedFile(
-                                    `/api/billing/invoices/${inv.id}/receipt.pdf`,
-                                    `${inv.invoiceNumber}.pdf`
-                                  ).catch((e) => showToast(e.message || 'Download failed', 'error'))
-                                }
-                                aria-label={`Download PDF receipt for ${inv.invoiceNumber}`}
-                                className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-[#065F46] hover:bg-slate-50 dark:border-slate-700 dark:text-emerald-400 dark:hover:bg-slate-800"
-                              >
-                                <Download className="h-3.5 w-3.5" />
-                                <span>PDF</span>
-                              </button>
+                            {tenant.recordSource === 'HISTORICAL_IMPORT' ? (
+                              <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                                Historical log
+                              </span>
                             ) : (
-                              <span className="text-[11px] text-slate-400">No receipt</span>
+                              <>
+                                {balance > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openInvoicePayModal(inv)}
+                                    className="inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-[#065F46] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[#064E3B] whitespace-nowrap"
+                                  >
+                                    <IndianRupee className="h-3 w-3" />
+                                    <span>Record Pay</span>
+                                  </button>
+                                )}
+                                {inv.paidAmount > 0 ? (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      downloadAuthorizedFile(
+                                        `/api/billing/invoices/${inv.id}/receipt.pdf`,
+                                        `${inv.invoiceNumber}.pdf`
+                                      ).catch((e) => showToast(e.message || 'Download failed', 'error'))
+                                    }
+                                    aria-label={`Download PDF receipt for ${inv.invoiceNumber}`}
+                                    className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-[#065F46] hover:bg-slate-50 dark:border-slate-700 dark:text-emerald-400 dark:hover:bg-slate-800"
+                                  >
+                                    <Download className="h-3.5 w-3.5" />
+                                    <span>PDF</span>
+                                  </button>
+                                ) : (
+                                  <span className="text-[11px] text-slate-400">No receipt</span>
+                                )}
+                              </>
                             )}
                           </div>
                         </div>
@@ -1044,32 +1126,40 @@ export function TenantDetailPage() {
                             </td>
                             <td className="px-4 py-3 text-right">
                               <div className="inline-flex items-center justify-end gap-2 whitespace-nowrap">
-                                {balance > 0 && (
-                                  <button
-                                    type="button"
-                                    onClick={() => openInvoicePayModal(inv)}
-                                    className="rounded-lg bg-[#065F46] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[#064E3B] whitespace-nowrap"
-                                  >
-                                    Record Pay
-                                  </button>
-                                )}
-                                {inv.paidAmount > 0 ? (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      downloadAuthorizedFile(
-                                        `/api/billing/invoices/${inv.id}/receipt.pdf`,
-                                        `${inv.invoiceNumber}.pdf`
-                                      ).catch((e) => showToast(e.message || 'Download failed', 'error'))
-                                    }
-                                    aria-label={`Download PDF receipt for ${inv.invoiceNumber}`}
-                                    className="inline-flex items-center gap-1 text-xs font-medium text-[#065F46] hover:underline dark:text-emerald-400"
-                                  >
-                                    <Download className="h-3.5 w-3.5" />
-                                    <span>PDF</span>
-                                  </button>
+                                {tenant.recordSource === 'HISTORICAL_IMPORT' ? (
+                                  <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                                    Historical log
+                                  </span>
                                 ) : (
-                                  <span className="text-[11px] text-slate-400">No receipt</span>
+                                  <>
+                                    {balance > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => openInvoicePayModal(inv)}
+                                        className="rounded-lg bg-[#065F46] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[#064E3B] whitespace-nowrap"
+                                      >
+                                        Record Pay
+                                      </button>
+                                    )}
+                                    {inv.paidAmount > 0 ? (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          downloadAuthorizedFile(
+                                            `/api/billing/invoices/${inv.id}/receipt.pdf`,
+                                            `${inv.invoiceNumber}.pdf`
+                                          ).catch((e) => showToast(e.message || 'Download failed', 'error'))
+                                        }
+                                        aria-label={`Download PDF receipt for ${inv.invoiceNumber}`}
+                                        className="inline-flex items-center gap-1 text-xs font-medium text-[#065F46] hover:underline dark:text-emerald-400"
+                                      >
+                                        <Download className="h-3.5 w-3.5" />
+                                        <span>PDF</span>
+                                      </button>
+                                    ) : (
+                                      <span className="text-[11px] text-slate-400">No receipt</span>
+                                    )}
+                                  </>
                                 )}
                               </div>
                             </td>
@@ -1091,19 +1181,34 @@ export function TenantDetailPage() {
                   <p className="text-slate-500">No payments recorded yet.</p>
                 ) : (
                   payments.map((p) => (
-                    <div key={p.id} className="flex justify-between border-b border-slate-100 pb-2 dark:border-slate-800">
+                    <div key={p.id} className="flex items-start justify-between gap-2 border-b border-slate-100 pb-2 dark:border-slate-800">
                       <div>
-                        <p className="font-medium">
-                          {p.method} · {p.reference || 'N/A'}
-                        </p>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="font-medium">
+                            {p.method === 'UNKNOWN' ? 'Method not recorded' : p.method} · {p.reference || 'N/A'}
+                          </p>
+                          {p.source === 'HISTORICAL_IMPORT' && (
+                            <span className="inline-flex rounded-full border border-slate-200 bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                              Imported History
+                            </span>
+                          )}
+                        </div>
                         <p className="text-slate-500">
                           {formatDateIN(p.paidAt)} ·{' '}
-                          {p.approvalStatus === 'APPROVED'
-                            ? 'Approved'
-                            : p.approvalStatus === 'PENDING_APPROVAL'
-                              ? 'Pending Check'
-                              : 'Rejected'}
+                          {p.isReversed
+                            ? 'Reversed'
+                            : p.approvalStatus === 'APPROVED'
+                              ? 'Approved'
+                              : p.approvalStatus === 'PENDING_APPROVAL'
+                                ? 'Pending Check'
+                                : 'Rejected'}
                         </p>
+                        <WhatsappReceiptBadge
+                          receipt={p.whatsappReceipt}
+                          isReversed={p.isReversed}
+                          retrying={retryingReceiptId === p.id}
+                          onRetry={() => void handleRetryPaymentReceipt(p.id)}
+                        />
                       </div>
                       <span className="font-mono font-semibold tabular-nums">{formatINR(p.amount)}</span>
                     </div>
@@ -1476,93 +1581,49 @@ export function TenantDetailPage() {
 
       {/* Record Payment Modal */}
       {payInvoiceTarget && (
-        <AccessibleModal
-          open
+        <RecordPaymentModal
+          target={{
+            invoiceId: payInvoiceTarget.id,
+            invoiceNumber: payInvoiceTarget.invoiceNumber,
+            tenantName: tenant.name,
+            roomNumber: room?.roomNumber,
+            bedLabel: bed?.bedLabel,
+            periodLabel: payInvoiceTarget.periodLabel,
+            totalAmount: payInvoiceTarget.amount,
+            paidAmount: payInvoiceTarget.paidAmount,
+            balanceDue: payInvoiceTarget.balanceDue,
+            tenantPhone: tenant.phone ?? undefined,
+            whatsappNotificationConsent: tenant.whatsappNotificationConsent,
+            whatsappOptedOut: Boolean(tenant.whatsappNotificationOptOutAt),
+          }}
           busy={savingPayment}
           onClose={() => setPayInvoiceTarget(null)}
-          ariaLabel="Record Payment"
-        >
-          <form
-            onSubmit={handleRecordInvoicePayment}
-            className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900"
-          >
-            <div className="flex items-center justify-between pb-4">
-              <div>
-                <h3 className="font-display text-lg font-semibold">Record Payment</h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {tenant.name} · {payInvoiceTarget.invoiceNumber} · Due {formatINR(payInvoiceTarget.balanceDue)}
-                </p>
-              </div>
-              <button type="button" onClick={() => setPayInvoiceTarget(null)} aria-label="Close payment modal">
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="space-y-3">
-              <div>
-                <label className="block text-xs font-medium">Amount Received (₹) *</label>
-                <input
-                  type="number"
-                  required
-                  min={1}
-                  max={payInvoiceTarget.balanceDue}
-                  value={payAmount}
-                  onChange={(e) => setPayAmount(Number(e.target.value))}
-                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium">Payment Method *</label>
-                  <Select
-                    value={payMethod}
-                    onChange={(e) => setPayMethod(e.target.value as any)}
-                    className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                  >
-                    <option value="UPI">UPI</option>
-                    <option value="CASH">Cash</option>
-                    <option value="BANK">Bank / IMPS</option>
-                    <option value="ONLINE">Online</option>
-                  </Select>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium">Payment Date *</label>
-                  <input
-                    type="date"
-                    required
-                    value={payDate}
-                    onChange={(e) => setPayDate(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="block text-xs font-medium">UTR / Receipt Reference</label>
-                <input
-                  value={payRef}
-                  onChange={(e) => setPayRef(e.target.value)}
-                  placeholder="e.g., UTR63119884210"
-                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                />
-              </div>
-            </div>
-            <div className="mt-6 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setPayInvoiceTarget(null)}
-                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium dark:border-slate-700"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={savingPayment}
-                className="rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
-              >
-                {savingPayment ? 'Saving...' : 'Save Payment'}
-              </button>
-            </div>
-          </form>
-        </AccessibleModal>
+          onConfirm={handleConfirmInvoicePayment}
+        />
+      )}
+      {editHistoricalOpen && (
+        <AddHistoricalStayModal
+          properties={property ? [{ id: property.id, name: property.name }] : []}
+          existingStay={{
+            id: tenant.id,
+            propertyId: tenant.propertyId,
+            name: tenant.name,
+            phone: tenant.phone,
+            email: tenant.email,
+            joinDate: tenant.joinDate,
+            leaveDate: tenant.leaveDate,
+            monthlyRent: tenant.monthlyRent,
+            historicalRoomNumber: tenant.historicalRoomNumber,
+            historicalBedLabel: tenant.historicalBedLabel,
+            notes: tenant.notes,
+            historicalPaymentNotes: tenant.historicalPaymentNotes,
+          }}
+          onClose={() => setEditHistoricalOpen(false)}
+          onSaved={async (msg) => {
+            showToast(msg);
+            await loadDetail();
+          }}
+        />
       )}
     </DashboardLayout>
   );

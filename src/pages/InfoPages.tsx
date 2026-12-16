@@ -1,6 +1,7 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowLeft, Mail, Phone } from 'lucide-react';
+import { AboutPgMantraContent } from '../components/about/AboutPgMantraContent';
 import { PublicFooter } from '../components/public/PublicFooter';
 import { PublicNavbar } from '../components/public/PublicNavbar';
 import { SeoHead } from '../components/seo/SeoHead';
@@ -56,28 +57,29 @@ function InfoShell({
 
 export function AboutPage() {
   return (
-    <InfoShell
-      title="About PGMantra"
-      subtitle="A modern digital hostel register built for Indian hostel and PG owners."
-      metaTitle="About PGMantra — Hostel & PG Management Software"
-      metaDescription="Learn how PGMantra helps Indian hostel and PG owners in Andhra Pradesh, Telangana, and pan-India digitize beds, rent receipts, KYC, complaints, and WhatsApp alerts."
-      canonicalPath="/about"
-    >
-      <p>
-        Many hostels and PGs across India still manage student details, room beds, monthly rent payments, and repair
-        notes in paper registers or scattered chat threads. When a student asks for a past receipt or a parent calls
-        to confirm a bed, checking old books wastes valuable time.
-      </p>
-      <p>
-        PGMantra brings daily hostel operations into one fast, mobile-first workspace. Owners and wardens can track
-        vacant beds, admit students with encrypted Aadhaar/ID storage, verify Cash &amp; UPI payments, issue PDF
-        receipts, track kitchen and utility expenses, and send automated WhatsApp and email rent reminders.
-      </p>
-      <p>
-        Built first with feedback from hostel operators in Andhra Pradesh and Telangana and ready for student &amp;
-        working-professional PGs across India.
-      </p>
-    </InfoShell>
+    <div className="min-h-screen bg-[#FAFCFB] text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+      <SeoHead
+        title="About PGMantra — Hostel & PG Management Software"
+        description="PGMantra helps hostel and PG owners manage tenants, rooms, rent payments, expenses and daily operations from one simple platform."
+        canonicalPath="/about"
+      />
+
+      <PublicNavbar />
+
+      <main className="mx-auto max-w-5xl px-4 py-10 sm:px-6">
+        <Link
+          to="/"
+          className="mb-6 inline-flex items-center gap-1.5 text-sm font-semibold text-[#065F46] hover:underline dark:text-emerald-400"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          <span>Back to Home</span>
+        </Link>
+
+        <AboutPgMantraContent variant="public" />
+      </main>
+
+      <PublicFooter />
+    </div>
   );
 }
 

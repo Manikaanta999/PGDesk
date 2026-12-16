@@ -14,9 +14,10 @@ import { useToast } from '../../context/ToastContext';
 import { apiFetch } from '../../lib/api';
 import { formatDateIN } from '../../lib/format';
 import { PASSWORD_MIN_LENGTH, validateNewPassword } from '../../lib/passwordPolicy';
+import { isPilotOrganization } from '../../lib/subscriptionPolicy';
 
 export function SettingsPage() {
-  const { user, refreshSession } = useAuth();
+  const { user, organization, refreshSession } = useAuth();
   const { tHeading } = useLanguage();
   const { showToast } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -68,7 +69,14 @@ export function SettingsPage() {
     accessAllowed: boolean;
     trialEndsAt: string | null;
   } | null>(null);
+  const isOwnerPilotTester =
+    isOwner &&
+    (isPilotOrganization(organization) ||
+      (subscription?.status === 'PILOT' && subscription.accessAllowed));
   const [staff, setStaff] = useState<Array<{ id: number; name: string; email: string; phone: string | null; role: string }>>([]);
+  const [pendingInvitations, setPendingInvitations] = useState<Array<{ id: number; name: string; email: string; expiresAt: string }>>([]);
+  const [initialPayoutSnapshot, setInitialPayoutSnapshot] = useState({ upiId: '', upiPayeeName: '', gstin: '', bankDetails: '' });
+  const [settingsCurrentPassword, setSettingsCurrentPassword] = useState('');
   const [adminUsers, setAdminUsers] = useState<
     Array<{ id: number; name: string; email: string; phone: string | null; role: 'MANAGER' | 'TENANT'; hasPassword: boolean }>
   >([]);
@@ -91,6 +99,7 @@ export function SettingsPage() {
   const [inviteForm, setInviteForm] = useState({
     name: '',
     email: '',
+    phone: '',
     assignedPropertyIds: [] as number[],
   });
   const [invitationUrl, setInvitationUrl] = useState<string | null>(null);
@@ -130,6 +139,16 @@ export function SettingsPage() {
       }
       setSubscription(res.subscription || null);
       setStaff(res.staff || []);
+      setPendingInvitations(res.pendingInvitations || []);
+      if (res.organization) {
+        setInitialPayoutSnapshot({
+          upiId: res.organization.upiId || '',
+          upiPayeeName: res.organization.upiPayeeName || '',
+          gstin: res.organization.gstin || '',
+          bankDetails: res.organization.bankDetails || '',
+        });
+        setSettingsCurrentPassword('');
+      }
       setManagerProperties(res.properties || []);
       setAuditLogs(res.auditLogs || []);
       if (isOwner) {
@@ -156,15 +175,42 @@ export function SettingsPage() {
     loadSettings();
   }, [loadSettings]);
 
+  const payoutDetailsChanged = orgForm.upiId !== initialPayoutSnapshot.upiId || orgForm.upiPayeeName !== initialPayoutSnapshot.upiPayeeName || orgForm.gstin !== initialPayoutSnapshot.gstin || orgForm.bankDetails !== initialPayoutSnapshot.bankDetails;
+  const handleRevokeStaffInvite = async (invitationId: number) => {
+    try {
+      await apiFetch(`/api/invitations/${invitationId}/revoke`, { method: 'POST', body: JSON.stringify({}) });
+      showToast('Manager invitation revoked');
+      await loadSettings();
+    } catch (err: any) {
+      showToast(err.message || 'Could not revoke invitation', 'error');
+    }
+  };
+  const handleResendStaffInvite = async (invitationId: number) => {
+    try {
+      const result = await apiFetch<{ message: string; invitationUrl?: string }>(`/api/invitations/${invitationId}/resend`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      showToast(result.message);
+      if (result.invitationUrl) {
+        setInvitationUrl(result.invitationUrl);
+        setShowInvite(true);
+      }
+      await loadSettings();
+    } catch (err: any) {
+      showToast(err.message || 'Could not resend invitation', 'error');
+    }
+  };
   const handleSaveOrg = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
     try {
       await apiFetch('/api/settings', {
         method: 'PATCH',
-        body: JSON.stringify(orgForm),
+        body: JSON.stringify(payoutDetailsChanged && settingsCurrentPassword ? { ...orgForm, currentPassword: settingsCurrentPassword } : orgForm),
       });
       showToast('Hostel & payment settings updated');
+      setSettingsCurrentPassword('');
       await refreshSession();
       await loadSettings();
     } catch (err: any) {
@@ -176,6 +222,10 @@ export function SettingsPage() {
 
   const handleInviteStaff = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (managerProperties.length > 0 && inviteForm.assignedPropertyIds.length === 0) {
+      showToast('Select at least one hostel property for this manager.', 'error');
+      return;
+    }
     try {
       const result = await apiFetch<{ message: string; invitationUrl?: string }>('/api/staff', {
         method: 'POST',
@@ -184,7 +234,7 @@ export function SettingsPage() {
       showToast(result.message);
       setInvitationUrl(result.invitationUrl ?? null);
       if (!result.invitationUrl) setShowInvite(false);
-      setInviteForm({ name: '', email: '', assignedPropertyIds: [] });
+      setInviteForm({ name: '', email: '', phone: '', assignedPropertyIds: [] });
       await loadSettings();
     } catch (err: any) {
       showToast(err.message || 'Staff invite failed', 'error');
@@ -309,22 +359,38 @@ export function SettingsPage() {
 
         {activeTab === 'hostel' && isOwner && subscription && (
           <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-            <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-white">
-              Subscription status
-            </h2>
-            <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
-              <span className="font-semibold">{subscription.status.replace(/_/g, ' ')}</span>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-white">
+                {isOwnerPilotTester ? "You're an Early Pilot Tester" : 'Subscription status'}
+              </h2>
+              <Link
+                to="/dashboard/subscription-billing"
+                className="text-xs font-semibold text-[#065F46] hover:underline dark:text-emerald-400"
+              >
+                {isOwnerPilotTester ? 'Subscription Billing (Coming Soon)' : 'Manage Billing'}
+              </Link>
+            </div>
+            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+              <span className="inline-flex rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-[#065F46] dark:bg-emerald-950/60 dark:text-emerald-300">
+                {isOwnerPilotTester ? 'Free Pilot Access' : subscription.status.replace(/_/g, ' ')}
+              </span>
               {subscription.status === 'TRIALING' && subscription.trialEndsAt && (
                 <span className="text-slate-500 dark:text-slate-400">
                   Trial ends {formatDateIN(subscription.trialEndsAt)}
                 </span>
               )}
-              {subscription.status === 'PILOT' && <span className="text-slate-500 dark:text-slate-400">Pilot access</span>}
+              {isOwnerPilotTester && (
+                <span className="text-xs text-slate-500 dark:text-slate-400">
+                  Subscription Billing is Coming Soon
+                </span>
+              )}
             </div>
             <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-              {subscription.accessAllowed
-                ? 'Your organization currently has access. Online subscription payments are not enabled.'
-                : 'The trial has ended. Contact PGMantra support or open Subscription Billing to restore access.'}
+              {isOwnerPilotTester
+                ? "Welcome to PGMantra! You're among our first users helping us improve hostel management. Enjoy free access during the pilot testing period."
+                : subscription.accessAllowed
+                  ? 'Your organization currently has access. Online subscription payments are not enabled.'
+                  : 'The trial has ended. Contact PGMantra support or open Subscription Billing to restore access.'}
             </p>
           </section>
         )}
@@ -363,12 +429,18 @@ export function SettingsPage() {
                 Tap <strong>Record Rent</strong> on Home or open <strong>Rent</strong> to log full or partial Cash,
                 UPI, or Bank payments. You can also send WhatsApp rent reminders with one tap.
               </p>
-              <div className="mt-4">
+              <div className="mt-4 flex flex-wrap gap-2">
                 <Link
                   to="/dashboard/billing"
                   className="inline-flex min-h-[40px] items-center rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-[#065F46] hover:bg-slate-50 dark:border-slate-700 dark:text-emerald-400"
                 >
                   Open Rent &amp; Payments
+                </Link>
+                <Link
+                  to="/dashboard/about"
+                  className="inline-flex min-h-[40px] items-center rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200"
+                >
+                  About PGMantra
                 </Link>
               </div>
             </div>
@@ -615,14 +687,30 @@ export function SettingsPage() {
                 </div>
               </div>
 
+              {isOwner && payoutDetailsChanged && (
+                <div className="mt-4 rounded-lg border border-amber-300 bg-amber-50 p-3 dark:border-amber-800 dark:bg-amber-950/30">
+                  <label htmlFor="org-payout-password" className="block text-xs font-semibold text-amber-950 dark:text-amber-200">
+                    Current Password (Required to confirm UPI / GSTIN / Bank changes)
+                  </label>
+                  <input
+                    id="org-payout-password"
+                    type="password"
+                    autoComplete="current-password"
+                    value={settingsCurrentPassword}
+                    onChange={(e) => setSettingsCurrentPassword(e.target.value)}
+                    placeholder="Enter current password if set on this account"
+                    className={inputClass}
+                  />
+                </div>
+              )}
               {quota && (
                 <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-xs dark:border-slate-800 dark:bg-slate-950">
                   <span className="font-medium text-slate-700 dark:text-slate-300">
                     Subscription Status:{' '}
-                    <strong>{subscription?.status ?? 'ACTIVE'}</strong>
+                    <strong>{isOwnerPilotTester ? 'Pilot Tester (Free Access)' : subscription?.status ?? 'ACTIVE'}</strong>
                     {' · '}
                     <Link to="/dashboard/subscription-billing" className="text-[#065F46] hover:underline dark:text-emerald-400">
-                      Manage Billing
+                      {isOwnerPilotTester ? 'View Billing Status' : 'Manage Billing'}
                     </Link>
                   </span>
                   <span className="font-mono text-slate-600 tabular-nums dark:text-slate-400">
@@ -652,6 +740,32 @@ export function SettingsPage() {
                       </button>
                     </div>
                     <div className="divide-y divide-slate-100 text-xs dark:divide-slate-800">
+                      {pendingInvitations.map((inv) => (
+                        <div key={`inv-${inv.id}`} className="flex items-center justify-between gap-3 py-3">
+                          <div>
+                            <p className="font-semibold text-slate-900 dark:text-white">
+                              {inv.name} <span className="ml-1 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">Pending Invite</span>
+                            </p>
+                            <p className="text-slate-500">{inv.email}</p>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => void handleResendStaffInvite(inv.id)}
+                              className="rounded border border-emerald-200 px-2 py-1 text-[11px] font-medium text-[#065F46] hover:bg-emerald-50 dark:border-emerald-900/60 dark:text-emerald-300"
+                            >
+                              Resend
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleRevokeStaffInvite(inv.id)}
+                              className="rounded border border-rose-200 px-2 py-1 text-[11px] font-medium text-rose-700 hover:bg-rose-50 dark:border-rose-900/60 dark:text-rose-300"
+                            >
+                              Revoke
+                            </button>
+                          </div>
+                        </div>
+                      ))}
                       {staff.map((s) => (
                         <div key={s.id} className="flex items-center justify-between gap-3 py-3">
                           <div>
@@ -787,6 +901,16 @@ export function SettingsPage() {
                   required
                   value={inviteForm.email}
                   onChange={(e) => setInviteForm({ ...inviteForm, email: e.target.value })}
+                  className={inputClass}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium">Mobile Number (optional)</label>
+                <input
+                  type="tel"
+                  placeholder="9876543210"
+                  value={inviteForm.phone}
+                  onChange={(e) => setInviteForm({ ...inviteForm, phone: e.target.value })}
                   className={inputClass}
                 />
               </div>

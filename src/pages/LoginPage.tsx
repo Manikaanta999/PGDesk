@@ -59,6 +59,9 @@ export function LoginPage() {
   const [authError, setAuthError] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
   const [otpSendBusy, setOtpSendBusy] = useState(false);
+  const [otpCooldownSeconds, setOtpCooldownSeconds] = useState(0);
+  const [resetSendBusy, setResetSendBusy] = useState(false);
+  const [resetCooldownSeconds, setResetCooldownSeconds] = useState(0);
   const loginInFlightRef = useRef(false);
 
   // Password visibility toggles
@@ -75,6 +78,15 @@ export function LoginPage() {
     setAuthError(null);
     setInfoMessage(null);
   }, [searchParams]);
+
+  useEffect(() => {
+    if (otpCooldownSeconds <= 0 && resetCooldownSeconds <= 0) return;
+    const timer = globalThis.setInterval(() => {
+      setOtpCooldownSeconds((prev) => (prev > 0 ? prev - 1 : 0));
+      setResetCooldownSeconds((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => globalThis.clearInterval(timer);
+  }, [otpCooldownSeconds > 0, resetCooldownSeconds > 0]);
 
   const loginForm = useForm<LoginFormValues>({
     resolver: zodResolver(loginSchema),
@@ -121,13 +133,30 @@ export function LoginPage() {
       const classified = classifyAuthError(err, 'Sign in failed');
       if (
         classified.requiresVerification &&
-        (authPolicy.emailVerificationEnabled || authPolicy.smsOtpEnabled)
+        (authPolicy.emailVerificationEnabled || (authPolicy.smsOtpEnabled && classified.code !== 'EMAIL_NOT_VERIFIED'))
       ) {
         const anyErr = err as { data?: { email?: string } } | null;
-        otpForm.setValue('email', anyErr?.data?.email || normalizedIdentifier);
+        const targetEmail = anyErr?.data?.email || normalizedIdentifier;
+        otpForm.setValue('email', targetEmail);
         setMode('otp');
         setInfoMessage(classified.message);
         showToast(classified.message, 'info');
+        if (authPolicy.emailVerificationEnabled && requestAccountOtp && targetEmail.includes('@')) {
+          setOtpSendBusy(true);
+          void requestAccountOtp(targetEmail)
+            .then((res) => {
+              setInfoMessage(res.message);
+              setOtpCooldownSeconds(30);
+            })
+            .catch((otpErr: unknown) => {
+              const otpClassified = classifyAuthError(otpErr, 'Could not send verification code');
+              setAuthError(otpClassified.message);
+              showToast(otpClassified.message, 'error');
+            })
+            .finally(() => {
+              setOtpSendBusy(false);
+            });
+        }
       } else {
         const message =
           classified.code === 'INVALID_CREDENTIALS'
@@ -149,12 +178,36 @@ export function LoginPage() {
       const result = await forgotPassword(identifier);
       resetForm.setValue('identifier', identifier);
       setInfoMessage(result.message);
+      setResetCooldownSeconds(30);
       setMode('reset');
       showToast(result.message);
     } catch (err: unknown) {
       const classified = classifyAuthError(err, 'Could not request password reset');
       setAuthError(classified.message);
       showToast(classified.message, 'error');
+    }
+  };
+
+  const handleResendResetCode = async () => {
+    if (resetSendBusy || resetCooldownSeconds > 0) return;
+    const valid = await resetForm.trigger('identifier');
+    if (!valid) return;
+    const identifier = resetForm.getValues('identifier').trim();
+    if (!identifier) return;
+    setAuthError(null);
+    setInfoMessage(null);
+    setResetSendBusy(true);
+    try {
+      const result = await forgotPassword(identifier);
+      setInfoMessage(result.message);
+      setResetCooldownSeconds(30);
+      showToast(result.message);
+    } catch (err: unknown) {
+      const classified = classifyAuthError(err, 'Could not resend password reset code');
+      setAuthError(classified.message);
+      showToast(classified.message, 'error');
+    } finally {
+      setResetSendBusy(false);
     }
   };
 
@@ -193,7 +246,7 @@ export function LoginPage() {
   };
 
   const handleRequestAccountOtp = async () => {
-    if (!requestAccountOtp) return;
+    if (!requestAccountOtp || otpSendBusy || otpCooldownSeconds > 0) return;
     const valid = await otpForm.trigger('email');
     if (!valid) return;
     setAuthError(null);
@@ -202,6 +255,7 @@ export function LoginPage() {
     try {
       const res = await requestAccountOtp(otpForm.getValues('email').trim());
       setInfoMessage(res.message);
+      setOtpCooldownSeconds(30);
       showToast(res.message);
     } catch (err: unknown) {
       const classified = classifyAuthError(err, 'Could not send verification code');
@@ -562,6 +616,18 @@ export function LoginPage() {
                     >
                       {resetForm.formState.isSubmitting ? 'Updating password...' : 'Update Password'}
                     </button>
+                    <button
+                      type="button"
+                      disabled={resetSendBusy || resetCooldownSeconds > 0}
+                      onClick={() => void handleResendResetCode()}
+                      className="w-full rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-teal-700 hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:text-teal-400 dark:hover:bg-slate-800"
+                    >
+                      {resetSendBusy
+                        ? 'Sending reset code...'
+                        : resetCooldownSeconds > 0
+                          ? `Resend Reset Code (${resetCooldownSeconds}s)`
+                          : 'Resend Reset Code'}
+                    </button>
                   </form>
                   <button
                     type="button"
@@ -641,11 +707,15 @@ export function LoginPage() {
                     {authPolicy.emailVerificationEnabled && requestAccountOtp && (
                       <button
                         type="button"
-                        disabled={otpSendBusy}
+                        disabled={otpSendBusy || otpCooldownSeconds > 0}
                         onClick={handleRequestAccountOtp}
                         className="w-full rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-teal-700 hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:text-teal-400 dark:hover:bg-slate-800"
                       >
-                        {otpSendBusy ? 'Sending verification code...' : 'Send / Resend Email Verification Code'}
+                        {otpSendBusy
+                          ? 'Sending verification code...'
+                          : otpCooldownSeconds > 0
+                            ? `Resend Verification Code (${otpCooldownSeconds}s)`
+                            : 'Send / Resend Email Verification Code'}
                       </button>
                     )}
                   </form>

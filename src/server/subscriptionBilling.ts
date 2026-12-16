@@ -8,7 +8,7 @@ import {
   type CouponActor,
   type CouponTx,
 } from './coupons/couponService.ts';
-import type { CouponBillingPeriod } from './coupons/couponPolicy.ts';
+import type { CouponBillingPeriod, CouponEvaluationResult } from './coupons/couponPolicy.ts';
 import {
   getSubscriptionPaymentAdapter,
   isDefiniteOrderCreationRejection,
@@ -25,6 +25,7 @@ import {
   type PlatformSettingsTx,
 } from './platformSettings.ts';
 import { checkedNumber } from './pricing/annualDiscount.ts';
+import { enqueueSubscriptionWhatsAppAlertSafe } from './subscriptionNotifications.ts';
 import {
   calculateSubscriptionQuote,
   resolveApplicablePricingRule,
@@ -38,6 +39,10 @@ import {
   toPricingRuleRecord,
 } from './pricing/pricingRulesService.ts';
 import type { TaxConfiguration, WhatsAppUsage } from './pricing/types.ts';
+import {
+  addCalendarMonths,
+  isPilotOrganization,
+} from '../lib/subscriptionPolicy.ts';
 import {
   convertTrialToPaidTx,
   createDbSubscriptionTx,
@@ -78,6 +83,7 @@ export interface SubscriptionQuotePreviewInput {
   now?: Date;
   rules: readonly PricingRuleRecord[];
   assignments: readonly OrganizationPricingAssignmentRecord[];
+  coupon?: CouponEvaluationResult | null;
 }
 
 /** Resolves and calculates a quote from server-owned organization and pricing records. */
@@ -114,6 +120,7 @@ export function buildSubscriptionQuotePreview(input: SubscriptionQuotePreviewInp
     billableBedCount: input.billableBedCount,
     billingPeriod: input.billingPeriod,
     effectiveDate: input.effectiveDate,
+    coupon: input.coupon,
     resolutionReason: resolution.reason,
   });
   return { rule, quote };
@@ -760,6 +767,13 @@ export async function generateSubscriptionInvoice(
     if (!org) {
       throw new SubscriptionBillingError(404, 'ORGANIZATION_NOT_FOUND', 'Organization not found.');
     }
+    if (isPilotOrganization(org)) {
+      throw new SubscriptionBillingError(
+        409,
+        'PILOT_BILLING_DISABLED',
+        'Subscription invoices are disabled while your organization is on free pilot access.'
+      );
+    }
 
     // Serialize idempotency checks with invoice creation using the organization lock.
     const existing = await tx.findInvoiceByIdempotencyKey(params.organizationId, idempotencyKey);
@@ -1018,6 +1032,28 @@ export async function generateSubscriptionInvoice(
         })
       );
 
+      if (finalQuote.finalPayablePaise === 0) {
+        if (org.subscriptionStatus === 'ACTIVE') {
+          await renewSubscriptionTx(tx.subscriptionTx, {
+            organizationId: org.id,
+            billingPeriod: billingPeriod as SubscriptionBillingPeriod,
+            pricingRuleId: selectedRule.ruleId,
+            reason: `Zero-payable invoice ${invoice.invoiceNumber} settled by coupon/discount.`,
+            now,
+            requestId: params.requestId,
+          });
+        } else {
+          await convertTrialToPaidTx(tx.subscriptionTx, {
+            organizationId: org.id,
+            billingPeriod: billingPeriod as SubscriptionBillingPeriod,
+            pricingRuleId: selectedRule.ruleId,
+            reason: `Zero-payable invoice ${invoice.invoiceNumber} activated by coupon/discount.`,
+            now,
+            requestId: params.requestId,
+          });
+        }
+      }
+
       await recordAuditTx(tx.auditExecutor, {
         organizationId: org.id,
         actorUserId: params.actor?.id ?? null,
@@ -1095,6 +1131,28 @@ export async function generateSubscriptionInvoice(
       }))
     );
 
+    if (finalQuote.finalPayablePaise === 0) {
+      if (org.subscriptionStatus === 'ACTIVE') {
+        await renewSubscriptionTx(tx.subscriptionTx, {
+          organizationId: org.id,
+          billingPeriod: billingPeriod as SubscriptionBillingPeriod,
+          pricingRuleId: selectedRule.ruleId,
+          reason: `Zero-payable invoice ${invoice.invoiceNumber} settled without charge.`,
+          now,
+          requestId: params.requestId,
+        });
+      } else {
+        await convertTrialToPaidTx(tx.subscriptionTx, {
+          organizationId: org.id,
+          billingPeriod: billingPeriod as SubscriptionBillingPeriod,
+          pricingRuleId: selectedRule.ruleId,
+          reason: `Zero-payable invoice ${invoice.invoiceNumber} activated without charge.`,
+          now,
+          requestId: params.requestId,
+        });
+      }
+    }
+
     await recordAuditTx(tx.auditExecutor, {
       organizationId: org.id,
       actorUserId: params.actor?.id ?? null,
@@ -1152,6 +1210,15 @@ export async function initiateSubscriptionPayment(
   }
   const now = params.now ?? new Date();
   const reservation = await repository.transaction(async (tx) => {
+    const org = await tx.subscriptionTx.lockOrganization(params.organizationId);
+    if (org && isPilotOrganization(org)) {
+      throw new SubscriptionBillingError(
+        409,
+        'PILOT_BILLING_DISABLED',
+        'Subscription checkout is disabled while your organization is on free pilot access.'
+      );
+    }
+
     const existing = await tx.findPaymentAttemptByIdempotencyKey(
       params.organizationId,
       idempotencyKey
@@ -1499,6 +1566,95 @@ export async function verifyRazorpayCheckoutAndReconcile(
   return reconcileSubscriptionPaymentOrder({organizationId:params.organizationId,paymentAttemptId:params.paymentAttemptId,actor:params.actor,requestId:params.requestId,now:params.now},repository,adapter);
 }
 
+export async function cancelRazorpayCheckoutAttempt(
+  params: {
+    organizationId: number;
+    paymentAttemptId: number;
+    reason?: string;
+    actor?: SubscriptionActor;
+    requestId?: string;
+    now?: Date;
+  },
+  repository: SubscriptionBillingRepository = createDbSubscriptionBillingRepository(),
+  adapterOverride?: SubscriptionPaymentAdapter
+): Promise<{ cancelled: boolean; state: string; attempt: SubscriptionPaymentAttemptRecord }> {
+  const adapter = adapterOverride ?? getSubscriptionPaymentAdapter('RAZORPAY');
+  const existing = await repository.transaction(async (tx) => {
+    const row = await tx.lockPaymentAttemptById(params.paymentAttemptId);
+    if (!row || row.organizationId !== params.organizationId) {
+      throw new SubscriptionBillingError(404, 'PAYMENT_ATTEMPT_NOT_FOUND', 'Subscription payment attempt was not found.');
+    }
+    return row;
+  });
+
+  if (['SUCCEEDED', 'FAILED', 'REFUNDED', 'CANCELLED'].includes(existing.status)) {
+    return { cancelled: existing.status === 'CANCELLED', state: existing.status, attempt: existing };
+  }
+
+  if (
+    existing.provider === 'RAZORPAY' &&
+    existing.providerOrderId &&
+    adapter.isConfigured() &&
+    adapter.getPaymentOrderStatus
+  ) {
+    const status = await adapter.getPaymentOrderStatus({
+      providerOrderId: existing.providerOrderId,
+      amountPaise: existing.amountPaise,
+      currency: existing.currency,
+    });
+    if (status.status === 'SUCCEEDED') {
+      const reconciled = await reconcileSubscriptionPaymentOrder(
+        {
+          organizationId: params.organizationId,
+          paymentAttemptId: params.paymentAttemptId,
+          actor: params.actor,
+          requestId: params.requestId,
+          now: params.now,
+        },
+        repository,
+        adapter
+      );
+      return { cancelled: false, state: reconciled.state, attempt: reconciled.attempt };
+    }
+  }
+
+  const now = params.now ?? new Date();
+  const reason = params.reason?.trim() || 'Checkout modal closed before payment completion.';
+  return repository.transaction(async (tx) => {
+    const locked = await tx.lockPaymentAttemptById(params.paymentAttemptId);
+    if (!locked || locked.organizationId !== params.organizationId) {
+      throw new SubscriptionBillingError(404, 'PAYMENT_ATTEMPT_NOT_FOUND', 'Subscription payment attempt was not found.');
+    }
+    if (['SUCCEEDED', 'FAILED', 'REFUNDED', 'CANCELLED'].includes(locked.status)) {
+      return { cancelled: locked.status === 'CANCELLED', state: locked.status, attempt: locked };
+    }
+    const updated = await tx.updatePaymentAttempt(locked.id, {
+      status: 'CANCELLED',
+      failureCode: 'CHECKOUT_CANCELLED',
+      failureReason: reason,
+      completedAt: now,
+      updatedAt: now,
+    });
+    await recordAuditTx(tx.auditExecutor, {
+      organizationId: locked.organizationId,
+      actorUserId: params.actor?.id ?? null,
+      actorName: params.actor?.name ?? 'Owner',
+      actorRole: params.actor?.role ?? 'OWNER',
+      action: 'SUBSCRIPTION_PAYMENT_CANCELLED',
+      entityType: 'SUBSCRIPTION_PAYMENT_ATTEMPT',
+      entityId: locked.id,
+      metadata: {
+        subscriptionInvoiceId: locked.subscriptionInvoiceId,
+        provider: locked.provider,
+        providerOrderId: locked.providerOrderId,
+        reason,
+        requestId: params.requestId ?? null,
+      },
+    });
+    return { cancelled: true, state: 'CANCELLED', attempt: updated };
+  });
+}
+
 export async function processSubscriptionWebhook(
   params: {
     provider: SubscriptionPaymentProvider;
@@ -1510,7 +1666,7 @@ export async function processSubscriptionWebhook(
     now?: Date;
     [TRUSTED_PROVIDER_STATUS_EVENT]?: ParsedPaymentWebhookEvent;
   },
-  repository: SubscriptionBillingRepository = createDbSubscriptionBillingRepository(),
+  repositoryOverride?: SubscriptionBillingRepository,
   adapterOverride?: SubscriptionPaymentAdapter
 ): Promise<{
   status: 'PROCESSED' | 'IGNORED_REPLAY' | 'IGNORED_UNMATCHED';
@@ -1520,6 +1676,7 @@ export async function processSubscriptionWebhook(
   invoiceId?: number;
   webhookEventId: number;
 }> {
+  const repository = repositoryOverride ?? createDbSubscriptionBillingRepository();
   const adapter = adapterOverride ?? getSubscriptionPaymentAdapter(params.provider);
   if (!adapter.isConfigured()) {
     throw new PaymentAdapterError(
@@ -1595,7 +1752,15 @@ export async function processSubscriptionWebhook(
   const payloadHash = createHash('sha256').update(params.rawBody).digest('hex');
   const now = params.now ?? new Date();
 
-  return repository.transaction(async (tx) => {
+  const outcome: {
+    status: 'PROCESSED' | 'IGNORED_REPLAY' | 'IGNORED_UNMATCHED';
+    eventId: string;
+    eventType: string;
+    attemptId?: number;
+    invoiceId?: number;
+    wasRenewal?: boolean;
+    webhookEventId: number;
+  } = await repository.transaction(async (tx) => {
     const existingWebhook = await tx.findWebhookEvent(adapter.provider, parsedEvent.eventId);
     if (existingWebhook) {
       if (existingWebhook.payloadHash !== payloadHash) {
@@ -1658,6 +1823,7 @@ export async function processSubscriptionWebhook(
 
     const settings = await getActivePlatformSettingsTx(tx.settingsTx, now);
 
+    let wasRenewal = false;
     if (confirmedEvent.eventType === 'payment.succeeded') {
       if (attempt.status !== 'SUCCEEDED' && attempt.status !== 'REFUNDED') {
         if (
@@ -1709,6 +1875,7 @@ export async function processSubscriptionWebhook(
           const org = await tx.subscriptionTx.lockOrganization(invoice.organizationId);
           if (org) {
             if (org.subscriptionStatus === 'ACTIVE') {
+              wasRenewal = true;
               await renewSubscriptionTx(tx.subscriptionTx, {
                 organizationId: org.id,
                 billingPeriod: invoice.billingPeriod as SubscriptionBillingPeriod,
@@ -1860,9 +2027,60 @@ export async function processSubscriptionWebhook(
       eventType: parsedEvent.eventType,
       attemptId: attempt.id,
       invoiceId: invoice.id,
+      wasRenewal,
       webhookEventId: webhookRecord.id,
     };
   });
+
+  if (
+    !repositoryOverride &&
+    outcome.status === 'PROCESSED' &&
+    outcome.invoiceId &&
+    (outcome.eventType === 'payment.succeeded' || outcome.eventType === 'payment.failed')
+  ) {
+    const [invRow] = await db
+      .select({
+        id: schema.subscriptionInvoices.id,
+        organizationId: schema.subscriptionInvoices.organizationId,
+        invoiceNumber: schema.subscriptionInvoices.invoiceNumber,
+        totalPaise: schema.subscriptionInvoices.totalPaise,
+        billingPeriod: schema.subscriptionInvoices.billingPeriod,
+      })
+      .from(schema.subscriptionInvoices)
+      .where(eq(schema.subscriptionInvoices.id, outcome.invoiceId))
+      .limit(1);
+    if (invRow) {
+      const [orgRow] = await db
+        .select({ name: schema.organizations.name })
+        .from(schema.organizations)
+        .where(eq(schema.organizations.id, invRow.organizationId))
+        .limit(1);
+      if (orgRow) {
+        const amountRupees = `₹${(Number(invRow.totalPaise) / 100).toLocaleString('en-IN', {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        })}`;
+        await enqueueSubscriptionWhatsAppAlertSafe({
+          organizationId: invRow.organizationId,
+          organizationName: orgRow.name,
+          eventKind:
+            outcome.eventType === 'payment.succeeded'
+              ? outcome.wasRenewal
+                ? 'RENEWAL_CONFIRMATION'
+                : 'PAYMENT_RECEIPT'
+              : 'PAYMENT_FAILURE',
+          idempotencyKey: `sub-event:${outcome.eventId}:${outcome.eventType}:wa`,
+          invoiceNumber: invRow.invoiceNumber,
+          amountRupees,
+          paidDate: new Date().toISOString().slice(0, 10),
+          billingPeriod: invRow.billingPeriod,
+          reason: parsedEvent.failureReason || 'Payment failed at gateway.',
+        });
+      }
+    }
+  }
+
+  return outcome;
 }
 
 export async function recordSubscriptionRefund(

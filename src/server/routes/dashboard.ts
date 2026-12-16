@@ -5,6 +5,11 @@ import { reconcileInvoiceWithPayments } from '../../lib/billing.ts';
 import { formatMonthYear } from '../../lib/format.ts';
 import { AuthRequest, getAllowedPropertyIds, requireAuth, requireRole } from '../../middleware/auth.ts';
 import { listExpenseLedgerRows } from '../expenseLedger.ts';
+import {
+  excludeHistoricalBillingRecords,
+  isActiveHostelProperty,
+  isHistoricalTenantRecord,
+} from '../historicalLogbookPolicy.ts';
 import { resolvePropertyFilter } from './authorization.ts';
 import { logServerError } from '../safeLogger.ts';
 
@@ -25,10 +30,11 @@ export function createDashboardRouter(deps: DashboardRouterDeps = {}) {
     const user = req.user!;
     const orgId = user.organizationId;
 
-    const orgProperties = await database
+    const rawOrgProperties = await database
       .select()
       .from(schema.properties)
       .where(and(eq(schema.properties.organizationId, orgId), isNull(schema.properties.deletedAt)));
+    const orgProperties = rawOrgProperties.filter(isActiveHostelProperty);
 
     const allowedIds = getAllowedPropertyIds(
       user,
@@ -143,11 +149,19 @@ export function createDashboardRouter(deps: DashboardRouterDeps = {}) {
     const reservedBeds = allBeds.filter((b) => b.status === 'RESERVED').length;
     const maintenanceBeds = allBeds.filter((b) => b.status === 'MAINTENANCE').length;
     const occupancyPct = totalBeds > 0 ? Math.round((occupiedBeds / totalBeds) * 100) : 0;
-    const totalStudents = allTenants.filter((t) => t.status === 'ACTIVE' || t.status === 'NOTICE').length;
+    const totalStudents = allTenants.filter(
+      (t) => !isHistoricalTenantRecord(t) && (t.status === 'ACTIVE' || t.status === 'NOTICE')
+    ).length;
+
+    const { liveInvoices, livePayments } = excludeHistoricalBillingRecords({
+      tenants: allTenants,
+      invoices: allInvoices,
+      payments: allPayments,
+    });
 
     const todayStr = new Date().toISOString().slice(0, 10);
-    const paymentsByInvoice = new Map<number, typeof allPayments>();
-    for (const p of allPayments) {
+    const paymentsByInvoice = new Map<number, typeof livePayments>();
+    for (const p of livePayments) {
       if (p.approvalStatus === 'APPROVED') {
         const arr = paymentsByInvoice.get(p.invoiceId) ?? [];
         arr.push(p);
@@ -155,7 +169,7 @@ export function createDashboardRouter(deps: DashboardRouterDeps = {}) {
       }
     }
 
-    const reconciledInvoices = allInvoices.map((inv) => {
+    const reconciledInvoices = liveInvoices.map((inv) => {
       const reconciled = reconcileInvoiceWithPayments(inv, paymentsByInvoice.get(inv.id) ?? [], todayStr);
       return {
         ...inv,
@@ -185,10 +199,10 @@ export function createDashboardRouter(deps: DashboardRouterDeps = {}) {
     // Include all outstanding unpaid balances across open invoices
     const pendingThisMonth = reconciledInvoices.reduce((sum, inv) => sum + inv.reconciledBalanceDue, 0);
 
-    const activeInvIds = new Set(allInvoices.map((i) => i.id));
+    const activeInvIds = new Set(liveInvoices.map((i) => i.id));
     const openComplaints = allComplaints.filter((c) => c.status !== 'RESOLVED').length;
     const newLeads = allEnquiries.filter((e) => e.status === 'NEW_ENQUIRY').length;
-    const pendingUpiApprovals = allPayments.filter(
+    const pendingUpiApprovals = livePayments.filter(
       (p) => p.approvalStatus === 'PENDING_APPROVAL' && activeInvIds.has(p.invoiceId)
     ).length;
 
@@ -236,10 +250,14 @@ export function createDashboardRouter(deps: DashboardRouterDeps = {}) {
           tenantId: inv.tenantId,
           tenantName: t?.name || 'Resident',
           tenantPhone: t?.phone || '',
+          whatsappNotificationConsent: Boolean(t?.whatsappNotificationConsent),
+          whatsappOptedOut: Boolean(t?.whatsappNotificationOptOutAt),
           propertyName: p?.name || '',
           roomNumber: room?.roomNumber || '',
           bedLabel: bed?.bedLabel || '',
           dueDate: inv.dueDate,
+          amount: inv.amount,
+          paidAmount: inv.reconciledPaidAmount,
           balanceDue: inv.reconciledBalanceDue,
           status: inv.reconciledStatus,
           periodLabel: formatMonthYear(inv.periodMonth, inv.periodYear),
@@ -251,7 +269,7 @@ export function createDashboardRouter(deps: DashboardRouterDeps = {}) {
       });
 
     const upcomingMoveOuts = allTenants
-      .filter((t) => t.status === 'NOTICE')
+      .filter((t) => !isHistoricalTenantRecord(t) && t.status === 'NOTICE')
       .map((t) => {
         const bed = t.bedId ? bedMap.get(t.bedId) : undefined;
         const room = bed ? roomMap.get(bed.roomId) : undefined;

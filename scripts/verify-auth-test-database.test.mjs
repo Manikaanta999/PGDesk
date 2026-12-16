@@ -17,6 +17,7 @@ const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 const snapshot0028 = JSON.parse(readFileSync(path.join(projectRoot, 'drizzle/meta/0028_snapshot.json'), 'utf8'));
 const snapshot0029 = JSON.parse(readFileSync(path.join(projectRoot, 'drizzle/meta/0029_snapshot.json'), 'utf8'));
 const snapshot0030 = JSON.parse(readFileSync(path.join(projectRoot, 'drizzle/meta/0030_snapshot.json'), 'utf8'));
+const snapshot0031 = JSON.parse(readFileSync(path.join(projectRoot, 'drizzle/meta/0031_snapshot.json'), 'utf8'));
 const entries = readExpectedMigrationEntries(projectRoot);
 const validEnvironment = {
   NODE_ENV: 'test',
@@ -38,7 +39,7 @@ const cohortIdentity = {
   database: 'pgmantra_cohort_test', role: 'pgmantra_test_user', server_address: '127.0.0.1', port: 5432,
 };
 
-function snapshotCatalog(source = snapshot0030) {
+function snapshotCatalog(source = snapshot0031) {
   const catalog = { tables: [], columns: [], indexes: [], constraints: [], foreignKeys: [], enums: [], views: [], policies: [], sequences: [], triggers: [] };
   for (const [qualifiedName, table] of Object.entries(source.tables)) {
     const tableName = qualifiedName.slice('public.'.length);
@@ -106,7 +107,7 @@ function fakePoolFactory({
   identity = exactIdentity,
   alterCatalog,
   failQuery,
-  sourceSnapshot = snapshot0030,
+  sourceSnapshot = snapshot0031,
   historyCount = entries.length,
 } = {}) {
   const state = { queries: [], released: false, ended: false, poolConfig: undefined };
@@ -161,7 +162,7 @@ async function runFake(
         ? options.migrationTarget
         : options.omitDefaultTarget
           ? undefined
-          : '0030_organization_whatsapp_configs',
+          : '0031_historical_logbook_records',
     PoolType: FakePool,
     projectRoot,
     log: (line) => output.push(line),
@@ -169,12 +170,12 @@ async function runFake(
   return { status, output: output.join('\n'), state };
 }
 
-test('verifies all expected indexes and the 0030 snapshot in a read-only transaction without migration execution', async () => {
-  assert.equal(expectedSnapshotPublicIndexCount(snapshot0030), 174);
+test('verifies all expected indexes and the 0031 snapshot in a read-only transaction without migration execution', async () => {
+  assert.equal(expectedSnapshotPublicIndexCount(snapshot0031), 176);
   const { status, output, state } = await runFake();
   assert.equal(status, 0);
-  assert.match(output, /PASS: public indexes — 174 expected and 174 actual/);
-  assert.match(output, /PASS: migration history — 31 entries through 0030_organization_whatsapp_configs/);
+  assert.match(output, /PASS: public indexes — 176 expected and 176 actual/);
+  assert.match(output, /PASS: migration history — 32 entries through 0031_historical_logbook_records/);
   assert.deepEqual(state.queries.slice(0, 2), ['BEGIN', 'SET TRANSACTION READ ONLY']);
   assert.ok(state.queries.includes('ROLLBACK'));
   assert.equal(state.released, true);
@@ -245,7 +246,7 @@ test('requires an explicit migration target before Pool creation and isolates au
   assert.match(cohortExplicit0028.output, /PASS: public indexes — 170 expected and 170 actual/);
 });
 
-test('verifies the explicitly opted-in cohort fixture through 0030 read-only', async () => {
+test('verifies the explicitly opted-in cohort fixture through 0031 read-only', async () => {
   const { status, output, state } = await runFake(
     { identity: cohortIdentity },
     runReadOnlyCohortTestVerification,
@@ -254,8 +255,8 @@ test('verifies the explicitly opted-in cohort fixture through 0030 read-only', a
   assert.equal(status, 0, output);
   assert.match(output, /PASS: approved local connection configuration — 127\.0\.0\.1:5432\/pgmantra_cohort_test as pgmantra_test_user/);
   assert.match(output, /PASS: connected PostgreSQL identity — 127\.0\.0\.1:5432\/pgmantra_cohort_test as pgmantra_test_user/);
-  assert.match(output, /PASS: migration history — 31 entries through 0030_organization_whatsapp_configs/);
-  assert.match(output, /PASS: public indexes — 174 expected and 174 actual/);
+  assert.match(output, /PASS: migration history — 32 entries through 0031_historical_logbook_records/);
+  assert.match(output, /PASS: public indexes — 176 expected and 176 actual/);
   assert.match(output, /PASS: remaining schema snapshot/);
   assert.deepEqual(state.queries.slice(0, 2), ['BEGIN', 'SET TRANSACTION READ ONLY']);
   assert.ok(state.queries.includes('ROLLBACK'));

@@ -1,6 +1,7 @@
 import { and, desc, eq, inArray } from 'drizzle-orm';
 import { db, schema } from '../db/index.ts';
 import { recordAuditTx, type AuditTxExecutor } from './audit.ts';
+import { isActiveHostelProperty } from './historicalLogbookPolicy.ts';
 import type { AuthUser } from '../middleware/auth.ts';
 
 export interface ExpenseInput {
@@ -47,7 +48,9 @@ export interface ExpenseLedgerRow {
 
 export type CreateExpenseResult =
   | { kind: 'created' | 'duplicate'; expense: ExpenseRecord }
-  | { kind: 'idempotency-conflict' };
+  | { kind: 'idempotency-conflict' }
+  | { kind: 'property-not-found' }
+  | { kind: 'property-archived' };
 
 export type AdjustExpenseResult =
   | { kind: 'not-found' }
@@ -96,6 +99,29 @@ export async function createExpenseRecord(
   auditWriter: ExpenseAuditWriter = recordAuditTx
 ): Promise<CreateExpenseResult> {
   return database.transaction(async (tx) => {
+    const [property] = await tx
+      .select({
+        id: schema.properties.id,
+        recordStatus: schema.properties.recordStatus,
+        deletedAt: schema.properties.deletedAt,
+      })
+      .from(schema.properties)
+      .where(
+        and(
+          eq(schema.properties.id, input.expense.propertyId),
+          eq(schema.properties.organizationId, input.actor.organizationId)
+        )
+      )
+      .for('update')
+      .limit(1);
+
+    if (!property) {
+      return { kind: 'property-not-found' };
+    }
+    if (!isActiveHostelProperty(property)) {
+      return { kind: 'property-archived' };
+    }
+
     const [created] = await tx
       .insert(schema.expenses)
       .values({

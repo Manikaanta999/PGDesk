@@ -3,6 +3,38 @@ import { addDaysYmd } from '../lib/billing.ts';
 export type RentReminderKind = 'BEFORE_DUE' | 'OVERDUE';
 export type NotificationChannel = 'EMAIL' | 'WHATSAPP';
 
+/**
+ * M1 Pilot Notification Policy:
+ * Email (Resend) is reserved strictly for essential authentication, account activation,
+ * password recovery, and essential security alerts so free-tier sending stays
+ * reliable and predictable (3,000/month, 100/day UTC cap).
+ *
+ * Subscription billing alerts MUST use PGMantra's official WhatsApp Business Account.
+ * Routine rent due/overdue reminders, receipts, admissions, and complaint updates
+ * MUST use WhatsApp and/or In-App notifications instead of Email.
+ */
+export const ALLOWED_EMAIL_NOTIFICATION_TYPES = new Set([
+  'AUTH_OTP',
+  'PASSWORD_RESET',
+  'OWNER_INVITATION',
+  'TENANT_INVITATION',
+]);
+
+export function isEmailNotificationCategoryAllowed(notificationType: string): boolean {
+  const normalized = (notificationType || '').trim().toUpperCase();
+  return ALLOWED_EMAIL_NOTIFICATION_TYPES.has(normalized);
+}
+
+export function isEmailChannelAllowedForCategory(
+  channel: string,
+  notificationType: string
+): boolean {
+  if ((channel || '').trim().toUpperCase() !== 'EMAIL') {
+    return true;
+  }
+  return isEmailNotificationCategoryAllowed(notificationType);
+}
+
 export function isReminderConsentAllowed(input: {
   channel: NotificationChannel;
   emailConsent: boolean;
@@ -14,9 +46,9 @@ export function isReminderConsentAllowed(input: {
   rentRemindersEnabled: boolean;
 }): boolean {
   if (!input.rentRemindersEnabled) return false;
-  return input.channel === 'EMAIL'
-    ? input.emailConsent && input.emailConsentAt !== null && input.emailOptOutAt === null
-    : input.whatsappConsent && input.whatsappConsentAt !== null && input.whatsappOptOutAt === null;
+  // Rent reminders are never dispatched via Email under the M1 pilot policy.
+  if (input.channel === 'EMAIL') return false;
+  return input.whatsappConsent && input.whatsappConsentAt !== null && input.whatsappOptOutAt === null;
 }
 
 export interface ReminderEligibility {

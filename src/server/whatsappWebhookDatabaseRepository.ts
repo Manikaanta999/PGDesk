@@ -13,6 +13,8 @@ import { resolveWhatsAppBillingTx } from './notificationCommerce.ts';
 
 export function normalizeWhatsAppPhoneCandidates(rawPhone: string): string[] {
   const digits = (rawPhone || '').replace(/\D/g, '');
+  if (!digits) return [];
+  const candidates = new Set<string>();
   let p10 = '';
   if (digits.length === 12 && digits.startsWith('91')) {
     p10 = digits.slice(2);
@@ -21,10 +23,17 @@ export function normalizeWhatsAppPhoneCandidates(rawPhone: string): string[] {
   } else if (digits.length === 10) {
     p10 = digits;
   }
-  if (!/^\d{10}$/.test(p10)) {
-    return [];
+  if (/^\d{10}$/.test(p10)) {
+    candidates.add(p10);
+    candidates.add(`91${p10}`);
+    candidates.add(`+91${p10}`);
+    candidates.add(`0${p10}`);
   }
-  return [p10, `91${p10}`, `+91${p10}`, `0${p10}`];
+  if (digits.length >= 8 && digits.length <= 15) {
+    candidates.add(digits);
+    candidates.add(`+${digits}`);
+  }
+  return Array.from(candidates);
 }
 
 export function createWhatsAppOptOutHandler(

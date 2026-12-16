@@ -11,6 +11,8 @@ import {
 import { createInvitationToken, hashPassword, hashToken } from '../lib/security.ts';
 import { PLATFORM_ORG_SLUG } from '../lib/platformAuth.ts';
 import { isEmailDeliveryConfigured, sendTransactionalEmail } from './mailer.ts';
+import { emailTemplates, resolvePublicAppOrigin } from './emailTemplates.ts';
+import { enqueueOutboxNotificationTx } from './transactionalOutbox.ts';
 import { recordAuditTx } from './audit.ts';
 import { activateOwnerTrialIfEligibleTx, createDbSubscriptionTx } from './subscriptions.ts';
 
@@ -111,12 +113,46 @@ export async function createInvitationTx(
       .from(schema.organizations).where(eq(schema.organizations.id, organization.id)).for('update').limit(1);
     if (!lockedOrganization) throw new Error('Invitation organization is unavailable.');
   }
-  const [existingUser] = await tx.select({ id: schema.users.id, role: schema.users.role })
-    .from(schema.users).where(sql`lower(${schema.users.email}) = ${email}`).for('update').limit(1);
+  const [existingUser] = await tx
+    .select({
+      id: schema.users.id,
+      role: schema.users.role,
+      organizationId: schema.users.organizationId,
+      isActive: schema.users.isActive,
+    })
+    .from(schema.users)
+    .where(sql`lower(${schema.users.email}) = ${email}`)
+    .for('update')
+    .limit(1);
   if (existingUser) {
-    throw new InvitationConflictError(existingUser.role === input.role
-      ? 'An account already exists for this email. Manage that account instead of issuing another invitation.'
-      : 'This email is already associated with another account.');
+    let canRelinkUnlinkedTenant = false;
+    if (
+      input.role === 'TENANT' &&
+      input.tenantId &&
+      existingUser.role === 'TENANT' &&
+      existingUser.organizationId === organization.id &&
+      existingUser.isActive
+    ) {
+      const [otherLinkedTenant] = await tx
+        .select({ id: schema.tenants.id })
+        .from(schema.tenants)
+        .where(
+          and(
+            eq(schema.tenants.userId, existingUser.id),
+            isNull(schema.tenants.deletedAt),
+            sql`${schema.tenants.id} <> ${input.tenantId}`
+          )
+        )
+        .limit(1);
+      canRelinkUnlinkedTenant = !otherLinkedTenant;
+    }
+    if (!canRelinkUnlinkedTenant) {
+      throw new InvitationConflictError(
+        existingUser.role === input.role
+          ? 'An account already exists for this email. Manage that account instead of issuing another invitation.'
+          : 'This email is already associated with another account.'
+      );
+    }
   }
   const priorInvitations = await tx.select().from(schema.invitations).where(and(
     eq(schema.invitations.organizationId, organization.id),
@@ -354,6 +390,35 @@ export async function acceptInvitation(token: string, password: string, now = ne
         )
         .returning({ id: schema.tenants.id });
         if (!linkedTenant) throw new Error('Invited tenant record changed during acceptance.');
+
+      const [prop] = await tx
+        .select({ name: schema.properties.name })
+        .from(schema.properties)
+        .where(eq(schema.properties.id, tenant.propertyId))
+        .limit(1);
+      const welcomeTemplate = emailTemplates.tenantWelcomeEmail({
+        tenantName: user.name,
+        propertyName: prop?.name || organization.name,
+        portalUrl: `${resolvePublicAppOrigin()}/tenant`,
+      });
+      await enqueueOutboxNotificationTx(tx, {
+        organizationId: invitation.organizationId,
+        propertyId: tenant.propertyId,
+        tenantId: tenant.id,
+        userId: user.id,
+        channel: 'EMAIL',
+        notificationType: 'TENANT_INVITATION',
+        idempotencyKey: `tenant-welcome:${invitation.id}:${user.id}`,
+        payloadJson: {
+          recipient: user.email,
+          subject: welcomeTemplate.subject,
+          text: welcomeTemplate.text,
+          html: welcomeTemplate.html,
+          actionLabel: 'Open Resident Portal',
+          actionUrl: `${resolvePublicAppOrigin()}/tenant`,
+        },
+        now,
+      });
     }
 
     let finalOrganization = organization;
@@ -484,25 +549,91 @@ export function getInvitationUrl(token: string, env: NodeJS.ProcessEnv = process
   return url.toString();
 }
 
+export async function inspectInvitationToken(token: string, now = new Date()): Promise<
+  | {
+      valid: true;
+      status: 'PENDING';
+      role: InvitationRole;
+      name: string;
+      email: string;
+      organizationName: string;
+      expiresAt: string;
+    }
+  | {
+      valid: false;
+      status: 'INVALID' | 'EXPIRED' | 'REVOKED' | 'ACCEPTED';
+      error: string;
+    }
+> {
+  const tokenHash = hashToken(token);
+  const [inv] = await db
+    .select()
+    .from(schema.invitations)
+    .where(eq(schema.invitations.tokenHash, tokenHash))
+    .limit(1);
+  if (!inv) {
+    return { valid: false, status: 'INVALID', error: 'This invitation link is invalid.' };
+  }
+  if (inv.acceptedAt) {
+    return { valid: false, status: 'ACCEPTED', error: 'This invitation has already been used.' };
+  }
+  if (inv.revokedAt) {
+    return { valid: false, status: 'REVOKED', error: 'This invitation was revoked by an administrator.' };
+  }
+  if (inv.expiredAt || inv.expiresAt <= now) {
+    return { valid: false, status: 'EXPIRED', error: 'This invitation link has expired. Request a fresh invitation.' };
+  }
+  const [org] = await db
+    .select({ name: schema.organizations.name, slug: schema.organizations.slug })
+    .from(schema.organizations)
+    .where(eq(schema.organizations.id, inv.organizationId))
+    .limit(1);
+  if (!org || org.slug === PLATFORM_ORG_SLUG) {
+    return { valid: false, status: 'INVALID', error: 'This invitation organization is unavailable.' };
+  }
+  return {
+    valid: true,
+    status: 'PENDING',
+    role: inv.role as InvitationRole,
+    name: inv.name,
+    email: inv.email,
+    organizationName: org.name,
+    expiresAt: inv.expiresAt.toISOString(),
+  };
+}
+
 export function buildInvitationEmail(params: {
   name: string;
   role: InvitationRole;
   url: string;
+  organizationName?: string;
+  propertyName?: string;
+  roomLabel?: string;
 }): { subject: string; text: string; html: string } {
-  const name = params.name.trim();
-  const roleLabel = params.role === 'OWNER' ? 'organization owner' : params.role === 'MANAGER' ? 'manager' : 'tenant';
-  const safeName = name.replace(/[&<>"']/g, (character) => ({
-    '&': '&amp;',
-    '<': '&lt;',
-    '>': '&gt;',
-    '"': '&quot;',
-    "'": '&#39;',
-  })[character]!);
-  return {
-    subject: 'Your PGDesk invitation',
-    text: `Hello ${name},\n\nYou have been invited to join PGDesk as a ${roleLabel}. Accept your invitation within 24 hours:\n${params.url}\n`,
-    html: `<p>Hello ${safeName},</p><p>You have been invited to join PGDesk as a ${roleLabel}.</p><p><a href="${params.url}">Accept invitation</a></p><p>This link expires in 24 hours and can be used once.</p>`,
-  };
+  if (params.role === 'OWNER') {
+    return emailTemplates.ownerInvitation({
+      name: params.name,
+      organizationName: params.organizationName,
+      url: params.url,
+      expiresHours: 24,
+    });
+  }
+  if (params.role === 'MANAGER') {
+    return emailTemplates.managerInvitation({
+      name: params.name,
+      organizationName: params.organizationName,
+      url: params.url,
+      expiresHours: 24,
+    });
+  }
+  return emailTemplates.studentInvitation({
+    name: params.name,
+    organizationName: params.organizationName,
+    propertyName: params.propertyName,
+    roomLabel: params.roomLabel,
+    url: params.url,
+    expiresHours: 24,
+  });
 }
 
 export async function deliverInvitation(params: {
@@ -510,6 +641,9 @@ export async function deliverInvitation(params: {
   email: string;
   role: InvitationRole;
   token: string;
+  organizationName?: string;
+  propertyName?: string;
+  roomLabel?: string;
 }): Promise<{ invitationUrl?: string }> {
   const url = getInvitationUrl(params.token);
   if (!isEmailDeliveryConfigured()) {
@@ -519,7 +653,14 @@ export async function deliverInvitation(params: {
     return { invitationUrl: url };
   }
 
-  const email = buildInvitationEmail({ name: params.name, role: params.role, url });
+  const email = buildInvitationEmail({
+    name: params.name,
+    role: params.role,
+    url,
+    organizationName: params.organizationName,
+    propertyName: params.propertyName,
+    roomLabel: params.roomLabel,
+  });
   const delivery = await sendTransactionalEmail({ to: params.email, ...email });
   if (!delivery.sent) {
     throw new Error('Invitation email delivery failed.');

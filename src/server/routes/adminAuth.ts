@@ -7,6 +7,7 @@ import { adminResetPasswordSchema } from '../../lib/validation.ts';
 import { AuthRequest, requireAuth, requireRole } from '../../middleware/auth.ts';
 import { logAudit } from '../audit.ts';
 import { revokeFirebaseRefreshTokens } from '../../lib/firebase-admin.ts';
+import { enqueueOutboxNotificationSafe, formatIstTimestamp } from '../transactionalOutbox.ts';
 import { logServerError } from '../safeLogger.ts';
 
 export interface AdminAuthUserRecord {
@@ -221,6 +222,22 @@ export function createAdminAuthRouter(deps: AdminAuthRouterDeps = {}) {
             targetRole: target.role,
           },
         });
+
+        if (!deps.applyPasswordReset && target.email?.trim()) {
+          await enqueueOutboxNotificationSafe({
+            organizationId: actor.organizationId,
+            userId: target.id,
+            channel: 'EMAIL',
+            notificationType: 'PASSWORD_RESET',
+            idempotencyKey: `admin-pwd-reset:${target.id}:${nextVersion}`,
+            payloadJson: {
+              recipient: target.email.trim(),
+              recipientName: target.name,
+              changedAt: formatIstTimestamp(new Date()),
+              actionLabelText: 'A temporary password was set by your organization owner',
+            },
+          });
+        }
 
         return res.json({
           ok: true,

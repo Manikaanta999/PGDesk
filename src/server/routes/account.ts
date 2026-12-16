@@ -42,8 +42,13 @@ import {
 } from '../../middleware/auth.ts';
 import { logAudit, recordAuditTx } from '../audit.ts';
 import { isEmailDeliveryConfigured, sendTransactionalEmail } from '../mailer.ts';
+import { emailTemplates } from '../emailTemplates.ts';
+import { validateEmailForAccountFlow } from '../emailValidation.ts';
+import { enqueueOutboxNotificationSafe, formatIstTimestamp } from '../transactionalOutbox.ts';
 import { logServerError } from '../safeLogger.ts';
-import { estimateNotificationCampaign, getCandidatePricingCategories, resolveNotificationPricing, subscriptionAllowsPaidNotificationCharge, type NotificationPricingCandidate } from '../notificationCommercePolicy.ts';
+import { estimateNotificationCampaign, getCandidatePricingCategories, isChargeableHostelCategory, resolveNotificationPricing, subscriptionAllowsPaidNotificationCharge, type NotificationPricingCandidate } from '../notificationCommercePolicy.ts';
+import { isEmailChannelAllowedForCategory } from '../notificationPolicy.ts';
+import { calculateWhatsAppBillingBreakdown, META_WHATSAPP_ALLOWANCE_FACT, RESEND_FREE_TIER_LIMITS, resolveWhatsAppBillingConfig, resolveWhatsAppSendingRoute } from '../whatsappBillingConfig.ts';
 import { createDbOtpGuardStore, formatLockoutResponse, type OtpGuardStore } from '../otpGuard.ts';
 import {
   canAttachUploadedFileReference,
@@ -67,6 +72,8 @@ export interface AccountRouterDeps {
   verifyUploadedFile?: (fileId: number, user: NonNullable<AuthRequest['user']>) => Promise<boolean>;
   recordAudit?: typeof logAudit;
   database?: typeof db;
+  validateEmail?: typeof validateEmailForAccountFlow;
+  enqueueSecurityNotification?: typeof enqueueOutboxNotificationSafe;
 }
 
 const SECURITY_LOG_ACTIONS = [
@@ -150,6 +157,10 @@ export function createAccountRouter(deps: AccountRouterDeps = {}) {
       return Boolean(file && canAttachUploadedFileReference(user, file));
     });
   const recordAudit = deps.recordAudit ?? logAudit;
+  const validateEmail = deps.validateEmail ?? validateEmailForAccountFlow;
+  const enqueueSecurityNotification =
+    deps.enqueueSecurityNotification ??
+    (deps.otpGuard ? async () => null : enqueueOutboxNotificationSafe);
 
   const clearSessionCookie = (req: Request, res: Response) => {
     const opts = getCookieOptions(req);
@@ -475,6 +486,25 @@ export function createAccountRouter(deps: AccountRouterDeps = {}) {
         entityId: dbUser.id,
       });
 
+      if (updatedUser.email) {
+        await enqueueSecurityNotification({
+          organizationId: updatedUser.organizationId,
+          userId: updatedUser.id,
+          channel: 'EMAIL',
+          notificationType: 'PASSWORD_RESET',
+          idempotencyKey: `pwd-change-alert:${updatedUser.id}:${updatedUser.tokenVersion ?? 1}`,
+          payloadJson: {
+            recipient: updatedUser.email,
+            recipientName: updatedUser.name,
+            changedAt: formatIstTimestamp(getNow()),
+            actionLabelText: !hadPassword
+              ? 'An account password was created'
+              : 'Your PGMantra password was changed',
+          },
+          now: getNow(),
+        });
+      }
+
       return res.json({
         ok: true,
         message: !hadPassword
@@ -511,12 +541,13 @@ export function createAccountRouter(deps: AccountRouterDeps = {}) {
         return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid email request' });
       }
 
-      const nextEmail = parsed.data.newEmail.trim().toLowerCase();
       const env = getEnv();
+      const emailCheck = await validateEmail(parsed.data.newEmail, { env });
+      if (!emailCheck.ok) {
+        return res.status(400).json({ code: emailCheck.code, error: emailCheck.error });
+      }
+      const nextEmail = emailCheck.normalizedEmail;
       const emailVerificationEnabled = isEmailVerificationEnabled(env);
-      const shouldSendEmail = Boolean(
-        deps.sendEmail || checkEmailConfigured(env) || env.NODE_ENV === 'production'
-      );
       let otpKeyring: ResetOtpHmacKeyring | undefined;
       if (emailVerificationEnabled) {
         try {
@@ -530,7 +561,7 @@ export function createAccountRouter(deps: AccountRouterDeps = {}) {
           });
           return res.status(503).json({ error: 'Email verification is temporarily unavailable. Please contact support.' });
         }
-        if (env.NODE_ENV === 'production' && !deps.sendEmail && !checkEmailConfigured(env)) {
+        if (!deps.sendEmail && !checkEmailConfigured(env)) {
           return res.status(503).json({ error: 'Verification email delivery is unavailable. Please contact support.' });
         }
       }
@@ -620,33 +651,36 @@ export function createAccountRouter(deps: AccountRouterDeps = {}) {
         });
       }
 
-      if (shouldSendEmail) {
-        const delivery = await sendEmail({
-          to: nextEmail,
-          subject: 'Confirm your new PGDesk email address',
-          text: `Your email change verification code is ${outcome.code}. It expires in 15 minutes.`,
-          html: `<p>Your PGDesk email change verification code is <strong>${outcome.code}</strong>.</p><p>It expires in 15 minutes.</p>`,
+      const rendered = emailTemplates.emailChangeVerification({
+        code: outcome.code,
+        newEmail: nextEmail,
+        expiresMinutes: 15,
+      });
+      const delivery = await sendEmail({
+        to: nextEmail,
+        subject: rendered.subject,
+        text: rendered.text,
+        html: rendered.html,
+      });
+      if (!delivery.sent) {
+        await otpGuard.withLockedUser({ kind: 'id', userId: outcome.userId }, async (u, updateUser) => {
+          if (u && u.pendingEmailCodeHash === outcome.codeHash) {
+            await updateUser({
+              pendingEmail: null,
+              pendingEmailCodeHash: null,
+              pendingEmailExpiresAt: null,
+            });
+          }
         });
-        if (!delivery.sent) {
-          await otpGuard.withLockedUser({ kind: 'id', userId: outcome.userId }, async (u, updateUser) => {
-            if (u && u.pendingEmailCodeHash === outcome.codeHash) {
-              await updateUser({
-                pendingEmail: null,
-                pendingEmailCodeHash: null,
-                pendingEmailExpiresAt: null,
-              });
-            }
-          });
-          logServerError('account.email_change_delivery_failed', undefined, {
-            req,
-            res,
-            actorId: authUser.id,
-            organizationId: authUser.organizationId,
-          });
-          return res.status(503).json({
-            error: 'Verification email could not be delivered right now. Please try again later.',
-          });
-        }
+        logServerError('account.email_change_delivery_failed', undefined, {
+          req,
+          res,
+          actorId: authUser.id,
+          organizationId: authUser.organizationId,
+        });
+        return res.status(503).json({
+          error: 'Verification email could not be delivered right now. Please try again later.',
+        });
       }
 
       return res.json({
@@ -752,6 +786,7 @@ export function createAccountRouter(deps: AccountRouterDeps = {}) {
           return { kind: 'INVALID' as const };
         }
 
+        const previousEmail = dbUser.email;
         const newEmail = dbUser.pendingEmail!;
         await updateUser({
           email: newEmail,
@@ -762,7 +797,15 @@ export function createAccountRouter(deps: AccountRouterDeps = {}) {
           pendingEmailFailedAttempts: 0,
           pendingEmailLockedUntil: null,
         });
-        return { kind: 'SUCCESS' as const, newEmail, role: dbUser.role, userId: dbUser.id };
+        return {
+          kind: 'SUCCESS' as const,
+          previousEmail,
+          newEmail,
+          recipientName: dbUser.name,
+          organizationId: dbUser.organizationId,
+          role: dbUser.role,
+          userId: dbUser.id,
+        };
       });
 
       if (outcome.kind === 'LOCKED') {
@@ -787,6 +830,32 @@ export function createAccountRouter(deps: AccountRouterDeps = {}) {
         entityId: outcome.userId,
         metadata: { method: 'otp' },
       });
+
+      if (outcome.previousEmail && outcome.previousEmail.toLowerCase() !== outcome.newEmail.toLowerCase()) {
+        const alertEmail = emailTemplates.supportNotification({
+          subject: 'Security alert: Your PGMantra login email was changed',
+          heading: 'Your PGMantra login email was updated',
+          intro: `Hello ${outcome.recipientName}, the login email on your PGMantra account was changed from ${outcome.previousEmail} to ${outcome.newEmail}.`,
+          details: [{ label: 'Updated at (IST)', value: formatIstTimestamp(currentNow) }],
+          bodyLines: [
+            'If you did not authorize this email change, contact PGMantra support immediately.',
+          ],
+        });
+        await enqueueSecurityNotification({
+          organizationId: outcome.organizationId,
+          userId: outcome.userId,
+          channel: 'EMAIL',
+          notificationType: 'AUTH_OTP',
+          idempotencyKey: `email-change-prev-alert:${outcome.userId}:${currentNow.getTime()}`,
+          payloadJson: {
+            recipient: outcome.previousEmail,
+            subject: alertEmail.subject,
+            text: alertEmail.text,
+            html: alertEmail.html,
+          },
+          now: currentNow,
+        });
+      }
 
       return res.json({ ok: true, email: outcome.newEmail, message: 'Email address verified and updated.' });
     } catch (err) {
@@ -1107,7 +1176,11 @@ export function createAccountRouter(deps: AccountRouterDeps = {}) {
         .from(schema.ownerWallets)
         .where(eq(schema.ownerWallets.organizationId, authUser.organizationId))
         .limit(1);
-      const [usage, transactions, recentDeliveries] = await Promise.all([
+      const now = getNow();
+      const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+      const whatsappRuntime = resolveWhatsAppBillingConfig();
+      const whatsappCategories = ['RENT_DUE_REMINDER', 'RENT_OVERDUE_REMINDER', 'RENT_REMINDER'];
+      const [usage, transactions, recentDeliveries, orgWhatsappRows, waPricingRules, waUsageRows, waReservationRows, bedRows] = await Promise.all([
         database
           .select({
             id: schema.notificationUsageLedger.id,
@@ -1131,7 +1204,12 @@ export function createAccountRouter(deps: AccountRouterDeps = {}) {
             schema.notificationOutbox,
             eq(schema.notificationUsageLedger.outboxId, schema.notificationOutbox.id)
           )
-          .where(eq(schema.notificationUsageLedger.organizationId, authUser.organizationId))
+          .where(
+            and(
+              eq(schema.notificationUsageLedger.organizationId, authUser.organizationId),
+              ne(schema.notificationUsageLedger.messageCategory, 'SUBSCRIPTION_ALERT')
+            )
+          )
           .orderBy(desc(schema.notificationUsageLedger.recordedAt))
           .limit(100),
         database
@@ -1169,10 +1247,102 @@ export function createAccountRouter(deps: AccountRouterDeps = {}) {
           .from(schema.notificationOutbox)
           .leftJoin(schema.tenants, eq(schema.notificationOutbox.tenantId, schema.tenants.id))
           .leftJoin(schema.invoices, eq(schema.notificationOutbox.invoiceId, schema.invoices.id))
-          .where(eq(schema.notificationOutbox.organizationId, authUser.organizationId))
+          .where(
+            and(
+              eq(schema.notificationOutbox.organizationId, authUser.organizationId),
+              ne(schema.notificationOutbox.notificationType, 'SUBSCRIPTION_ALERT')
+            )
+          )
           .orderBy(desc(schema.notificationOutbox.updatedAt))
           .limit(50),
+        database
+          .select({
+            status: schema.organizationWhatsappConfigs.status,
+            usePlatformFallback: schema.organizationWhatsappConfigs.usePlatformFallback,
+            displayPhoneNumber: schema.organizationWhatsappConfigs.displayPhoneNumber,
+            verifiedName: schema.organizationWhatsappConfigs.verifiedName,
+          })
+          .from(schema.organizationWhatsappConfigs)
+          .where(eq(schema.organizationWhatsappConfigs.organizationId, authUser.organizationId))
+          .limit(1),
+        database
+          .select()
+          .from(schema.notificationPricingRules)
+          .where(
+            and(
+              eq(schema.notificationPricingRules.provider, 'META_WHATSAPP'),
+              eq(schema.notificationPricingRules.channel, 'WHATSAPP'),
+              inArray(schema.notificationPricingRules.messageCategory, whatsappCategories),
+              eq(schema.notificationPricingRules.isActive, true),
+              lte(schema.notificationPricingRules.effectiveFrom, now),
+              or(
+                eq(schema.notificationPricingRules.organizationId, authUser.organizationId),
+                isNull(schema.notificationPricingRules.organizationId)
+              )
+            )
+          ),
+        database
+          .select({ quantity: sql<number>`coalesce(sum(${schema.notificationUsageLedger.unitQuantity}),0)::int` })
+          .from(schema.notificationUsageLedger)
+          .where(
+            and(
+              eq(schema.notificationUsageLedger.organizationId, authUser.organizationId),
+              eq(schema.notificationUsageLedger.channel, 'WHATSAPP'),
+              inArray(schema.notificationUsageLedger.messageCategory, whatsappCategories),
+              gte(schema.notificationUsageLedger.recordedAt, monthStart),
+              sql`${schema.notificationUsageLedger.billingStatus} <> 'WAIVED'`,
+              sql`${schema.notificationUsageLedger.fundingSource} <> 'FREE'`
+            )
+          ),
+        database
+          .select({ quantity: count() })
+          .from(schema.notificationDeliveryReservations)
+          .innerJoin(
+            schema.notificationOutbox,
+            eq(schema.notificationDeliveryReservations.outboxId, schema.notificationOutbox.id)
+          )
+          .leftJoin(
+            schema.notificationUsageLedger,
+            eq(schema.notificationDeliveryReservations.outboxId, schema.notificationUsageLedger.outboxId)
+          )
+          .where(
+            and(
+              eq(schema.notificationDeliveryReservations.organizationId, authUser.organizationId),
+              eq(schema.notificationOutbox.channel, 'WHATSAPP'),
+              inArray(schema.notificationDeliveryReservations.status, ['RESERVED', 'UNKNOWN']),
+              sql`${schema.notificationDeliveryReservations.fundingSource} <> 'FREE'`,
+              gte(schema.notificationDeliveryReservations.createdAt, monthStart),
+              isNull(schema.notificationUsageLedger.id)
+            )
+          ),
+        database
+          .select({ quantity: count() })
+          .from(schema.beds)
+          .where(eq(schema.beds.organizationId, authUser.organizationId)),
       ]);
+      const orgWa = orgWhatsappRows[0] ?? null;
+      const whatsappRoute = resolveWhatsAppSendingRoute({
+        orgConfig: orgWa,
+        platformFallbackAvailable: whatsappRuntime.platformFallbackAvailable,
+      });
+      const waResolution = resolveNotificationPricing({
+        rules: waPricingRules as NotificationPricingCandidate[],
+        organizationId: authUser.organizationId,
+        provider: 'META_WHATSAPP',
+        channel: 'WHATSAPP',
+        messageCategory: 'RENT_DUE_REMINDER',
+        at: now,
+      });
+      const waUsed = Number(waUsageRows[0]?.quantity ?? 0) + Number(waReservationRows[0]?.quantity ?? 0);
+      const waBreakdown = calculateWhatsAppBillingBreakdown({
+        route: whatsappRoute,
+        chargeableCategory: true,
+        quantity: 0,
+        usedThisMonth: waUsed,
+        bedCount: Number(bedRows[0]?.quantity ?? 0),
+        resolution: waResolution,
+        runtimeConfig: whatsappRuntime,
+      });
       const balance = wallet?.balancePaise ?? 0n;
       const reserved = wallet?.reservedBalancePaise ?? 0n;
       const available = balance - reserved;
@@ -1186,6 +1356,22 @@ export function createAccountRouter(deps: AccountRouterDeps = {}) {
           lowBalanceThresholdPaise: String(threshold),
           isLowBalance: available <= threshold,
           status: wallet?.status ?? 'ACTIVE',
+        },
+        whatsappBilling: {
+          sendingRoute: whatsappRoute,
+          metaBillingOwner: waBreakdown.metaBillingOwner,
+          whatsappStatus: orgWa?.status ?? null,
+          connectedPhoneNumber: orgWa?.displayPhoneNumber ?? null,
+          verifiedName: orgWa?.verifiedName ?? null,
+          usePlatformFallback: orgWa?.usePlatformFallback ?? true,
+          breakdown: waBreakdown,
+          metaAllowanceFact: META_WHATSAPP_ALLOWANCE_FACT,
+        },
+        emailPolicy: {
+          monthlyCap: RESEND_FREE_TIER_LIMITS.monthlyCap,
+          dailyCapUtc: RESEND_FREE_TIER_LIMITS.dailyCapUtc,
+          scopeNote: RESEND_FREE_TIER_LIMITS.scopeNote,
+          allowedCategories: ['AUTH_OTP', 'PASSWORD_RESET', 'OWNER_INVITATION', 'TENANT_INVITATION'],
         },
         usage: usage.map((row) => ({
           ...row,
@@ -1238,6 +1424,10 @@ export function createAccountRouter(deps: AccountRouterDeps = {}) {
         'RENT_DUE_REMINDER',
         'RENT_OVERDUE_REMINDER',
         'AUTH_OTP',
+        'PASSWORD_RESET',
+        'OWNER_INVITATION',
+        'TENANT_INVITATION',
+        'SUBSCRIPTION_ALERT',
         'PAYMENT_CONFIRMATION',
         'PAYMENT_STATUS',
         'COMPLAINT_STATUS',
@@ -1248,15 +1438,26 @@ export function createAccountRouter(deps: AccountRouterDeps = {}) {
       quantity: z.number().int().min(1).max(10_000),
     }).strict().safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Choose email or WhatsApp notification category and a quantity from 1 to 10000.' });
+    if (!isEmailChannelAllowedForCategory(parsed.data.channel, parsed.data.messageCategory)) {
+      return res.status(400).json({
+        code: 'EMAIL_CATEGORY_NOT_ALLOWED',
+        error:
+          'Email is reserved strictly for essential authentication, invitation, password-reset, and subscription notices. Use WhatsApp for rent reminders and hostel alerts.',
+      });
+    }
     const at = getNow();
     const provider = parsed.data.channel === 'EMAIL' ? 'RESEND' : 'META_WHATSAPP';
     const monthStart = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), 1));
     const candidateCategories = getCandidatePricingCategories(parsed.data.messageCategory);
-    const usageCategories = parsed.data.messageCategory === 'RENT_REMINDER'
-      ? ['RENT_DUE_REMINDER', 'RENT_OVERDUE_REMINDER', 'RENT_REMINDER']
-      : candidateCategories;
+    const usageCategories =
+      parsed.data.messageCategory === 'RENT_REMINDER' ||
+      parsed.data.messageCategory === 'RENT_DUE_REMINDER' ||
+      parsed.data.messageCategory === 'RENT_OVERDUE_REMINDER'
+        ? ['RENT_DUE_REMINDER', 'RENT_OVERDUE_REMINDER', 'RENT_REMINDER']
+        : candidateCategories;
     try {
-      const [walletRows, rules, usageRows, reservationRows, bedRows, organizationRows] = await Promise.all([
+      const whatsappRuntime = resolveWhatsAppBillingConfig();
+      const [walletRows, rules, usageRows, reservationRows, bedRows, organizationRows, orgWhatsappRows] = await Promise.all([
         db.select({ balancePaise: schema.ownerWallets.balancePaise, reservedBalancePaise: schema.ownerWallets.reservedBalancePaise, status: schema.ownerWallets.status })
           .from(schema.ownerWallets).where(eq(schema.ownerWallets.organizationId, owner.organizationId)).limit(1),
         db.select().from(schema.notificationPricingRules).where(and(
@@ -1273,7 +1474,8 @@ export function createAccountRouter(deps: AccountRouterDeps = {}) {
             eq(schema.notificationUsageLedger.channel, parsed.data.channel),
             inArray(schema.notificationUsageLedger.messageCategory, usageCategories),
             gte(schema.notificationUsageLedger.recordedAt, monthStart),
-            sql`${schema.notificationUsageLedger.billingStatus} <> 'WAIVED'`
+            sql`${schema.notificationUsageLedger.billingStatus} <> 'WAIVED'`,
+            sql`${schema.notificationUsageLedger.fundingSource} <> 'FREE'`
           )),
         db.select({ quantity: count() }).from(schema.notificationDeliveryReservations)
           .innerJoin(schema.notificationOutbox, eq(schema.notificationDeliveryReservations.outboxId, schema.notificationOutbox.id))
@@ -1282,11 +1484,15 @@ export function createAccountRouter(deps: AccountRouterDeps = {}) {
             eq(schema.notificationDeliveryReservations.organizationId, owner.organizationId),
             eq(schema.notificationOutbox.channel, parsed.data.channel),
             inArray(schema.notificationDeliveryReservations.status, ['RESERVED', 'UNKNOWN']),
+            sql`${schema.notificationDeliveryReservations.fundingSource} <> 'FREE'`,
             gte(schema.notificationDeliveryReservations.createdAt, monthStart),
             isNull(schema.notificationUsageLedger.id)
           )),
         db.select({ quantity: count() }).from(schema.beds).where(eq(schema.beds.organizationId, owner.organizationId)),
         db.select({subscriptionStatus:schema.organizations.subscriptionStatus,trialStartedAt:schema.organizations.trialStartedAt,trialEndsAt:schema.organizations.trialEndsAt,pilotEntitlement:schema.organizations.pilotEntitlement,graceEndsAt:schema.organizations.graceEndsAt}).from(schema.organizations).where(eq(schema.organizations.id,owner.organizationId)).limit(1),
+        parsed.data.channel === 'WHATSAPP'
+          ? db.select({ status: schema.organizationWhatsappConfigs.status, usePlatformFallback: schema.organizationWhatsappConfigs.usePlatformFallback }).from(schema.organizationWhatsappConfigs).where(eq(schema.organizationWhatsappConfigs.organizationId, owner.organizationId)).limit(1)
+          : Promise.resolve([]),
       ]);
       const resolution = resolveNotificationPricing({
         rules: rules as NotificationPricingCandidate[],
@@ -1296,6 +1502,27 @@ export function createAccountRouter(deps: AccountRouterDeps = {}) {
         messageCategory: parsed.data.messageCategory,
         at,
       });
+      const whatsappRoute = parsed.data.channel === 'WHATSAPP'
+        ? resolveWhatsAppSendingRoute({
+            orgConfig: orgWhatsappRows[0] ?? null,
+            platformFallbackAvailable: whatsappRuntime.platformFallbackAvailable,
+          })
+        : undefined;
+      const usedThisMonth = whatsappRoute === 'OWNER_WABA'
+        ? 0
+        : Number(usageRows[0]?.quantity ?? 0) + Number(reservationRows[0]?.quantity ?? 0);
+      const bedCount = Number(bedRows[0]?.quantity ?? 0);
+      const breakdown = parsed.data.channel === 'WHATSAPP'
+        ? calculateWhatsAppBillingBreakdown({
+            route: whatsappRoute!,
+            chargeableCategory: isChargeableHostelCategory(parsed.data.channel, parsed.data.messageCategory),
+            quantity: parsed.data.quantity,
+            usedThisMonth,
+            bedCount,
+            resolution,
+            runtimeConfig: whatsappRuntime,
+          })
+        : null;
       const wallet = walletRows[0];
       const availablePaise = wallet ? wallet.balancePaise - wallet.reservedBalancePaise : 0n;
       const estimate = estimateNotificationCampaign({
@@ -1303,11 +1530,24 @@ export function createAccountRouter(deps: AccountRouterDeps = {}) {
         channel: parsed.data.channel,
         messageCategory: parsed.data.messageCategory,
         quantity: parsed.data.quantity,
-        usedThisMonth: Number(usageRows[0]?.quantity ?? 0) + Number(reservationRows[0]?.quantity ?? 0),
-        bedCount: Number(bedRows[0]?.quantity ?? 0),
+        usedThisMonth,
+        bedCount,
         availablePaise,
+        whatsappRoute,
+        envVerifiedAllowancePerMonth: whatsappRuntime.verifiedFreeAllowancePerMonth,
       });
-      if (estimate.kind === 'BLOCKED') return res.status(409).json({ code: estimate.reason, error: 'A confirmed price is not available for this reminder channel.' });
+      if (estimate.kind === 'BLOCKED') {
+        const message = estimate.reason === 'WHATSAPP_NOT_CONNECTED'
+          ? 'WhatsApp is not connected for this hostel and platform fallback is unavailable or disabled.'
+          : estimate.reason === 'EMAIL_CATEGORY_NOT_ALLOWED'
+            ? 'This category is not eligible for Email under M1 policy.'
+            : 'A confirmed price is not available for this reminder channel.';
+        return res.status(409).json({
+          code: estimate.reason,
+          error: message,
+          ...(breakdown ? { breakdown } : {}),
+        });
+      }
       const subscriptionAccessAllowed = subscriptionAllowsPaidNotificationCharge(estimate.estimatedWalletDeductionPaise,organizationRows[0]??null,at);
       const canProceed = estimate.canProceed && (!wallet || wallet.status === 'ACTIVE') && subscriptionAccessAllowed;
       return res.json({
@@ -1321,6 +1561,7 @@ export function createAccountRouter(deps: AccountRouterDeps = {}) {
         canProceed,
         subscriptionAccessAllowed,
         walletStatus: wallet?.status ?? 'ACTIVE',
+        ...(breakdown ? { breakdown } : {}),
         previewOnly: true,
       });
     } catch (error) {

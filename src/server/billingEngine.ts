@@ -9,6 +9,7 @@ import {
   reconcileInvoiceWithPayments,
 } from '../lib/billing.ts';
 import { isLogbookAutomationActive } from './logbookSetupPolicy.ts';
+import { isActiveHostelProperty } from './historicalLogbookPolicy.ts';
 import { getTenantsWithExistingBillingCoverage } from './billingEnginePolicy.ts';
 
 type DbExecutor = Pick<typeof db, 'select' | 'insert' | 'update'>;
@@ -59,9 +60,9 @@ export async function runBillingCycleForOrg(
 
   const allowedIds = params.targetPropertyIds
     ? orgProps
-        .filter((p) => isLogbookAutomationActive(p) && params.targetPropertyIds!.includes(p.id))
+        .filter((p) => isActiveHostelProperty(p) && isLogbookAutomationActive(p) && params.targetPropertyIds!.includes(p.id))
         .map((p) => p.id)
-    : orgProps.filter(isLogbookAutomationActive).map((p) => p.id);
+    : orgProps.filter((p) => isActiveHostelProperty(p) && isLogbookAutomationActive(p)).map((p) => p.id);
 
   if (allowedIds.length === 0) {
     return { createdCount: 0, updatedOverdueCount: 0 };
@@ -76,6 +77,7 @@ export async function runBillingCycleForOrg(
         and(
           eq(schema.tenants.organizationId, org.id),
           inArray(schema.tenants.propertyId, allowedIds),
+          eq(schema.tenants.recordSource, 'LIVE'),
           isNull(schema.tenants.deletedAt)
         )
       ),
@@ -208,7 +210,7 @@ export async function runBillingCycleForOrg(
   let createdCount = 0;
 
   for (const tenant of activeTenants) {
-    if (tenant.status === 'LEFT' || existingTenantIds.has(tenant.id)) continue;
+    if (tenant.status === 'LEFT' || tenant.monthlyRent === null || existingTenantIds.has(tenant.id)) continue;
 
     const prop = propMap.get(tenant.propertyId);
     if (!prop) continue;

@@ -1,6 +1,6 @@
 # Resend Transactional Email Setup
 
-PGMantra uses [Resend](https://resend.com) as the primary provider for transactional emails (invitations, account verification, password resets, rent reminders, and outbox notifications).
+PGMantra uses [Resend](https://resend.com) strictly for **essential account, authentication, activation, password-reset, and account security emails** (`AUTH_OTP`, `PASSWORD_RESET`, `OWNER_INVITATION`, `TENANT_INVITATION`). Subscription billing notifications (receipts, failures, renewal reminders, expiry warnings) use PGMantra's official WhatsApp Business Account; routine rent reminders, receipts, admissions, and complaint notices run through WhatsApp and In-App notifications instead, keeping email delivery fast and within Resend Free limits (**3,000 emails/month** and **100 emails/day UTC cap**).
 
 ## 1. Environment Variables
 
@@ -33,8 +33,10 @@ Set these variables in the runtime environment (never commit real secrets):
    - `email.sent`
    - `email.delivered`
    - `email.opened`
+   - `email.delivery_delayed`
    - `email.bounced`
    - `email.complained`
+   - `email.suppressed`
    - `email.failed`
 3. Copy the Svix signing secret (`whsec_...`) into `RESEND_WEBHOOK_SECRET`.
 4. Requests are verified using Svix HMAC-SHA256 headers (`svix-id`, `svix-timestamp`, `svix-signature`) with a 5-minute replay window before updating matching `notification_outbox` records by `(channel = 'EMAIL', provider_message_id)`.

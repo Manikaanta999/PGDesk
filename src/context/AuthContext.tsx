@@ -31,6 +31,11 @@ export interface SessionOrg {
   gstin?: string;
   gstRatePct?: number;
   planTier?: string;
+  commercialClassification?: string;
+  subscriptionStatus?: string;
+  pilotEntitlement?: boolean;
+  trialStartedAt?: string | null;
+  trialEndsAt?: string | null;
   billingDayDefault: number;
   dueDaysAfterInvoice: number;
   lateFeePerDay: number;

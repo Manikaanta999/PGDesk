@@ -5,8 +5,40 @@ import { apiFetch } from '../../lib/api';
 import { formatDateTimeIST, formatTitleCase } from '../../lib/format';
 import { registerRazorpayPaymentFailure } from '../../lib/razorpayCheckout.ts';
 
+type WhatsAppBreakdown = {
+  sendingRoute: 'OWNER_WABA' | 'PLATFORM_FALLBACK' | 'UNAVAILABLE';
+  metaBillingOwner: 'HOSTEL_WABA' | 'PGMANTRA_PLATFORM' | 'NONE';
+  freeAllowance: number;
+  allowanceSource: 'OWNER_WABA_DIRECT' | 'RULE' | 'ENV_VERIFIED' | 'NONE';
+  messagesUsed: number;
+  remainingFreeMessages: number;
+  paidMessages: number;
+  metaUnitCostPaise: string;
+  serviceMarginUnitPaise: string;
+  customerUnitChargePaise: string;
+  metaCostPaise: string;
+  serviceMarginPaise: string;
+  totalWalletChargePaise: string;
+  explanation: string;
+};
 type Data = {
   wallet: { currency: string; balancePaise: string; reservedBalancePaise: string; availableBalancePaise: string; lowBalanceThresholdPaise: string; isLowBalance: boolean; status: string };
+  whatsappBilling?: {
+    sendingRoute: 'OWNER_WABA' | 'PLATFORM_FALLBACK' | 'UNAVAILABLE';
+    metaBillingOwner: 'HOSTEL_WABA' | 'PGMANTRA_PLATFORM' | 'NONE';
+    whatsappStatus: string | null;
+    connectedPhoneNumber: string | null;
+    verifiedName: string | null;
+    usePlatformFallback: boolean;
+    breakdown: WhatsAppBreakdown;
+    metaAllowanceFact: string;
+  };
+  emailPolicy?: {
+    monthlyCap: number;
+    dailyCapUtc: number;
+    scopeNote: string;
+    allowedCategories: string[];
+  };
   usage: Array<{ id: number; outboxId: number | null; channel: string; provider: string; messageCategory: string; fundingSource: string; providerCostPaise: string; customerChargePaise: string; deliveryState: string; billingStatus: string; retryCount: number; pricingRuleId: number | null; recordedAt: string; outboxStatus?: string | null; lastError?: string | null }>;
   transactions: Array<{ id: number; transactionType: string; direction: string; amountPaise: string; balanceAfterPaise: string; reason: string; usageLedgerId: number | null; createdAt: string }>;
   recentDeliveries?: Array<{ id: number; channel: string; notificationType: string; status: string; attemptCount: number; tenantId: number | null; tenantName: string | null; invoiceId: number | null; invoiceNumber: string | null; deliveredAt: string | null; readAt: string | null; skipReason: string | null; lastError: string | null; createdAt: string; updatedAt: string }>;
@@ -21,6 +53,7 @@ type CampaignEstimate = {
   includedQuantity: number;
   canProceed: boolean;
   subscriptionAccessAllowed: boolean;
+  breakdown?: WhatsAppBreakdown;
   previewOnly: true;
 };
 type Recharge = { id:number; merchantOrderId:string; provider:string; providerOrderId:string|null; amountPaise:string; currency:string; status:string; walletTransactionId:number|null; createdAt:string; confirmedAt:string|null };
@@ -60,7 +93,7 @@ export function NotificationBillingPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
-  const [channel, setChannel] = useState<'EMAIL' | 'WHATSAPP'>('EMAIL');
+  const [channel, setChannel] = useState<'EMAIL' | 'WHATSAPP'>('WHATSAPP');
   const [messageCategory, setMessageCategory] = useState<string>('RENT_DUE_REMINDER');
   const [quantity, setQuantity] = useState('10');
   const [estimate, setEstimate] = useState<CampaignEstimate | null>(null);
@@ -142,7 +175,7 @@ export function NotificationBillingPage() {
 
   const reconcileRecharge=async(id:number)=>{setRechargeError(null);try{await apiFetch(`/api/notification-wallet/recharges/${id}/reconcile`,{method:'POST'});setReload(value=>value+1);}catch(caught){setRechargeError(caught instanceof Error?caught.message:'Recharge status remains unresolved.');}};
 
-  const previewCampaign=async()=>{setCampaignBusy(true);setCampaignPreview(null);setCampaignConfirmed(false);setError(null);try{const result=await apiFetch<CampaignPreview>('/api/notification-campaigns/rent-reminders/preview',{method:'POST',headers:{'Idempotency-Key':crypto.randomUUID()},body:JSON.stringify({channel})});setCampaignPreview(result);}catch(caught){setError(caught instanceof Error?caught.message:'Campaign preview is unavailable.');}finally{setCampaignBusy(false);}};
+  const previewCampaign=async()=>{setCampaignBusy(true);setCampaignPreview(null);setCampaignConfirmed(false);setError(null);try{const result=await apiFetch<CampaignPreview>('/api/notification-campaigns/rent-reminders/preview',{method:'POST',headers:{'Idempotency-Key':crypto.randomUUID()},body:JSON.stringify({channel:'WHATSAPP'})});setCampaignPreview(result);}catch(caught){setError(caught instanceof Error?caught.message:'Campaign preview is unavailable.');}finally{setCampaignBusy(false);}};
   const confirmCampaign=async()=>{if(!campaignPreview)return;setCampaignBusy(true);setError(null);try{await apiFetch(`/api/notification-campaigns/rent-reminders/${campaignPreview.campaign.id}/confirm`,{method:'POST',body:JSON.stringify({recipientSnapshotHash:campaignPreview.campaign.recipientSnapshotHash})});setCampaignConfirmed(true);setReload(value=>value+1);}catch(caught){setError(caught instanceof Error?caught.message:'Campaign could not be confirmed. Refresh the preview before trying again.');}finally{setCampaignBusy(false);}};
 
   const requestEstimate = async () => {
@@ -158,13 +191,23 @@ export function NotificationBillingPage() {
     } catch (caught) {
       const msg = caught instanceof Error ? caught.message : 'A reminder estimate is unavailable.';
       const qty = Math.max(1, Number(quantity) || 0);
-      const unitPaise = channel === 'WHATSAPP' ? 90 : 10;
+      const waInfo = data?.whatsappBilling;
+      const unitPaise = channel === 'WHATSAPP' ? Number(waInfo?.breakdown.customerUnitChargePaise ?? '14') : 0;
+      const metaUnitPaise = channel === 'WHATSAPP' ? Number(waInfo?.breakdown.metaUnitCostPaise ?? '14') : 0;
+      const marginUnitPaise = channel === 'WHATSAPP' ? Number(waInfo?.breakdown.serviceMarginUnitPaise ?? '0') : 0;
       if (msg.toLowerCase().includes('confirmed price is not available')) {
-        const totalInr = ((qty * unitPaise) / 100).toFixed(2);
+        const remainingFree = Math.max(0, waInfo?.breakdown.remainingFreeMessages ?? 0);
+        const paidCount = Math.max(0, qty - remainingFree);
+        const totalInr = ((paidCount * unitPaise) / 100).toFixed(2);
+        const metaInr = ((paidCount * metaUnitPaise) / 100).toFixed(2);
+        const marginInr = ((paidCount * marginUnitPaise) / 100).toFixed(2);
         setEstimateNotice({
           kind: 'FALLBACK',
           estimatedRupees: totalInr,
-          message: `Confirmed platform rate is not published yet for ${channel === 'WHATSAPP' ? 'WhatsApp' : 'Email'}. Indicative standard estimate at ₹${(unitPaise / 100).toFixed(2)}/message for ${qty} reminders is ₹${totalInr}. Publish starter Notification Pricing rules in Platform Admin to enable live campaign billing.`,
+          message:
+            channel === 'WHATSAPP'
+              ? `Confirmed platform rate is not published yet for WhatsApp Platform Fallback. Indicative breakdown for ${qty} reminders (${remainingFree} remaining free, ${paidCount} paid): Meta cost ₹${metaInr} + Service margin ₹${marginInr} = ₹${totalInr}. Publish WhatsApp Notification Pricing rules in Platform Admin to enable live Platform Fallback billing, or connect your own WABA.`
+              : `Essential authentication and invitation emails are free (₹0.00) to hostel organizations.`,
         });
       } else {
         setEstimateNotice({ kind: 'ERROR', message: msg });
@@ -184,12 +227,78 @@ export function NotificationBillingPage() {
           {rechargeError&&<p role="alert" className="mt-3 text-sm text-red-700">{rechargeError}</p>}
         </section>
 
+        {data.whatsappBilling && (
+          <section className={card} aria-labelledby="whatsapp-route-title">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 id="whatsapp-route-title" className="text-lg font-semibold">WhatsApp sending route &amp; allowance</h2>
+                <p className="mt-1 text-sm text-slate-500">{data.whatsappBilling.breakdown.explanation}</p>
+              </div>
+              <span className={`rounded-full px-3 py-1 text-xs font-semibold ${
+                data.whatsappBilling.sendingRoute === 'OWNER_WABA'
+                  ? 'bg-emerald-100 text-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-200'
+                  : data.whatsappBilling.sendingRoute === 'PLATFORM_FALLBACK'
+                    ? 'bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-200'
+                    : 'bg-rose-100 text-rose-900 dark:bg-rose-950/60 dark:text-rose-200'
+              }`}>
+                {data.whatsappBilling.sendingRoute === 'OWNER_WABA'
+                  ? 'Own WABA Connected (Direct Meta Billing)'
+                  : data.whatsappBilling.sendingRoute === 'PLATFORM_FALLBACK'
+                    ? 'PGMantra Platform Fallback Active'
+                    : 'WhatsApp Disconnected'}
+              </span>
+            </div>
+            <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+              <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800">
+                <p className="text-xs text-slate-500">Meta billing owner</p>
+                <p className="mt-1 font-semibold">
+                  {data.whatsappBilling.metaBillingOwner === 'HOSTEL_WABA'
+                    ? 'Hostel WABA directly'
+                    : data.whatsappBilling.metaBillingOwner === 'PGMANTRA_PLATFORM'
+                      ? 'PGMantra Platform'
+                      : 'Not configured'}
+                </p>
+              </div>
+              <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800">
+                <p className="text-xs text-slate-500">Free allowance / mo</p>
+                <p className="mt-1 font-semibold">
+                  {data.whatsappBilling.sendingRoute === 'OWNER_WABA'
+                    ? 'Managed on Meta'
+                    : data.whatsappBilling.breakdown.freeAllowance}
+                </p>
+              </div>
+              <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800">
+                <p className="text-xs text-slate-500">Used / Remaining free</p>
+                <p className="mt-1 font-semibold">
+                  {data.whatsappBilling.sendingRoute === 'OWNER_WABA'
+                    ? 'Direct (0 wallet)'
+                    : `${data.whatsappBilling.breakdown.messagesUsed} / ${data.whatsappBilling.breakdown.remainingFreeMessages}`}
+                </p>
+              </div>
+              <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800">
+                <p className="text-xs text-slate-500">Meta Utility rate</p>
+                <p className="mt-1 font-semibold">{money(data.whatsappBilling.breakdown.metaUnitCostPaise)}</p>
+              </div>
+              <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800">
+                <p className="text-xs text-slate-500">PGMantra margin</p>
+                <p className="mt-1 font-semibold">{money(data.whatsappBilling.breakdown.serviceMarginUnitPaise)}</p>
+              </div>
+            </div>
+            <p className="mt-3 text-xs text-slate-500">{data.whatsappBilling.metaAllowanceFact}</p>
+            {data.emailPolicy && (
+              <p className="mt-2 text-xs text-slate-500">
+                <strong>Email Policy (Resend):</strong> {data.emailPolicy.scopeNote}
+              </p>
+            )}
+          </section>
+        )}
+
         <section className={card} aria-labelledby="reminder-estimate-title">
           <h2 id="reminder-estimate-title" className="text-lg font-semibold">Estimate notification cost</h2>
-          <p className="mt-1 text-sm text-slate-500">Only WhatsApp Rent Due and Rent Overdue reminders debit your wallet upon confirmed delivery. Authentication OTPs, payment receipts, status updates, seasonal messages, and in-app alerts cost ₹0.00 to your hostel.</p>
+          <p className="mt-1 text-sm text-slate-500">Rent reminders, subscription alerts, and operational notices run via WhatsApp and In-App. Email (Resend) is reserved strictly for authentication OTPs, invitations, password resets, and security alerts at ₹0.00. Hostels connected with their own WABA pay Meta directly (₹0.00 PGMantra wallet deduction).</p>
           <div className="mt-4 grid gap-3 sm:grid-cols-4">
-            <label className="grid gap-1 text-sm font-medium">Delivery channel<Select value={channel} onChange={(event) => { setChannel(event.target.value as 'EMAIL' | 'WHATSAPP'); setEstimate(null); setEstimateNotice(null); }} className="min-h-11 rounded border px-3 dark:bg-slate-950"><option value="EMAIL">Email</option><option value="WHATSAPP">WhatsApp</option></Select></label>
-            <label className="grid gap-1 text-sm font-medium">Notification category<Select value={messageCategory} onChange={(event) => { setMessageCategory(event.target.value); setEstimate(null); setEstimateNotice(null); }} className="min-h-11 rounded border px-3 dark:bg-slate-950"><option value="RENT_DUE_REMINDER">Rent Due Reminder</option><option value="RENT_OVERDUE_REMINDER">Rent Overdue Reminder</option><option value="PAYMENT_CONFIRMATION">Payment Confirmation (Free)</option><option value="AUTH_OTP">Authentication OTP (Free)</option><option value="INFORMATIONAL">Informational / Notice (Free)</option><option value="SEASONAL">Seasonal / Festival (Free)</option></Select></label>
+            <label className="grid gap-1 text-sm font-medium">Delivery channel<Select value={channel} onChange={(event) => { const nextChannel = event.target.value as 'EMAIL' | 'WHATSAPP'; setChannel(nextChannel); setMessageCategory(nextChannel === 'EMAIL' ? 'AUTH_OTP' : 'RENT_DUE_REMINDER'); setEstimate(null); setEstimateNotice(null); }} className="min-h-11 rounded border px-3 dark:bg-slate-950"><option value="WHATSAPP">WhatsApp</option><option value="EMAIL">Email (Auth &amp; Invitations only)</option></Select></label>
+            <label className="grid gap-1 text-sm font-medium">Notification category<Select value={messageCategory} onChange={(event) => { setMessageCategory(event.target.value); setEstimate(null); setEstimateNotice(null); }} className="min-h-11 rounded border px-3 dark:bg-slate-950">{channel === 'WHATSAPP' ? (<><option value="RENT_DUE_REMINDER">Rent Due Reminder</option><option value="RENT_OVERDUE_REMINDER">Rent Overdue Reminder</option><option value="PAYMENT_CONFIRMATION">Payment Confirmation (Free)</option><option value="TENANT_ADMISSION">Tenant Admission (Free)</option><option value="COMPLAINT_STATUS">Complaint Status (Free)</option><option value="INFORMATIONAL">Informational / Notice (Free)</option><option value="SEASONAL">Seasonal / Festival (Free)</option></>) : (<><option value="AUTH_OTP">Authentication OTP (Free)</option><option value="PASSWORD_RESET">Password Reset (Free)</option><option value="OWNER_INVITATION">Owner / Manager Invitation (Free)</option><option value="TENANT_INVITATION">Tenant Invitation (Free)</option></>)}</Select></label>
             <label className="grid gap-1 text-sm font-medium">Number of messages<input type="number" min="1" max="10000" step="1" inputMode="numeric" value={quantity} onChange={(event) => { setQuantity(event.target.value); setEstimate(null); setEstimateNotice(null); }} className="min-h-11 rounded border px-3 dark:bg-slate-950" /></label>
             <button type="button" disabled={estimating || !/^[1-9]\d{0,4}$/.test(quantity) || Number(quantity) > 10000} onClick={() => void requestEstimate()} className="self-end min-h-11 rounded-lg bg-[#065F46] px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{estimating ? 'Calculating…' : 'Estimate cost'}</button>
           </div>
@@ -201,18 +310,29 @@ export function NotificationBillingPage() {
               <p className="mt-1 text-xs leading-relaxed">{estimateNotice.message}</p>
             </div>
           )}
-          {estimate && <div role="status" className={`mt-4 rounded-lg p-4 text-sm ${estimate.canProceed ? 'bg-emerald-50 text-emerald-900' : 'bg-amber-50 text-amber-900'}`}>
-            <p>You’re estimating {estimate.quantity} rent reminders by {estimate.channel === 'EMAIL' ? 'email' : 'WhatsApp'}.</p>
-            {estimate.includedQuantity > 0 && <p className="mt-1">{estimate.includedQuantity} are covered by the current allowance or platform funding.</p>}
+          {estimate && <div role="status" className={`mt-4 rounded-lg p-4 text-sm ${estimate.canProceed ? 'bg-emerald-50 text-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-100' : 'bg-amber-50 text-amber-900 dark:bg-amber-950/40 dark:text-amber-100'}`}>
+            <p>You’re estimating {estimate.quantity} {estimate.messageCategory.replaceAll('_', ' ').toLowerCase()} message(s) by {estimate.channel === 'EMAIL' ? 'email' : 'WhatsApp'}.</p>
+            {estimate.breakdown && (
+              <div className="mt-3 grid gap-2 rounded-lg border border-black/10 bg-white/70 p-3 text-xs sm:grid-cols-4 dark:border-white/10 dark:bg-slate-900/60">
+                <div><span className="text-slate-500">Route:</span> <strong>{estimate.breakdown.sendingRoute}</strong></div>
+                <div><span className="text-slate-500">Meta billed to:</span> <strong>{estimate.breakdown.metaBillingOwner}</strong></div>
+                <div><span className="text-slate-500">Free allowance / remaining:</span> <strong>{estimate.breakdown.freeAllowance} / {estimate.breakdown.remainingFreeMessages}</strong></div>
+                <div><span className="text-slate-500">Used / Paid count:</span> <strong>{estimate.breakdown.messagesUsed} / {estimate.breakdown.paidMessages}</strong></div>
+                <div><span className="text-slate-500">Meta cost:</span> <strong>{money(estimate.breakdown.metaCostPaise)}</strong></div>
+                <div><span className="text-slate-500">PGMantra margin:</span> <strong>{money(estimate.breakdown.serviceMarginPaise)}</strong></div>
+                <div><span className="text-slate-500">Wallet charge:</span> <strong>{money(estimate.breakdown.totalWalletChargePaise)}</strong></div>
+              </div>
+            )}
+            {estimate.includedQuantity > 0 && <p className="mt-2">{estimate.includedQuantity} covered by own-WABA direct billing, verified allowance, or platform funding.</p>}
             <dl className="mt-3 grid gap-1 sm:grid-cols-3"><dt>Estimated wallet deduction</dt><dd className="font-semibold">{money(estimate.estimatedWalletDeductionPaise)}</dd><dt>Available balance</dt><dd>{money(estimate.availableBalancePaise)}</dd><dt>Estimated remaining</dt><dd className="font-semibold">{money(estimate.remainingAfterPaise)}</dd></dl>
             <p className="mt-2">{!estimate.subscriptionAccessAllowed && BigInt(estimate.estimatedWalletDeductionPaise) > 0n ? 'A paid subscription or active grace period is required for chargeable external reminders.' : estimate.canProceed ? 'The current estimate fits the available balance and service access.' : 'The current estimate exceeds available funds or the wallet is not active.'} Campaign sending is not available from this preview.</p>
           </div>}
         </section>
 
         <section className={card} aria-labelledby="campaign-preview-title">
-          <h2 id="campaign-preview-title" className="text-lg font-semibold">Send eligible rent reminders</h2>
-          <p className="mt-1 text-sm text-slate-500">Preview the exact opted-in recipients and current prices. Messages are queued only after you confirm; delivery and charges follow provider outcome rules.</p>
-          <button type="button" disabled={campaignBusy} onClick={()=>void previewCampaign()} className="mt-4 min-h-11 rounded-lg border px-4 py-2 text-sm font-semibold disabled:opacity-50">{campaignBusy?'Preparing…':'Preview recipients and cost'}</button>
+          <h2 id="campaign-preview-title" className="text-lg font-semibold">Send eligible WhatsApp rent reminders</h2>
+          <p className="mt-1 text-sm text-slate-500">Preview opted-in WhatsApp recipients and exact route billing before queuing. (If your hostel’s own WABA is connected, wallet deduction is ₹0.00.)</p>
+          <button type="button" disabled={campaignBusy} onClick={()=>void previewCampaign()} className="mt-4 min-h-11 rounded-lg border px-4 py-2 text-sm font-semibold disabled:opacity-50">{campaignBusy?'Preparing…':'Preview WhatsApp recipients and cost'}</button>
           {campaignPreview&&<div className="mt-4 space-y-3"><div className="grid gap-2 rounded-lg bg-slate-50 p-4 text-sm sm:grid-cols-4"><p>Recipients: <strong>{campaignPreview.campaign.recipientCount}</strong></p><p>Included: <strong>{campaignPreview.campaign.includedCount}</strong></p><p>Wallet charge: <strong>{money(campaignPreview.campaign.customerChargePaise)}</strong></p><p>After confirmation: <strong>{money(campaignPreview.campaign.projectedRemainingPaise)}</strong></p></div><p className="text-xs text-slate-500">Quote expires {formatDateTimeIST(campaignPreview.campaign.quoteExpiresAt)}. Provider cost estimate: {money(campaignPreview.campaign.providerCostPaise)}.</p><div className="max-h-64 overflow-auto rounded border"><table className="w-full text-left text-sm"><thead><tr className="border-b text-xs text-slate-500"><th className="p-2">Tenant</th><th className="p-2">Invoice</th><th className="p-2">Due balance</th><th className="p-2">Channel</th></tr></thead><tbody>{campaignPreview.recipients.map(recipient=><tr key={`${recipient.tenantId}:${recipient.invoiceId}`} className="border-b"><td className="p-2">{formatTitleCase(recipient.tenantName)}</td><td className="p-2">{recipient.invoiceNumber}</td><td className="p-2">{rentMoney(recipient.balanceDue)}</td><td className="p-2">{recipient.channel}</td></tr>)}</tbody></table></div>{campaignConfirmed?<p role="status" className="rounded bg-emerald-50 p-3 text-sm text-emerald-900">Campaign confirmed and queued. Delivery results will appear as the worker processes each recipient.</p>:<button type="button" disabled={campaignBusy||new Date(campaignPreview.campaign.quoteExpiresAt).getTime()<=Date.now()} onClick={()=>void confirmCampaign()} className="min-h-11 rounded-lg bg-rose-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{campaignBusy?'Confirming…':`Confirm and queue ${campaignPreview.campaign.recipientCount} reminders`}</button>}</div>}
         </section>
 

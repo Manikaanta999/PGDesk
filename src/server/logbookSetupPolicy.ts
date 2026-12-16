@@ -12,7 +12,11 @@ export function isLogbookAutomationActive(property: {
   automationEnabled: boolean;
   logbookActivatedAt: Date | null;
   logbookActivatedByUserId: number | null;
+  recordStatus?: string | null;
+  deletedAt?: Date | string | null;
 }): boolean {
+  if (property.deletedAt !== null && property.deletedAt !== undefined) return false;
+  if ((property.recordStatus ?? 'ACTIVE').toUpperCase() !== 'ACTIVE') return false;
   return Boolean(
     property.automationEnabled &&
       property.logbookActivatedAt &&

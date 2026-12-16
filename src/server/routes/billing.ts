@@ -24,6 +24,26 @@ import { logServerError } from '../safeLogger.ts';
 import { runBillingCycleForOrg } from '../billingEngine.ts';
 import { requiresPastBillingPeriodConfirmation } from '../billingEnginePolicy.ts';
 import { isLogbookAutomationActive } from '../logbookSetupPolicy.ts';
+import {
+  excludeHistoricalBillingRecords,
+  isActiveHostelProperty,
+  isHistoricalTenantRecord,
+} from '../historicalLogbookPolicy.ts';
+import { enqueueOutboxNotificationSafe } from '../transactionalOutbox.ts';
+import { processNotificationOutbox } from '../notifications.ts';
+import {
+  buildPaymentReceiptBreakdown,
+  buildPaymentReceiptNotificationContent,
+  getIstTodayYmd,
+  isReceiptInFlight,
+  isReceiptSentOrDelivered,
+  loadWhatsappReceiptOutboxMap,
+  mapOutboxRowToWhatsappReceipt,
+  normalizeReceiptOutboxStatus,
+  paymentReceiptOutboxKey,
+  type OutboxReceiptRowLike,
+  type WhatsappReceiptStatusSummary,
+} from '../paymentReceiptHelpers.ts';
 
 class BillingHttpError extends Error {
   status: number;
@@ -35,7 +55,9 @@ class BillingHttpError extends Error {
 
 export const billingRouter = Router();
 
-billingRouter.get('/invoices', requireAuth, requireRole('OWNER', 'MANAGER'), async (req: AuthRequest, res) => {
+export function createGetBillingInvoicesHandler(deps: { database?: typeof db } = {}) {
+  const database = deps.database ?? db;
+  return async (req: AuthRequest, res: Response) => {
   try {
     const user = req.user!;
     const page = Math.max(1, Number(req.query.page || 1));
@@ -44,10 +66,11 @@ billingRouter.get('/invoices', requireAuth, requireRole('OWNER', 'MANAGER'), asy
     const monthFilter = String(req.query.month || '').trim();
     const search = String(req.query.search || '').trim().toLowerCase();
 
-    const orgProps = await db
+    const rawOrgProps = await database
       .select()
       .from(schema.properties)
       .where(and(eq(schema.properties.organizationId, user.organizationId), isNull(schema.properties.deletedAt)));
+    const orgProps = rawOrgProps.filter(isActiveHostelProperty);
 
     const allowedIds = getAllowedPropertyIds(user, orgProps.map((p) => p.id));
     const propertyFilter = resolvePropertyFilter(req.query.propertyId, allowedIds);
@@ -71,7 +94,7 @@ billingRouter.get('/invoices', requireAuth, requireRole('OWNER', 'MANAGER'), asy
     }
 
     const [allInvoices, allTenants, allBeds, allRooms, allPayments, orgRows] = await Promise.all([
-      db
+      database
         .select()
         .from(schema.invoices)
         .where(
@@ -81,7 +104,7 @@ billingRouter.get('/invoices', requireAuth, requireRole('OWNER', 'MANAGER'), asy
           )
         )
         .orderBy(desc(schema.invoices.periodYear), desc(schema.invoices.periodMonth), desc(schema.invoices.id)),
-      db
+      database
         .select()
         .from(schema.tenants)
         .where(
@@ -90,7 +113,7 @@ billingRouter.get('/invoices', requireAuth, requireRole('OWNER', 'MANAGER'), asy
             inArray(schema.tenants.propertyId, allowedIds)
           )
         ),
-      db
+      database
         .select()
         .from(schema.beds)
         .where(
@@ -99,7 +122,7 @@ billingRouter.get('/invoices', requireAuth, requireRole('OWNER', 'MANAGER'), asy
             inArray(schema.beds.propertyId, allowedIds)
           )
         ),
-      db
+      database
         .select()
         .from(schema.rooms)
         .where(
@@ -108,7 +131,7 @@ billingRouter.get('/invoices', requireAuth, requireRole('OWNER', 'MANAGER'), asy
             inArray(schema.rooms.propertyId, allowedIds)
           )
         ),
-      db
+      database
         .select()
         .from(schema.payments)
         .where(
@@ -116,7 +139,7 @@ billingRouter.get('/invoices', requireAuth, requireRole('OWNER', 'MANAGER'), asy
             eq(schema.payments.organizationId, user.organizationId),
             inArray(
               schema.payments.invoiceId,
-              db
+              database
                 .select({ id: schema.invoices.id })
                 .from(schema.invoices)
                 .where(
@@ -129,19 +152,25 @@ billingRouter.get('/invoices', requireAuth, requireRole('OWNER', 'MANAGER'), asy
           )
         )
         .orderBy(desc(schema.payments.createdAt)),
-      db.select().from(schema.organizations).where(eq(schema.organizations.id, user.organizationId)).limit(1),
+      database.select().from(schema.organizations).where(eq(schema.organizations.id, user.organizationId)).limit(1),
     ]);
+
+    const { liveInvoices, livePayments } = excludeHistoricalBillingRecords({
+      tenants: allTenants,
+      invoices: allInvoices,
+      payments: allPayments,
+    });
 
     const tenantMap = new Map(allTenants.map((t) => [t.id, t]));
     const propMap = new Map(orgProps.filter((p) => allowedIds.includes(p.id)).map((p) => [p.id, p]));
     const bedMap = new Map(allBeds.map((b) => [b.id, b]));
     const roomMap = new Map(allRooms.map((r) => [r.id, r]));
     const org = orgRows[0];
-    const todayStr = new Date().toISOString().slice(0, 10);
-    const originalPaymentIds = allPayments.filter((payment) => payment.source !== 'REVERSAL').map((payment) => payment.id);
-    const reversalRows =
+    const todayStr = getIstTodayYmd();
+    const originalPaymentIds = livePayments.filter((payment) => payment.source !== 'REVERSAL').map((payment) => payment.id);
+    const [reversalRows, receiptOutboxMap] = await Promise.all([
       originalPaymentIds.length > 0
-        ? await db
+        ? database
             .select({ originalPaymentId: schema.paymentReversals.originalPaymentId })
             .from(schema.paymentReversals)
             .where(
@@ -150,18 +179,20 @@ billingRouter.get('/invoices', requireAuth, requireRole('OWNER', 'MANAGER'), asy
                 inArray(schema.paymentReversals.originalPaymentId, originalPaymentIds)
               )
             )
-        : [];
+        : Promise.resolve([]),
+      loadWhatsappReceiptOutboxMap(database, user.organizationId, originalPaymentIds),
+    ]);
     const reversedPaymentIds = new Set(reversalRows.map((row) => row.originalPaymentId));
 
-    const paymentsByInvoice = new Map<number, typeof allPayments>();
-    for (const p of allPayments) {
+    const paymentsByInvoice = new Map<number, typeof livePayments>();
+    for (const p of livePayments) {
       const arr = paymentsByInvoice.get(p.invoiceId) ?? [];
       arr.push(p);
       paymentsByInvoice.set(p.invoiceId, arr);
     }
 
     const monthOptionsMap = new Map<string, string>();
-    for (const inv of allInvoices) {
+    for (const inv of liveInvoices) {
       const key = `${inv.periodYear}-${String(inv.periodMonth).padStart(2, '0')}`;
       if (!monthOptionsMap.has(key)) {
         monthOptionsMap.set(key, formatMonthYear(inv.periodMonth, inv.periodYear));
@@ -171,7 +202,7 @@ billingRouter.get('/invoices', requireAuth, requireRole('OWNER', 'MANAGER'), asy
       .sort((a, b) => b[0].localeCompare(a[0]))
       .map(([key, label]) => ({ key, label }));
 
-    let rows = allInvoices.map((inv) => {
+    let rows = liveInvoices.map((inv) => {
       const tenant = tenantMap.get(inv.tenantId);
       const prop = propMap.get(inv.propertyId);
       const bed = tenant?.bedId ? bedMap.get(tenant.bedId) : undefined;
@@ -186,9 +217,27 @@ billingRouter.get('/invoices', requireAuth, requireRole('OWNER', 'MANAGER'), asy
         approvedPaymentCount: reconciled.approvedCount,
         payments: invPayments
           .filter((p) => p.approvalStatus === 'APPROVED')
-          .map((payment) => ({ ...payment, isReversed: reversedPaymentIds.has(payment.id) })),
+          .map((payment) => {
+            const isReversed = reversedPaymentIds.has(payment.id);
+            return {
+              ...payment,
+              isReversed,
+              whatsappReceipt: mapOutboxRowToWhatsappReceipt({
+                paymentId: payment.id,
+                source: payment.source,
+                approvalStatus: payment.approvalStatus,
+                isReversed,
+                outboxRow: receiptOutboxMap.get(payment.id) ?? null,
+                tenantPhone: tenant?.phone ?? null,
+                whatsappConsent: tenant?.whatsappNotificationConsent ?? false,
+                whatsappOptOutAt: tenant?.whatsappNotificationOptOutAt ?? null,
+              }),
+            };
+          }),
         tenantName: tenant?.name || 'Resident',
         tenantPhone: tenant?.phone || '',
+        whatsappNotificationConsent: Boolean(tenant?.whatsappNotificationConsent),
+        whatsappOptedOut: Boolean(tenant?.whatsappNotificationOptOutAt),
         propertyName: prop?.name || '',
         roomNumber: room?.roomNumber || '',
         bedLabel: bed?.bedLabel || '',
@@ -230,8 +279,8 @@ billingRouter.get('/invoices', requireAuth, requireRole('OWNER', 'MANAGER'), asy
     };
 
     const allowedPropSet = new Set(allowedIds);
-    const invMap = new Map(allInvoices.map((i) => [i.id, i]));
-    const pendingApprovals = allPayments
+    const invMap = new Map(liveInvoices.map((i) => [i.id, i]));
+    const pendingApprovals = livePayments
       .filter((p) => {
         if (p.approvalStatus !== 'PENDING_APPROVAL') return false;
         const inv = invMap.get(p.invoiceId);
@@ -268,7 +317,10 @@ billingRouter.get('/invoices', requireAuth, requireRole('OWNER', 'MANAGER'), asy
     });
     return res.status(500).json({ error: 'Failed to load invoices' });
   }
-});
+  };
+}
+
+billingRouter.get('/invoices', requireAuth, requireRole('OWNER', 'MANAGER'), createGetBillingInvoicesHandler());
 
 billingRouter.post('/generate', requireAuth, requireRole('OWNER', 'MANAGER'),  async (req: AuthRequest, res) => {
   try {
@@ -357,11 +409,34 @@ billingRouter.post('/generate', requireAuth, requireRole('OWNER', 'MANAGER'),  a
 export interface BillingPaymentMutationDeps {
   database?: Pick<typeof db, 'transaction'>;
   auditWriter?: typeof recordAuditTx;
+  enqueueOutbox?: typeof enqueueOutboxNotificationSafe;
+  processOutbox?: typeof processNotificationOutbox;
+  receiptContextLoader?: (params: {
+    organizationId: number;
+    tenantId: number;
+    propertyId: number;
+  }) => Promise<{
+    tenant: {
+      id: number;
+      name: string;
+      phone: string | null;
+      userId: number | null;
+      whatsappNotificationConsent: boolean;
+      whatsappNotificationOptOutAt: Date | null;
+    } | null;
+    propertyName: string | null;
+  }>;
+  outboxRowLoader?: (params: {
+    organizationId: number;
+    idempotencyKey: string;
+  }) => Promise<OutboxReceiptRowLike | null>;
 }
 
 export function createRecordPaymentHandler(deps: BillingPaymentMutationDeps = {}) {
   const database = deps.database ?? db;
   const auditWriter = deps.auditWriter ?? recordAuditTx;
+  const enqueueOutbox = deps.enqueueOutbox ?? enqueueOutboxNotificationSafe;
+  const processOutboxFn = deps.processOutbox ?? processNotificationOutbox;
 
   return async (req: AuthRequest, res: Response) => {
     try {
@@ -372,7 +447,7 @@ export function createRecordPaymentHandler(deps: BillingPaymentMutationDeps = {}
       }
 
       const d = parsed.data;
-      const todayStr = new Date().toISOString().slice(0, 10);
+      const todayStr = getIstTodayYmd();
 
       const result = await database.transaction(async (tx) => {
         const [dupByKey] = await tx
@@ -401,6 +476,18 @@ export function createRecordPaymentHandler(deps: BillingPaymentMutationDeps = {}
         }
         if (!canAccessProperty(user, invoice.propertyId)) {
           throw new BillingHttpError(403, 'Access denied');
+        }
+
+        const [invoiceTenant] = await tx
+          .select({ id: schema.tenants.id, recordSource: schema.tenants.recordSource })
+          .from(schema.tenants)
+          .where(and(eq(schema.tenants.id, invoice.tenantId), eq(schema.tenants.organizationId, user.organizationId)))
+          .limit(1);
+        if (invoiceTenant?.recordSource === 'HISTORICAL_IMPORT') {
+          throw new BillingHttpError(
+            409,
+            'Live billing payments cannot be recorded against historical logbook stays.'
+          );
         }
 
         const existingPayments = await tx
@@ -494,10 +581,251 @@ export function createRecordPaymentHandler(deps: BillingPaymentMutationDeps = {}
           metadata: { invoiceId: updatedInvoice.id, amount: d.amount, method: d.method },
         });
 
-        return { payment, invoice: updatedInvoice };
+        return {
+          payment,
+          invoice: updatedInvoice,
+          previousPaid: currentPaid,
+          remainingBalance: Math.max(0, updatedInvoice.amount - newPaid),
+        };
       });
 
-      return res.status(201).json(result);
+      const receiptNumber = `RCPT-${result.payment.id}`;
+      const paidDate = result.payment.paidAt || todayStr;
+      let summary = buildPaymentReceiptBreakdown({
+        paymentId: result.payment.id,
+        invoiceAmount: result.invoice.amount,
+        previouslyPaid: result.previousPaid,
+        amountReceived: result.payment.amount,
+        paidDate,
+        paymentMethod: result.payment.method,
+        invoiceNumber: result.invoice.invoiceNumber,
+      });
+      let whatsappReceipt: WhatsappReceiptStatusSummary = {
+        enabled: d.sendWhatsappReceipt,
+        status: d.sendWhatsappReceipt ? 'PENDING' : 'NOT_SENT',
+        receiptNumber,
+        outboxId: null,
+        reason: d.sendWhatsappReceipt ? null : 'WhatsApp receipt sending was unchecked during payment confirmation.',
+        canRetry: false,
+      };
+
+      const shouldRunPostCommitOutbox = !deps.database || Boolean(deps.enqueueOutbox || deps.receiptContextLoader);
+      if (shouldRunPostCommitOutbox) {
+        let tenantRow: {
+          id: number;
+          name: string;
+          phone: string | null;
+          userId: number | null;
+          whatsappNotificationConsent: boolean;
+          whatsappNotificationOptOutAt: Date | null;
+        } | null = null;
+        let propertyName: string | null = null;
+
+        if (deps.receiptContextLoader) {
+          const loaded = await deps.receiptContextLoader({
+            organizationId: user.organizationId,
+            tenantId: result.payment.tenantId,
+            propertyId: result.invoice.propertyId,
+          });
+          tenantRow = loaded.tenant;
+          propertyName = loaded.propertyName;
+        } else {
+          const [[tRow], [pRow]] = await Promise.all([
+            db
+              .select({
+                id: schema.tenants.id,
+                name: schema.tenants.name,
+                phone: schema.tenants.phone,
+                userId: schema.tenants.userId,
+                whatsappNotificationConsent: schema.tenants.whatsappNotificationConsent,
+                whatsappNotificationOptOutAt: schema.tenants.whatsappNotificationOptOutAt,
+              })
+              .from(schema.tenants)
+              .where(and(eq(schema.tenants.id, result.payment.tenantId), eq(schema.tenants.organizationId, user.organizationId)))
+              .limit(1),
+            db
+              .select({ name: schema.properties.name })
+              .from(schema.properties)
+              .where(eq(schema.properties.id, result.invoice.propertyId))
+              .limit(1),
+          ]);
+          tenantRow = tRow ?? null;
+          propertyName = pRow?.name ?? null;
+        }
+
+        if (tenantRow) {
+          summary = buildPaymentReceiptBreakdown({
+            paymentId: result.payment.id,
+            invoiceAmount: result.invoice.amount,
+            previouslyPaid: result.previousPaid,
+            amountReceived: result.payment.amount,
+            paidDate,
+            paymentMethod: result.payment.method,
+            tenantName: tenantRow.name,
+            propertyName,
+            invoiceNumber: result.invoice.invoiceNumber,
+          });
+          const notificationContent = buildPaymentReceiptNotificationContent(summary);
+
+          if (tenantRow.userId) {
+            await enqueueOutbox({
+              organizationId: user.organizationId,
+              propertyId: result.invoice.propertyId,
+              tenantId: tenantRow.id,
+              userId: tenantRow.userId,
+              invoiceId: result.invoice.id,
+              channel: 'IN_APP',
+              notificationType: 'PAYMENT_RECEIPT',
+              idempotencyKey: paymentReceiptOutboxKey(result.payment.id, 'in_app'),
+              payloadJson: {
+                subject: notificationContent.subject,
+                body: notificationContent.body,
+                receiptNumber: summary.receiptNumber,
+                amountPaid: summary.amountReceived,
+                totalRent: summary.totalRent,
+                previouslyPaid: summary.previouslyPaid,
+                remainingBalance: summary.remainingBalance,
+                paidDate: summary.paidDate,
+              },
+            });
+          }
+
+          const hasPhone = Boolean(tenantRow.phone && tenantRow.phone.trim());
+          const hasConsent = Boolean(tenantRow.whatsappNotificationConsent);
+          const isOptedOut = Boolean(tenantRow.whatsappNotificationOptOutAt);
+
+          if (!d.sendWhatsappReceipt) {
+            whatsappReceipt = {
+              enabled: false,
+              status: 'NOT_SENT',
+              receiptNumber: summary.receiptNumber,
+              outboxId: null,
+              reason: 'WhatsApp receipt sending was unchecked during payment confirmation.',
+              canRetry: hasPhone && hasConsent && !isOptedOut,
+            };
+          } else if (!hasPhone) {
+            whatsappReceipt = {
+              enabled: true,
+              status: 'SKIPPED',
+              receiptNumber: summary.receiptNumber,
+              outboxId: null,
+              reason: 'Tenant phone number is missing.',
+              canRetry: false,
+            };
+          } else if (isOptedOut || !hasConsent) {
+            whatsappReceipt = {
+              enabled: true,
+              status: 'SKIPPED',
+              receiptNumber: summary.receiptNumber,
+              outboxId: null,
+              reason: isOptedOut
+                ? 'Tenant opted out of WhatsApp notifications.'
+                : 'Tenant has not given WhatsApp notification consent.',
+              canRetry: false,
+            };
+          } else {
+            const waIdempotencyKey = paymentReceiptOutboxKey(result.payment.id, 'wa');
+            const outboxId = await enqueueOutbox({
+              organizationId: user.organizationId,
+              propertyId: result.invoice.propertyId,
+              tenantId: tenantRow.id,
+              userId: tenantRow.userId,
+              invoiceId: result.invoice.id,
+              channel: 'WHATSAPP',
+              notificationType: 'PAYMENT_RECEIPT',
+              idempotencyKey: waIdempotencyKey,
+              payloadJson: {
+                recipient: tenantRow.phone,
+                tenantName: summary.tenantName,
+                propertyName: summary.propertyName,
+                invoiceNumber: summary.invoiceNumber,
+                receiptNumber: summary.receiptNumber,
+                amountPaid: summary.amountReceived,
+                totalRent: summary.totalRent,
+                previouslyPaid: summary.previouslyPaid,
+                remainingBalance: summary.remainingBalance,
+                paidDate: summary.paidDate,
+                paymentMethod: summary.paymentMethod,
+              },
+            });
+
+            if (outboxId !== null) {
+              try {
+                await processOutboxFn(undefined, new Date(), 5);
+              } catch (dispatchErr) {
+                logServerError('billing.payment_receipt_dispatch_failed', dispatchErr, {
+                  req,
+                  actorId: user.id,
+                  organizationId: user.organizationId,
+                  context: { paymentId: result.payment.id, outboxId },
+                });
+              }
+
+              let latestOutboxRow: OutboxReceiptRowLike | null = null;
+              if (deps.outboxRowLoader) {
+                latestOutboxRow = await deps.outboxRowLoader({
+                  organizationId: user.organizationId,
+                  idempotencyKey: waIdempotencyKey,
+                });
+              } else if (!deps.database) {
+                const [row] = await db
+                  .select({
+                    id: schema.notificationOutbox.id,
+                    idempotencyKey: schema.notificationOutbox.idempotencyKey,
+                    status: schema.notificationOutbox.status,
+                    lastError: schema.notificationOutbox.lastError,
+                    providerErrorCode: schema.notificationOutbox.providerErrorCode,
+                  })
+                  .from(schema.notificationOutbox)
+                  .where(
+                    and(
+                      eq(schema.notificationOutbox.organizationId, user.organizationId),
+                      eq(schema.notificationOutbox.idempotencyKey, waIdempotencyKey)
+                    )
+                  )
+                  .limit(1);
+                latestOutboxRow = row ?? null;
+              }
+
+              whatsappReceipt = latestOutboxRow
+                ? mapOutboxRowToWhatsappReceipt({
+                    paymentId: result.payment.id,
+                    source: result.payment.source,
+                    approvalStatus: result.payment.approvalStatus,
+                    isReversed: false,
+                    outboxRow: latestOutboxRow,
+                    tenantPhone: tenantRow.phone,
+                    whatsappConsent: tenantRow.whatsappNotificationConsent,
+                    whatsappOptOutAt: tenantRow.whatsappNotificationOptOutAt,
+                  })
+                : {
+                    enabled: true,
+                    status: 'PENDING',
+                    receiptNumber: summary.receiptNumber,
+                    outboxId,
+                    reason: null,
+                    canRetry: false,
+                  };
+            } else {
+              whatsappReceipt = {
+                enabled: true,
+                status: 'FAILED',
+                receiptNumber: summary.receiptNumber,
+                outboxId: null,
+                reason: 'Failed to queue WhatsApp receipt; you can retry from payment history.',
+                canRetry: true,
+              };
+            }
+          }
+        }
+      }
+
+      return res.status(201).json({
+        payment: result.payment,
+        invoice: result.invoice,
+        summary,
+        whatsappReceipt,
+      });
     } catch (err: any) {
       if (err instanceof BillingHttpError) {
         return res.status(err.status).json({ error: err.message });
@@ -627,6 +955,8 @@ export function createReviewPaymentHandler(deps: BillingPaymentMutationDeps = {}
           throw new BillingHttpError(409, 'Payment was already reviewed.');
         }
 
+        let approvedPaidBeforeThis = 0;
+        let approvedPaidAfterThis = 0;
         if (decision === 'APPROVE') {
           const invPayments = await tx
             .select()
@@ -639,6 +969,8 @@ export function createReviewPaymentHandler(deps: BillingPaymentMutationDeps = {}
               )
             );
           const newPaid = computeApprovedPaidAmount(invPayments);
+          approvedPaidAfterThis = newPaid;
+          approvedPaidBeforeThis = Math.max(0, newPaid - updatedPayment.amount);
           if (newPaid > invoice.amount) {
             throw new BillingHttpError(
               400,
@@ -649,7 +981,7 @@ export function createReviewPaymentHandler(deps: BillingPaymentMutationDeps = {}
             amount: invoice.amount,
             paidAmount: newPaid,
             dueDate: invoice.dueDate,
-            asOfDate: new Date().toISOString().slice(0, 10),
+            asOfDate: getIstTodayYmd(),
           });
           await tx
             .update(schema.invoices)
@@ -678,8 +1010,102 @@ export function createReviewPaymentHandler(deps: BillingPaymentMutationDeps = {}
           },
         });
 
-        return { payment: updatedPayment, newApprovalStatus };
+        return {
+          payment: updatedPayment,
+          newApprovalStatus,
+          invoice,
+          tenant,
+          approvedPaidBeforeThis,
+          approvedPaidAfterThis,
+        };
       });
+
+      if (!deps.database && result.newApprovalStatus === 'APPROVED') {
+        const [propRow] = await db
+          .select({ name: schema.properties.name })
+          .from(schema.properties)
+          .where(eq(schema.properties.id, result.invoice.propertyId))
+          .limit(1);
+        const paidDate = result.payment.paidAt || getIstTodayYmd();
+        const summary = buildPaymentReceiptBreakdown({
+          paymentId: result.payment.id,
+          invoiceAmount: result.invoice.amount,
+          previouslyPaid: result.approvedPaidBeforeThis,
+          amountReceived: result.payment.amount,
+          paidDate,
+          paymentMethod: result.payment.method,
+          tenantName: result.tenant.name,
+          propertyName: propRow?.name ?? null,
+          invoiceNumber: result.invoice.invoiceNumber,
+        });
+        const notificationContent = buildPaymentReceiptNotificationContent(summary);
+        if (result.tenant.userId) {
+          await enqueueOutboxNotificationSafe({
+            organizationId: user.organizationId,
+            propertyId: result.invoice.propertyId,
+            tenantId: result.tenant.id,
+            userId: result.tenant.userId,
+            invoiceId: result.invoice.id,
+            channel: 'IN_APP',
+            notificationType: 'PAYMENT_RECEIPT',
+            idempotencyKey: paymentReceiptOutboxKey(result.payment.id, 'in_app'),
+            payloadJson: {
+              subject: notificationContent.subject,
+              body: notificationContent.body,
+              receiptNumber: summary.receiptNumber,
+              amountPaid: summary.amountReceived,
+              totalRent: summary.totalRent,
+              previouslyPaid: summary.previouslyPaid,
+              remainingBalance: summary.remainingBalance,
+              paidDate: summary.paidDate,
+            },
+          });
+        }
+        if (result.tenant.phone && result.tenant.whatsappNotificationConsent && !result.tenant.whatsappNotificationOptOutAt) {
+          await enqueueOutboxNotificationSafe({
+            organizationId: user.organizationId,
+            propertyId: result.invoice.propertyId,
+            tenantId: result.tenant.id,
+            userId: result.tenant.userId,
+            invoiceId: result.invoice.id,
+            channel: 'WHATSAPP',
+            notificationType: 'PAYMENT_RECEIPT',
+            idempotencyKey: paymentReceiptOutboxKey(result.payment.id, 'wa'),
+            payloadJson: {
+              recipient: result.tenant.phone,
+              tenantName: summary.tenantName,
+              propertyName: summary.propertyName,
+              invoiceNumber: summary.invoiceNumber,
+              receiptNumber: summary.receiptNumber,
+              amountPaid: summary.amountReceived,
+              totalRent: summary.totalRent,
+              previouslyPaid: summary.previouslyPaid,
+              remainingBalance: summary.remainingBalance,
+              paidDate: summary.paidDate,
+              paymentMethod: summary.paymentMethod,
+            },
+          });
+        }
+      } else if (!deps.database && result.newApprovalStatus === 'REJECTED') {
+        const keyBase = `payment-rejected:${result.payment.id}:${Date.now()}`;
+        const rejectionNote = (typeof req.body?.notes === 'string' ? req.body.notes.trim() : '') || 'Payment proof could not be verified.';
+        if (result.tenant.userId) {
+          await enqueueOutboxNotificationSafe({
+            organizationId: user.organizationId,
+            propertyId: result.invoice.propertyId,
+            tenantId: result.tenant.id,
+            userId: result.tenant.userId,
+            invoiceId: result.invoice.id,
+            channel: 'IN_APP',
+            notificationType: 'PAYMENT_RECEIPT',
+            idempotencyKey: `${keyBase}:in_app`,
+            payloadJson: {
+              subject: `Payment proof rejected for ${result.invoice.invoiceNumber}`,
+              body: `Your payment proof of ₹${result.payment.amount.toLocaleString('en-IN')} was rejected (${rejectionNote}). Please upload a clearer proof.`,
+            },
+          });
+        }
+      }
 
       return res.json({ ok: true, approvalStatus: result.newApprovalStatus });
     } catch (err: any) {
@@ -765,6 +1191,10 @@ export function createReversePaymentHandler(deps: BillingPaymentMutationDeps = {
           !canAccessProperty(user, invoice.propertyId)
         ) {
           throw new BillingHttpError(403, 'Access denied');
+        }
+
+        if (original.source === 'HISTORICAL_IMPORT' || isHistoricalTenantRecord(tenant)) {
+          throw new BillingHttpError(409, 'Imported historical payments cannot be reversed through live billing.');
         }
 
         const [existingReversal] = await tx
@@ -857,7 +1287,309 @@ export function createReversePaymentHandler(deps: BillingPaymentMutationDeps = {
 
 billingRouter.post('/payments/:id/reverse', requireAuth, requireRole('OWNER'), createReversePaymentHandler());
 
-billingRouter.get('/invoices/:id/receipt.pdf', requireAuth, requireRole('OWNER', 'MANAGER'), async (req: AuthRequest, res) => {
+export function createRetryPaymentReceiptHandler(deps: BillingPaymentMutationDeps = {}) {
+  const database = deps.database ?? db;
+  const auditWriter = deps.auditWriter ?? recordAuditTx;
+  const processOutboxFn = deps.processOutbox ?? processNotificationOutbox;
+
+  return async (req: AuthRequest, res: Response) => {
+    try {
+      const user = req.user!;
+      const paymentId = Number(req.params.id);
+      if (!Number.isSafeInteger(paymentId) || paymentId < 1) {
+        return res.status(400).json({ error: 'Invalid payment ID' });
+      }
+
+      const idempotencyKey = paymentReceiptOutboxKey(paymentId, 'wa');
+      const now = new Date();
+      const txResult = await database.transaction(async (tx) => {
+        const [payment] = await tx
+          .select()
+          .from(schema.payments)
+          .where(and(eq(schema.payments.id, paymentId), eq(schema.payments.organizationId, user.organizationId)))
+          .for('update')
+          .limit(1);
+
+        if (!payment) {
+          throw new BillingHttpError(404, 'Payment not found');
+        }
+
+        const [invoice] = await tx
+          .select()
+          .from(schema.invoices)
+          .where(and(eq(schema.invoices.id, payment.invoiceId), eq(schema.invoices.organizationId, user.organizationId)))
+          .limit(1);
+
+        if (!invoice) {
+          throw new BillingHttpError(404, 'Invoice not found');
+        }
+        if (!canAccessProperty(user, invoice.propertyId)) {
+          throw new BillingHttpError(403, 'Access denied');
+        }
+        if (payment.source !== 'NORMAL' || payment.approvalStatus !== 'APPROVED' || payment.amount <= 0) {
+          throw new BillingHttpError(400, 'Receipts can only be sent for approved normal payments.');
+        }
+
+        const [reversalRow] = await tx
+          .select({ id: schema.paymentReversals.id })
+          .from(schema.paymentReversals)
+          .where(
+            and(
+              eq(schema.paymentReversals.organizationId, user.organizationId),
+              eq(schema.paymentReversals.originalPaymentId, payment.id)
+            )
+          )
+          .limit(1);
+        if (reversalRow) {
+          throw new BillingHttpError(409, 'Cannot send or retry a receipt for a reversed payment.');
+        }
+
+        const [[tenant], [prop], invoicePayments, [existingOutbox]] = await Promise.all([
+          tx
+            .select()
+            .from(schema.tenants)
+            .where(and(eq(schema.tenants.id, payment.tenantId), eq(schema.tenants.organizationId, user.organizationId)))
+            .limit(1),
+          tx
+            .select({ name: schema.properties.name })
+            .from(schema.properties)
+            .where(eq(schema.properties.id, invoice.propertyId))
+            .limit(1),
+          tx
+            .select()
+            .from(schema.payments)
+            .where(
+              and(
+                eq(schema.payments.invoiceId, invoice.id),
+                eq(schema.payments.organizationId, user.organizationId),
+                eq(schema.payments.approvalStatus, 'APPROVED')
+              )
+            ),
+          tx
+            .select({
+              id: schema.notificationOutbox.id,
+              idempotencyKey: schema.notificationOutbox.idempotencyKey,
+              status: schema.notificationOutbox.status,
+              lastError: schema.notificationOutbox.lastError,
+              providerErrorCode: schema.notificationOutbox.providerErrorCode,
+            })
+            .from(schema.notificationOutbox)
+            .where(
+              and(
+                eq(schema.notificationOutbox.organizationId, user.organizationId),
+                eq(schema.notificationOutbox.idempotencyKey, idempotencyKey)
+              )
+            )
+            .for('update')
+            .limit(1),
+        ]);
+
+        if (!tenant) {
+          throw new BillingHttpError(404, 'Tenant not found');
+        }
+        if (!tenant.phone?.trim()) {
+          throw new BillingHttpError(400, 'Tenant phone number is required to send a WhatsApp receipt.');
+        }
+        if (!tenant.whatsappNotificationConsent || tenant.whatsappNotificationOptOutAt) {
+          throw new BillingHttpError(400, 'Tenant has not consented to or has opted out of WhatsApp notifications.');
+        }
+
+        if (existingOutbox) {
+          const existingStatus = normalizeReceiptOutboxStatus(existingOutbox.status);
+          if (isReceiptSentOrDelivered(existingStatus)) {
+            throw new BillingHttpError(409, 'WhatsApp payment receipt has already been sent for this payment.');
+          }
+          if (isReceiptInFlight(existingStatus)) {
+            return {
+              alreadyInFlight: true,
+              outboxRow: existingOutbox,
+              payment,
+              tenant,
+            };
+          }
+        }
+
+        const previouslyPaid = invoicePayments
+          .filter((item) => item.id !== payment.id && item.id < payment.id && item.amount > 0)
+          .reduce((sum, item) => sum + item.amount, 0);
+        const totalPaidNow = computeApprovedPaidAmount(invoicePayments);
+        const summary = buildPaymentReceiptBreakdown({
+          paymentId: payment.id,
+          invoiceAmount: invoice.amount,
+          previouslyPaid,
+          amountReceived: payment.amount,
+          paidDate: payment.paidAt || getIstTodayYmd(),
+          paymentMethod: payment.method,
+          tenantName: tenant.name,
+          propertyName: prop?.name ?? null,
+          invoiceNumber: invoice.invoiceNumber,
+        });
+        const remainingBalanceNow = Math.max(0, invoice.amount - totalPaidNow);
+        const payloadJson = {
+          recipient: tenant.phone,
+          tenantName: summary.tenantName,
+          propertyName: summary.propertyName,
+          invoiceNumber: summary.invoiceNumber,
+          receiptNumber: summary.receiptNumber,
+          amountPaid: summary.amountReceived,
+          totalRent: summary.totalRent,
+          previouslyPaid: summary.previouslyPaid,
+          remainingBalance: remainingBalanceNow,
+          paidDate: summary.paidDate,
+          paymentMethod: summary.paymentMethod,
+        };
+
+        let outboxRow: OutboxReceiptRowLike | null = null;
+        if (existingOutbox) {
+          const [updated] = await tx
+            .update(schema.notificationOutbox)
+            .set({
+              status: 'PENDING',
+              nextAttemptAt: now,
+              lastError: null,
+              providerErrorCode: null,
+              payloadJson,
+              updatedAt: now,
+            })
+            .where(
+              and(
+                eq(schema.notificationOutbox.id, existingOutbox.id),
+                eq(schema.notificationOutbox.organizationId, user.organizationId)
+              )
+            )
+            .returning({
+              id: schema.notificationOutbox.id,
+              idempotencyKey: schema.notificationOutbox.idempotencyKey,
+              status: schema.notificationOutbox.status,
+              lastError: schema.notificationOutbox.lastError,
+              providerErrorCode: schema.notificationOutbox.providerErrorCode,
+            });
+          outboxRow = updated ?? null;
+        } else {
+          const [inserted] = await tx
+            .insert(schema.notificationOutbox)
+            .values({
+              organizationId: user.organizationId,
+              propertyId: invoice.propertyId,
+              tenantId: tenant.id,
+              userId: tenant.userId ?? null,
+              invoiceId: invoice.id,
+              channel: 'WHATSAPP',
+              notificationType: 'PAYMENT_RECEIPT',
+              idempotencyKey,
+              payload: null,
+              payloadJson,
+              status: 'PENDING',
+              attemptCount: 0,
+              nextAttemptAt: now,
+              createdAt: now,
+              updatedAt: now,
+            })
+            .onConflictDoNothing({
+              target: [schema.notificationOutbox.organizationId, schema.notificationOutbox.idempotencyKey],
+            })
+            .returning({
+              id: schema.notificationOutbox.id,
+              idempotencyKey: schema.notificationOutbox.idempotencyKey,
+              status: schema.notificationOutbox.status,
+              lastError: schema.notificationOutbox.lastError,
+              providerErrorCode: schema.notificationOutbox.providerErrorCode,
+            });
+          outboxRow = inserted ?? null;
+        }
+
+        await auditWriter(tx, {
+          organizationId: user.organizationId,
+          actorUserId: user.id,
+          actorName: user.name,
+          actorRole: user.role,
+          action: 'PAYMENT_RECEIPT_RETRY_REQUESTED',
+          entityType: 'PAYMENT',
+          entityId: payment.id,
+          metadata: {
+            invoiceId: invoice.id,
+            outboxId: outboxRow?.id ?? null,
+          },
+        });
+
+        return {
+          alreadyInFlight: false,
+          outboxRow,
+          payment,
+          tenant,
+        };
+      });
+
+      if (!txResult.alreadyInFlight) {
+        try {
+          await processOutboxFn(undefined, new Date(), 5);
+        } catch (dispatchErr) {
+          logServerError('billing.payment_receipt_retry_dispatch_failed', dispatchErr, {
+            req,
+            actorId: user.id,
+            organizationId: user.organizationId,
+            context: { paymentId },
+          });
+        }
+      }
+
+      let finalOutboxRow = txResult.outboxRow;
+      if (deps.outboxRowLoader) {
+        finalOutboxRow = (await deps.outboxRowLoader({ organizationId: user.organizationId, idempotencyKey })) ?? finalOutboxRow;
+      } else if (!deps.database) {
+        const [reloaded] = await db
+          .select({
+            id: schema.notificationOutbox.id,
+            idempotencyKey: schema.notificationOutbox.idempotencyKey,
+            status: schema.notificationOutbox.status,
+            lastError: schema.notificationOutbox.lastError,
+            providerErrorCode: schema.notificationOutbox.providerErrorCode,
+          })
+          .from(schema.notificationOutbox)
+          .where(
+            and(
+              eq(schema.notificationOutbox.organizationId, user.organizationId),
+              eq(schema.notificationOutbox.idempotencyKey, idempotencyKey)
+            )
+          )
+          .limit(1);
+        if (reloaded) {
+          finalOutboxRow = reloaded;
+        }
+      }
+
+      const whatsappReceipt = mapOutboxRowToWhatsappReceipt({
+        paymentId: txResult.payment.id,
+        source: txResult.payment.source,
+        approvalStatus: txResult.payment.approvalStatus,
+        isReversed: false,
+        outboxRow: finalOutboxRow,
+        tenantPhone: txResult.tenant.phone,
+        whatsappConsent: txResult.tenant.whatsappNotificationConsent,
+        whatsappOptOutAt: txResult.tenant.whatsappNotificationOptOutAt,
+      });
+
+      return res.status(200).json({ ok: true, whatsappReceipt });
+    } catch (err: any) {
+      if (err instanceof BillingHttpError) {
+        return res.status(err.status).json({ error: err.message });
+      }
+      logServerError('billing.retry_payment_receipt_failed', err, {
+        req,
+        res,
+        actorId: req.user?.id,
+        organizationId: req.user?.organizationId,
+      });
+      return res.status(500).json({ error: 'Failed to retry payment receipt' });
+    }
+  };
+}
+
+billingRouter.post('/payments/:id/receipt/retry', requireAuth, requireRole('OWNER', 'MANAGER'), createRetryPaymentReceiptHandler());
+
+export function createGetInvoiceReceiptPdfHandler(deps: { database?: typeof db } = {}) {
+  const database = deps.database ?? db;
+  return async (req: AuthRequest, res: Response) => {
   try {
     const user = req.user!;
     const invoiceId = Number(req.params.id);
@@ -865,7 +1597,7 @@ billingRouter.get('/invoices/:id/receipt.pdf', requireAuth, requireRole('OWNER',
       return res.status(400).json({ error: 'Invalid invoice ID' });
     }
 
-    const [invoice] = await db
+    const [invoice] = await database
       .select()
       .from(schema.invoices)
       .where(and(eq(schema.invoices.id, invoiceId), eq(schema.invoices.organizationId, user.organizationId)))
@@ -879,16 +1611,16 @@ billingRouter.get('/invoices/:id/receipt.pdf', requireAuth, requireRole('OWNER',
     }
 
     const [orgRows, propRows, tenantRows, invPayments] = await Promise.all([
-      db.select().from(schema.organizations).where(eq(schema.organizations.id, user.organizationId)).limit(1),
-      db.select().from(schema.properties).where(and(
+      database.select().from(schema.organizations).where(eq(schema.organizations.id, user.organizationId)).limit(1),
+      database.select().from(schema.properties).where(and(
         eq(schema.properties.id, invoice.propertyId),
         eq(schema.properties.organizationId, user.organizationId)
       )).limit(1),
-      db.select().from(schema.tenants).where(and(
+      database.select().from(schema.tenants).where(and(
         eq(schema.tenants.id, invoice.tenantId),
         eq(schema.tenants.organizationId, user.organizationId)
       )).limit(1),
-      db
+      database
         .select()
         .from(schema.payments)
         .where(and(
@@ -898,6 +1630,18 @@ billingRouter.get('/invoices/:id/receipt.pdf', requireAuth, requireRole('OWNER',
         )),
     ]);
 
+    const org = orgRows[0];
+    const prop = propRows[0];
+    const tenant = tenantRows[0];
+    const isHistoricalOnly =
+      (tenant && isHistoricalTenantRecord(tenant)) ||
+      (invPayments.length > 0 && invPayments.every((payment) => payment.source === 'HISTORICAL_IMPORT'));
+    if (isHistoricalOnly) {
+      return res.status(409).json({
+        error: 'Official rent receipts are not issued for imported historical logbook records.',
+      });
+    }
+
     const todayStr = new Date().toISOString().slice(0, 10);
     const reconciled = reconcileInvoiceWithPayments(invoice, invPayments, todayStr);
     if (!canDownloadInvoiceReceipt({ paidAmount: reconciled.paidAmount, approvedCount: reconciled.approvedCount })) {
@@ -906,12 +1650,9 @@ billingRouter.get('/invoices/:id/receipt.pdf', requireAuth, requireRole('OWNER',
       });
     }
 
-    const org = orgRows[0];
-    const prop = propRows[0];
-    const tenant = tenantRows[0];
-    let roomBedLabel = 'Assigned Bed';
+    let roomBedLabel = 'Bed not recorded';
     if (tenant?.bedId) {
-      const [bed] = await db.select().from(schema.beds).where(eq(schema.beds.id, tenant.bedId)).limit(1);
+      const [bed] = await database.select().from(schema.beds).where(eq(schema.beds.id, tenant.bedId)).limit(1);
       if (bed) roomBedLabel = bed.bedLabel;
     }
 
@@ -957,4 +1698,7 @@ billingRouter.get('/invoices/:id/receipt.pdf', requireAuth, requireRole('OWNER',
     });
     return res.status(500).json({ error: 'Failed to generate PDF receipt' });
   }
-});
+  };
+}
+
+billingRouter.get('/invoices/:id/receipt.pdf', requireAuth, requireRole('OWNER', 'MANAGER'), createGetInvoiceReceiptPdfHandler());

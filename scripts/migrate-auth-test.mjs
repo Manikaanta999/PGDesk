@@ -35,6 +35,7 @@ export const APPROVED_PENDING_MIGRATIONS = Object.freeze([
   '0028_razorpay_notification_wallet_provider',
   '0029_uploaded_files_delete_pending',
   '0030_organization_whatsapp_configs',
+  '0031_historical_logbook_records',
 ]);
 
 export const APPROVED_HISTORY_COUNT = 21;
@@ -43,7 +44,8 @@ export const APPROVED_POST_0026_HISTORY_COUNT = 27;
 export const APPROVED_POST_0027_HISTORY_COUNT = 28;
 export const APPROVED_POST_0028_HISTORY_COUNT = 29;
 export const APPROVED_POST_0029_HISTORY_COUNT = 30;
-export const APPROVED_JOURNAL_COUNTS = Object.freeze([31]);
+export const APPROVED_POST_0030_HISTORY_COUNT = 31;
+export const APPROVED_JOURNAL_COUNTS = Object.freeze([32]);
 
 const SENSITIVE_FALLBACK_ENVIRONMENTS = [
   'DATABASE_URL',
@@ -161,7 +163,7 @@ export function createIsolatedMigrationEnvironment(environment = process.env) {
 
 export function assertApprovedMigrationJournal(entries) {
   if (!Array.isArray(entries) || !APPROVED_JOURNAL_COUNTS.includes(entries.length)) {
-    throw new Error(`Repository journal must contain exactly 31 entries through 0030_organization_whatsapp_configs.`);
+    throw new Error(`Repository journal must contain exactly 32 entries through 0031_historical_logbook_records.`);
   }
   if (
     entries[0]?.tag !== '0000_baseline' ||
@@ -184,7 +186,7 @@ export function assertApprovedMigrationJournal(entries) {
   }
   const pending = entries.slice(APPROVED_HISTORY_COUNT).map((entry) => entry.tag);
   if (pending.length !== APPROVED_PENDING_MIGRATIONS.length || pending.some((tag, index) => tag !== APPROVED_PENDING_MIGRATIONS[index])) {
-    throw new Error('Only the exact approved migrations 0021–0030 may appear after the 0020 prefix.');
+    throw new Error('Only the exact approved migrations 0021–0031 may appear after the 0020 prefix.');
   }
   return entries.slice(APPROVED_HISTORY_COUNT);
 }
@@ -239,8 +241,8 @@ export function readExpectedMigrations(projectRoot, target) {
       hash: createHash('sha256').update(migrationSql).digest('hex'),
     };
   });
-  if (journal.entries.at(-1)?.tag !== '0030_organization_whatsapp_configs') {
-    throw new Error('Repository migration journal must end at 0030_organization_whatsapp_configs.');
+  if (journal.entries.at(-1)?.tag !== '0031_historical_logbook_records') {
+    throw new Error('Repository migration journal must end at 0031_historical_logbook_records.');
   }
   const targetEntries = entries.slice(0, approvedTarget.entryCount);
   if (targetEntries.length !== approvedTarget.entryCount || targetEntries.at(-1)?.tag !== approvedTarget.tag) {

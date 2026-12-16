@@ -283,6 +283,26 @@ export function LogbookSetupPage() {
     }
   };
 
+  const activateEmptyHostel = async () => {
+    setBusy(true);
+    try {
+      await apiFetch(`${setupUrl}/preview`, {
+        method: 'POST',
+        body: JSON.stringify({ mode: 'START_EMPTY', tenants: [], payments: [] }),
+      });
+      await apiFetch(`${setupUrl}/activate`, {
+        method: 'POST',
+        body: JSON.stringify({ mode: 'START_EMPTY', tenants: [], payments: [], confirmation: true }),
+      });
+      showToast('Hostel activated cleanly with zero initial residents. You can now add or invite students.', 'success');
+      await loadSetup();
+    } catch (error: any) {
+      showToast(error.message || 'Could not activate empty hostel.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const activateSetup = async () => {
     if (!confirmed || !review || review.issues.length) return;
     setBusy(true);
@@ -330,7 +350,7 @@ export function LogbookSetupPage() {
         </Link>
 
         {property.automationEnabled && property.logbookActivatedAt && property.logbookActivatedByUserId ? (
-          <section className="rounded-xl border border-emerald-200 bg-emerald-50 p-5 dark:border-emerald-900 dark:bg-emerald-950/30">
+          <section className="space-y-4 rounded-xl border border-emerald-200 bg-emerald-50 p-5 dark:border-emerald-900 dark:bg-emerald-950/30">
             <div className="flex items-start gap-3">
               <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-700 dark:text-emerald-300" />
               <div>
@@ -339,6 +359,24 @@ export function LogbookSetupPage() {
                   Billing automation is enabled for {property.name}.
                   {property.logbookActivatedAt ? ` Activated ${formatDateIN(property.logbookActivatedAt)}.` : ''}
                 </p>
+                <p className="mt-1.5 text-xs text-emerald-800 dark:text-emerald-300">
+                  Need to log past moved-out residents or closed branches without occupying active beds or sending alerts?
+                </p>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <Link
+                    to={`/dashboard/tenants?historical=1&propertyId=${property.id}`}
+                    className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-[#065F46] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#064E3B]"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Add Previous Stay
+                  </Link>
+                  <Link
+                    to="/dashboard/properties#archived-hostels"
+                    className="inline-flex min-h-9 items-center rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-xs font-semibold text-[#065F46] hover:bg-emerald-100 dark:border-emerald-800 dark:bg-slate-900 dark:text-emerald-200"
+                  >
+                    Manage Old / Closed Hostels
+                  </Link>
+                </div>
               </div>
             </div>
           </section>
@@ -457,6 +495,16 @@ export function LogbookSetupPage() {
               <button type="button" disabled={busy || tenants.length === 0} onClick={() => void validateSetup()} className="min-h-11 rounded-lg bg-[#065F46] px-4 py-2 text-sm font-semibold text-white hover:bg-[#064E3B] disabled:opacity-50">
                 {busy ? 'Please wait…' : 'Validate and review'}
               </button>
+              {!existingData?.totalRecords && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void activateEmptyHostel()}
+                  className="min-h-11 rounded-lg border border-emerald-300 bg-emerald-50 px-4 py-2 text-sm font-semibold text-[#065F46] hover:bg-emerald-100 disabled:opacity-50 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200"
+                >
+                  {busy ? 'Activating…' : 'Start Fresh (Brand-New Empty Hostel)'}
+                </button>
+              )}
             </div>
 
             {review && (

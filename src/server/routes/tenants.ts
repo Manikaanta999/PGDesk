@@ -31,9 +31,18 @@ import {
   parseUploadedFileId,
   resolvePropertyFilter,
 } from './authorization.ts';
+import { getIstTodayYmd, loadWhatsappReceiptOutboxMap, mapOutboxRowToWhatsappReceipt } from '../paymentReceiptHelpers.ts';
 import { logAudit, recordAuditTx } from '../audit.ts';
 import { allocateNextFyInvoiceNumber } from '../billingEngine.ts';
 import { isLogbookAutomationActive } from '../logbookSetupPolicy.ts';
+import {
+  buildHistoricalTenantValues,
+  createHistoricalStaySchema,
+  isActiveHostelProperty,
+  isHistoricalTenantRecord,
+  updateHistoricalStaySchema,
+} from '../historicalLogbookPolicy.ts';
+import { enqueueOutboxNotificationSafe } from '../transactionalOutbox.ts';
 import { logServerError } from '../safeLogger.ts';
 
 class AdmissionHttpError extends Error {
@@ -53,6 +62,7 @@ tenantsRouter.get('/', requireAuth, requireRole('OWNER', 'MANAGER'), async (req:
     const pageSize = Math.min(100, Math.max(5, Number(req.query.pageSize || 20)));
     const search = String(req.query.search || '').trim().toLowerCase();
     const statusFilter = String(req.query.status || 'ALL').toUpperCase();
+    const recordSourceFilter = String(req.query.recordSource || 'ALL').toUpperCase();
     const dueOnly = String(req.query.dueOnly || 'false') === 'true';
 
     const orgProps = await db
@@ -188,11 +198,13 @@ tenantsRouter.get('/', requireAuth, requireRole('OWNER', 'MANAGER'), async (req:
         else rentStatus = 'UNPAID';
       }
 
+      const isHistorical = isHistoricalTenantRecord(t);
       return {
         ...t,
         propertyName: prop?.name || '',
-        bedLabel: bed?.bedLabel || 'Unassigned',
-        roomNumber: room?.roomNumber || '',
+        propertyRecordStatus: prop?.recordStatus ?? 'ACTIVE',
+        bedLabel: isHistorical ? (t.historicalBedLabel || 'Historical') : (bed?.bedLabel || 'Unassigned'),
+        roomNumber: isHistorical ? (t.historicalRoomNumber || '') : (room?.roomNumber || ''),
         roomType: room?.roomType || '',
         balanceDue,
         paidTotal,
@@ -203,6 +215,9 @@ tenantsRouter.get('/', requireAuth, requireRole('OWNER', 'MANAGER'), async (req:
 
     if (propertyIdFilter) {
       enriched = enriched.filter((t) => t.propertyId === propertyIdFilter);
+    }
+    if (recordSourceFilter === 'LIVE' || recordSourceFilter === 'HISTORICAL_IMPORT') {
+      enriched = enriched.filter((t) => (t.recordSource ?? 'LIVE') === recordSourceFilter);
     }
     if (statusFilter !== 'ALL') {
       enriched = enriched.filter((t) => t.status === statusFilter);
@@ -232,7 +247,11 @@ tenantsRouter.get('/', requireAuth, requireRole('OWNER', 'MANAGER'), async (req:
   }
 });
 
-tenantsRouter.post('/', requireAuth, requireRole('OWNER', 'MANAGER'),  async (req: AuthRequest, res) => {
+export function createAdmitTenantHandler(deps: HistoricalStayHandlersDeps = {}) {
+  const database = deps.database ?? db;
+  const auditWriter = deps.auditWriter ?? recordAuditTx;
+
+  return async (req: AuthRequest, res: any) => {
   try {
     const user = req.user!;
     if (
@@ -264,7 +283,7 @@ tenantsRouter.post('/', requireAuth, requireRole('OWNER', 'MANAGER'),  async (re
       return res.status(400).json({ error: 'ID documents must be uploaded before they can be assigned' });
     }
 
-    const result = await db.transaction(async (tx) => {
+    const result = await database.transaction(async (tx) => {
       // Serialize admission requests within an organization so the idempotency key,
       // tenant, invoice, and audit record are committed as one logical operation.
       const [lockedOrganization] = await tx
@@ -321,6 +340,9 @@ tenantsRouter.post('/', requireAuth, requireRole('OWNER', 'MANAGER'),  async (re
 
       const [property] = await tx
         .select({
+          id: schema.properties.id,
+          recordStatus: schema.properties.recordStatus,
+          deletedAt: schema.properties.deletedAt,
           automationEnabled: schema.properties.automationEnabled,
           logbookActivatedAt: schema.properties.logbookActivatedAt,
           logbookActivatedByUserId: schema.properties.logbookActivatedByUserId,
@@ -336,6 +358,9 @@ tenantsRouter.post('/', requireAuth, requireRole('OWNER', 'MANAGER'),  async (re
         .for('update')
         .limit(1);
       if (!property) throw new AdmissionHttpError(404, 'Property not found.');
+      if (!isActiveHostelProperty(property)) {
+        throw new AdmissionHttpError(409, 'Archived or closed hostels cannot admit live residents.');
+      }
       if (!isLogbookAutomationActive(property)) {
         throw new AdmissionHttpError(409, 'Complete and activate the property logbook before adding residents.');
       }
@@ -347,6 +372,7 @@ tenantsRouter.post('/', requireAuth, requireRole('OWNER', 'MANAGER'),  async (re
           .where(
             and(
               eq(schema.tenants.organizationId, user.organizationId),
+              eq(schema.tenants.recordSource, 'LIVE'),
               inArray(schema.tenants.status, ['ACTIVE', 'NOTICE']),
               isNull(schema.tenants.deletedAt)
             )
@@ -543,7 +569,7 @@ tenantsRouter.post('/', requireAuth, requireRole('OWNER', 'MANAGER'),  async (re
           );
       }
 
-      await recordAuditTx(tx, {
+      await auditWriter(tx, {
         organizationId: user.organizationId,
         actorUserId: user.id,
         actorName: user.name,
@@ -565,6 +591,33 @@ tenantsRouter.post('/', requireAuth, requireRole('OWNER', 'MANAGER'),  async (re
       return { tenant, bed, invoice: createdInvoice, payment: null, idempotentReplay: false };
     });
 
+    if (!result.idempotentReplay && !deps.database) {
+      const [propRow] = await db
+        .select({ name: schema.properties.name })
+        .from(schema.properties)
+        .where(eq(schema.properties.id, result.tenant.propertyId))
+        .limit(1);
+      const propName = propRow?.name || 'Your Hostel';
+      const roomLabel = result.bed.bedLabel;
+      const baseKey = `tenant-admit:${result.tenant.id}`;
+      if (result.tenant.phone && result.tenant.whatsappNotificationConsent && !result.tenant.whatsappNotificationOptOutAt) {
+        await enqueueOutboxNotificationSafe({
+          organizationId: user.organizationId,
+          propertyId: result.tenant.propertyId,
+          tenantId: result.tenant.id,
+          channel: 'WHATSAPP',
+          notificationType: 'TENANT_ADMISSION',
+          idempotencyKey: `${baseKey}:wa`,
+          payloadJson: {
+            recipient: result.tenant.phone,
+            tenantName: result.tenant.name,
+            roomLabel,
+            joinDate: result.tenant.joinDate,
+          },
+        });
+      }
+    }
+
     return res.status(result.idempotentReplay ? 200 : 201).json({
       tenant: result.tenant,
       invoice: result.invoice,
@@ -581,7 +634,250 @@ tenantsRouter.post('/', requireAuth, requireRole('OWNER', 'MANAGER'),  async (re
     logServerError('tenants.create_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
     return res.status(500).json({ error: 'Failed to onboard tenant' });
   }
-});
+  };
+}
+
+tenantsRouter.post('/', requireAuth, requireRole('OWNER', 'MANAGER'), createAdmitTenantHandler());
+
+export interface HistoricalStayHandlersDeps {
+  database?: typeof db;
+  auditWriter?: typeof recordAuditTx;
+}
+
+export function createHistoricalStayHandlers(deps: HistoricalStayHandlersDeps = {}) {
+  const database = deps.database ?? db;
+  const auditWriter = deps.auditWriter ?? recordAuditTx;
+
+  const createHistoricalStayHandler = async (req: AuthRequest, res: any) => {
+    try {
+      const user = req.user!;
+      const parsed = createHistoricalStaySchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid historical stay details' });
+      }
+      const d = parsed.data;
+      if (!canAccessProperty(user, d.propertyId)) {
+        return res.status(403).json({ error: 'Access denied to this property' });
+      }
+
+      const result = await database.transaction(async (tx) => {
+        const [property] = await tx
+          .select()
+          .from(schema.properties)
+          .where(
+            and(
+              eq(schema.properties.id, d.propertyId),
+              eq(schema.properties.organizationId, user.organizationId),
+              isNull(schema.properties.deletedAt)
+            )
+          )
+          .limit(1);
+        if (!property) {
+          throw new AdmissionHttpError(404, 'Hostel property not found.');
+        }
+
+        const tenantValues = buildHistoricalTenantValues({
+          organizationId: user.organizationId,
+          propertyId: d.propertyId,
+          name: d.name,
+          phone: d.phone,
+          email: d.email,
+          joinDate: d.joinDate,
+          leaveDate: d.leaveDate,
+          monthlyRent: d.monthlyRent,
+          historicalRoomNumber: d.historicalRoomNumber,
+          historicalBedLabel: d.historicalBedLabel,
+          notes: d.notes,
+          historicalPaymentNotes: d.historicalPaymentNotes,
+        });
+
+        const [createdTenant] = await tx.insert(schema.tenants).values(tenantValues).returning();
+
+        let createdInvoice: typeof schema.invoices.$inferSelect | null = null;
+        const createdPayments: Array<typeof schema.payments.$inferSelect> = [];
+        const historicalTotal = d.historicalPayments.reduce((sum, item) => sum + item.amount, 0);
+
+        if (historicalTotal > 0) {
+          const latestPaymentDate = d.historicalPayments.reduce(
+            (latest, item) => (item.paidAt > latest ? item.paidAt : latest),
+            d.leaveDate
+          );
+          const [yearText, monthText] = latestPaymentDate.split('-');
+          const periodYear = Number(yearText);
+          const periodMonth = Number(monthText);
+          const invoiceNumber = await allocateNextFyInvoiceNumber(
+            user.organizationId,
+            periodYear,
+            periodMonth,
+            tx as never
+          );
+          const [inv] = await tx
+            .insert(schema.invoices)
+            .values({
+              organizationId: user.organizationId,
+              propertyId: d.propertyId,
+              tenantId: createdTenant.id,
+              invoiceNumber,
+              periodMonth,
+              periodYear,
+              periodStart: d.joinDate,
+              periodEnd: d.leaveDate,
+              items: [
+                {
+                  label: 'Historical imported stay payments (not live rent)',
+                  type: 'OTHER',
+                  amount: historicalTotal,
+                },
+              ],
+              amount: historicalTotal,
+              paidAmount: historicalTotal,
+              source: 'OPENING_BALANCE',
+              dueDate: latestPaymentDate,
+              status: 'PAID',
+              notes: d.historicalPaymentNotes || 'Imported historical stay payment log (settled).',
+            })
+            .returning();
+          createdInvoice = inv;
+
+          for (const paymentEntry of d.historicalPayments) {
+            const [payment] = await tx
+              .insert(schema.payments)
+              .values({
+                organizationId: user.organizationId,
+                invoiceId: inv.id,
+                tenantId: createdTenant.id,
+                amount: paymentEntry.amount,
+                source: 'HISTORICAL_IMPORT',
+                method: paymentEntry.method,
+                reference: paymentEntry.reference,
+                approvalStatus: 'APPROVED',
+                paidAt: paymentEntry.paidAt,
+                recordedByUserId: user.id,
+                notes: paymentEntry.notes || 'Historical payment imported with previous stay.',
+              })
+              .returning();
+            createdPayments.push(payment);
+          }
+        }
+
+        await auditWriter(tx, {
+          organizationId: user.organizationId,
+          actorUserId: user.id,
+          actorName: user.name,
+          actorRole: user.role,
+          action: 'HISTORICAL_STAY_CREATED',
+          entityType: 'TENANT',
+          entityId: createdTenant.id,
+          metadata: {
+            propertyId: d.propertyId,
+            recordSource: 'HISTORICAL_IMPORT',
+            historicalPaymentCount: createdPayments.length,
+          },
+        });
+
+        return { tenant: createdTenant, invoice: createdInvoice, payments: createdPayments };
+      });
+
+      return res.status(201).json(result);
+    } catch (err) {
+      if (err instanceof AdmissionHttpError) {
+        return res.status(err.status).json({ error: err.message });
+      }
+      logServerError('tenants.create_historical_failed', err, {
+        req,
+        res,
+        actorId: req.user?.id,
+        organizationId: req.user?.organizationId,
+      });
+      return res.status(500).json({ error: 'Failed to save previous stay record' });
+    }
+  };
+
+  const updateHistoricalStayHandler = async (req: AuthRequest, res: any) => {
+    try {
+      const user = req.user!;
+      const tenantId = Number(req.params.id);
+      if (!Number.isSafeInteger(tenantId) || tenantId < 1) {
+        return res.status(404).json({ error: 'Historical stay record not found' });
+      }
+      const parsed = updateHistoricalStaySchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid historical stay details' });
+      }
+      const d = parsed.data;
+
+      const updated = await database.transaction(async (tx) => {
+        const [existing] = await tx
+          .select()
+          .from(schema.tenants)
+          .where(
+            and(
+              eq(schema.tenants.id, tenantId),
+              eq(schema.tenants.organizationId, user.organizationId),
+              isNull(schema.tenants.deletedAt)
+            )
+          )
+          .for('update')
+          .limit(1);
+        if (!existing) throw new AdmissionHttpError(404, 'Historical stay record not found');
+        if (!canAccessProperty(user, existing.propertyId)) throw new AdmissionHttpError(403, 'Access denied');
+        if (!isHistoricalTenantRecord(existing)) {
+          throw new AdmissionHttpError(409, 'Only historical logbook stays can be updated via this endpoint.');
+        }
+
+        const [saved] = await tx
+          .update(schema.tenants)
+          .set({
+            name: d.name,
+            phone: d.phone?.trim() ? d.phone.trim() : null,
+            email: d.email?.trim() ? d.email.trim().toLowerCase() : null,
+            joinDate: d.joinDate,
+            leaveDate: d.leaveDate,
+            monthlyRent: d.monthlyRent,
+            historicalRoomNumber: d.historicalRoomNumber?.trim() || null,
+            historicalBedLabel: d.historicalBedLabel?.trim() || null,
+            notes: d.notes?.trim() || null,
+            historicalPaymentNotes: d.historicalPaymentNotes?.trim() || null,
+            updatedAt: new Date(),
+          })
+          .where(and(eq(schema.tenants.id, tenantId), eq(schema.tenants.organizationId, user.organizationId)))
+          .returning();
+
+        await auditWriter(tx, {
+          organizationId: user.organizationId,
+          actorUserId: user.id,
+          actorName: user.name,
+          actorRole: user.role,
+          action: 'HISTORICAL_STAY_UPDATED',
+          entityType: 'TENANT',
+          entityId: tenantId,
+          metadata: { propertyId: existing.propertyId },
+        });
+
+        return saved;
+      });
+
+      return res.json({ tenant: updated });
+    } catch (err) {
+      if (err instanceof AdmissionHttpError) {
+        return res.status(err.status).json({ error: err.message });
+      }
+      logServerError('tenants.update_historical_failed', err, {
+        req,
+        res,
+        actorId: req.user?.id,
+        organizationId: req.user?.organizationId,
+      });
+      return res.status(500).json({ error: 'Failed to update historical stay record' });
+    }
+  };
+
+  return { createHistoricalStayHandler, updateHistoricalStayHandler };
+}
+
+const historicalStayHandlers = createHistoricalStayHandlers();
+tenantsRouter.post('/historical', requireAuth, requireRole('OWNER', 'MANAGER'), historicalStayHandlers.createHistoricalStayHandler);
+tenantsRouter.patch('/historical/:id', requireAuth, requireRole('OWNER', 'MANAGER'), historicalStayHandlers.updateHistoricalStayHandler);
 
 tenantsRouter.get('/:id', requireAuth, requireRole('OWNER', 'MANAGER'), async (req: AuthRequest, res) => {
   try {
@@ -639,7 +935,7 @@ tenantsRouter.get('/:id', requireAuth, requireRole('OWNER', 'MANAGER'), async (r
       room = rRows[0] || null;
     }
 
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = getIstTodayYmd();
     const paymentsByInvoice = new Map<number, typeof tenantPayments>();
     for (const p of tenantPayments) {
       if (p.approvalStatus === 'APPROVED') {
@@ -648,6 +944,42 @@ tenantsRouter.get('/:id', requireAuth, requireRole('OWNER', 'MANAGER'), async (r
         paymentsByInvoice.set(p.invoiceId, arr);
       }
     }
+
+    const normalPaymentIds = tenantPayments
+      .filter((p) => p.source !== 'REVERSAL' && p.approvalStatus === 'APPROVED')
+      .map((p) => p.id);
+    const [reversalRows, receiptOutboxMap] = await Promise.all([
+      normalPaymentIds.length > 0
+        ? db
+            .select({ originalPaymentId: schema.paymentReversals.originalPaymentId })
+            .from(schema.paymentReversals)
+            .where(
+              and(
+                eq(schema.paymentReversals.organizationId, user.organizationId),
+                inArray(schema.paymentReversals.originalPaymentId, normalPaymentIds)
+              )
+            )
+        : Promise.resolve([]),
+      loadWhatsappReceiptOutboxMap(db, user.organizationId, normalPaymentIds),
+    ]);
+    const reversedPaymentIds = new Set(reversalRows.map((row) => row.originalPaymentId));
+    const enrichedPayments = tenantPayments.map((payment) => {
+      const isReversed = reversedPaymentIds.has(payment.id);
+      return {
+        ...payment,
+        isReversed,
+        whatsappReceipt: mapOutboxRowToWhatsappReceipt({
+          paymentId: payment.id,
+          source: payment.source,
+          approvalStatus: payment.approvalStatus,
+          isReversed,
+          outboxRow: receiptOutboxMap.get(payment.id) ?? null,
+          tenantPhone: tenant.phone,
+          whatsappConsent: tenant.whatsappNotificationConsent,
+          whatsappOptOutAt: tenant.whatsappNotificationOptOutAt,
+        }),
+      };
+    });
 
     const reconciledInvoices = tenantInvoices.map((inv) => {
       const reconciled = reconcileInvoiceWithPayments(inv, paymentsByInvoice.get(inv.id) ?? [], todayStr);
@@ -668,7 +1000,7 @@ tenantsRouter.get('/:id', requireAuth, requireRole('OWNER', 'MANAGER'), async (r
       bed,
       room,
       invoices: reconciledInvoices,
-      payments: tenantPayments,
+      payments: enrichedPayments,
       complaints: tenantComplaints,
       moveOutRequests: tenantMoveOutRequests,
       unpaidBalance,
@@ -688,7 +1020,11 @@ tenantsRouter.post('/:id/unlink', requireAuth, requireRole('OWNER'),  async (req
 
   try {
     const [existingTenant] = await db
-      .select({ id: schema.tenants.id, propertyId: schema.tenants.propertyId })
+      .select({
+        id: schema.tenants.id,
+        propertyId: schema.tenants.propertyId,
+        recordSource: schema.tenants.recordSource,
+      })
       .from(schema.tenants)
       .where(
         and(
@@ -701,6 +1037,9 @@ tenantsRouter.post('/:id/unlink', requireAuth, requireRole('OWNER'),  async (req
     if (!existingTenant) return res.status(404).json({ error: 'Tenant record not found.' });
     if (!canAccessProperty(user, existingTenant.propertyId)) {
       return res.status(403).json({ error: 'Access denied.' });
+    }
+    if (isHistoricalTenantRecord(existingTenant)) {
+      return res.status(409).json({ error: 'Historical logbook stays do not have student portal accounts.' });
     }
 
     const [tenant] = await db
@@ -763,6 +1102,11 @@ export function createUpdateTenantHandler(deps: { database?: typeof db } = {}) {
       if (!canAccessProperty(user, tenant.propertyId)) {
         return res.status(403).json({ error: 'Access denied' });
       }
+      if (isHistoricalTenantRecord(tenant)) {
+        return res.status(409).json({
+          error: 'Historical logbook stays must be edited from the Previous Stay workflow.',
+        });
+      }
 
       const parsed = updateTenantProfileSchema.safeParse(req.body);
       if (!parsed.success) {
@@ -803,6 +1147,12 @@ export function createUpdateTenantHandler(deps: { database?: typeof db } = {}) {
         }
         if (!canAccessProperty(user, lockedTenant.propertyId)) {
           throw new AdmissionHttpError(403, 'Access denied');
+        }
+        if (isHistoricalTenantRecord(lockedTenant)) {
+          throw new AdmissionHttpError(
+            409,
+            'Historical logbook stays must be edited from the Previous Stay workflow.'
+          );
         }
 
         const nextPhone = d.phone ? d.phone.replace(/\D/g, '').slice(-10) : lockedTenant.phone;
@@ -1044,44 +1394,74 @@ export function createUpdateTenantHandler(deps: { database?: typeof db } = {}) {
 
 tenantsRouter.patch('/:id', requireAuth, requireRole('OWNER', 'MANAGER'), createUpdateTenantHandler());
 
-tenantsRouter.patch('/:id/kyc-status', requireAuth, requireRole('OWNER', 'MANAGER'),  async (req: AuthRequest, res) => {
+export function createUpdateTenantKycStatusHandler(deps: HistoricalStayHandlersDeps = {}) {
+  const database = deps.database ?? db;
+  const auditWriter = deps.auditWriter ?? recordAuditTx;
+
+  return async (req: AuthRequest, res: any) => {
   try {
     const user = req.user!;
     const tenantId = Number(req.params.id);
+    if (!Number.isSafeInteger(tenantId) || tenantId < 1) {
+      return res.status(404).json({ error: 'Tenant not found' });
+    }
     const status = String(req.body?.status || '').toUpperCase();
     if (!['VERIFIED', 'PENDING', 'REJECTED'].includes(status)) {
       return res.status(400).json({ error: 'Invalid KYC status' });
     }
 
-    const [tenant] = await db
-      .select()
-      .from(schema.tenants)
-      .where(and(eq(schema.tenants.id, tenantId), eq(schema.tenants.organizationId, user.organizationId), isNull(schema.tenants.deletedAt)))
-      .limit(1);
+    const updated = await database.transaction(async (tx) => {
+      const [tenant] = await tx
+        .select()
+        .from(schema.tenants)
+        .where(and(eq(schema.tenants.id, tenantId), eq(schema.tenants.organizationId, user.organizationId), isNull(schema.tenants.deletedAt)))
+        .for('update')
+        .limit(1);
 
-    if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
-    if (!canAccessProperty(user, tenant.propertyId)) return res.status(403).json({ error: 'Access denied' });
+      if (!tenant) throw new AdmissionHttpError(404, 'Tenant not found');
+      if (!canAccessProperty(user, tenant.propertyId)) throw new AdmissionHttpError(403, 'Access denied');
+      if (isHistoricalTenantRecord(tenant)) {
+        throw new AdmissionHttpError(409, 'Historical logbook stays cannot change live KYC verification status.');
+      }
 
-    const [updated] = await db
-      .update(schema.tenants)
-      .set({ kycVerifiedStatus: status, updatedAt: new Date() })
-      .where(eq(schema.tenants.id, tenant.id))
-      .returning();
+      const [saved] = await tx
+        .update(schema.tenants)
+        .set({ kycVerifiedStatus: status, updatedAt: new Date() })
+        .where(
+          and(
+            eq(schema.tenants.id, tenant.id),
+            eq(schema.tenants.organizationId, user.organizationId),
+            eq(schema.tenants.recordSource, 'LIVE')
+          )
+        )
+        .returning();
 
-    await logAudit({
-      user,
-      action: 'TENANT_KYC_STATUS_UPDATED',
-      entityType: 'TENANT',
-      entityId: tenant.id,
-      metadata: { kycVerifiedStatus: status },
+      await auditWriter(tx, {
+        organizationId: user.organizationId,
+        actorUserId: user.id,
+        actorName: user.name,
+        actorRole: user.role,
+        action: 'TENANT_KYC_STATUS_UPDATED',
+        entityType: 'TENANT',
+        entityId: tenant.id,
+        metadata: { kycVerifiedStatus: status },
+      });
+
+      return saved;
     });
 
     return res.json({ tenant: updated });
   } catch (err) {
+    if (err instanceof AdmissionHttpError) {
+      return res.status(err.status).json({ error: err.message });
+    }
     logServerError('tenants.kyc_status_update_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
     return res.status(500).json({ error: 'Failed to update KYC verification status' });
   }
-});
+  };
+}
+
+tenantsRouter.patch('/:id/kyc-status', requireAuth, requireRole('OWNER', 'MANAGER'), createUpdateTenantKycStatusHandler());
 
 tenantsRouter.patch(
   '/:id/move-out-requests/:requestId',
@@ -1104,6 +1484,9 @@ tenantsRouter.patch(
         .limit(1);
       if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
       if (!canAccessProperty(user, tenant.propertyId)) return res.status(403).json({ error: 'Access denied' });
+      if (isHistoricalTenantRecord(tenant)) {
+        return res.status(409).json({ error: 'Historical logbook stays cannot have move-out requests.' });
+      }
 
       const [updatedReq] = await db
         .update(schema.moveOutRequests)
@@ -1130,6 +1513,24 @@ tenantsRouter.patch(
           .update(schema.tenants)
           .set({ status: 'ACTIVE', leaveDate: null, updatedAt: new Date() })
           .where(eq(schema.tenants.id, tenant.id));
+      }
+
+      const moveOutKeyBase = `moveout-review:${updatedReq.id}:${updatedReq.status}`;
+      if (tenant.userId) {
+        await enqueueOutboxNotificationSafe({
+          organizationId: user.organizationId,
+          propertyId: tenant.propertyId,
+          tenantId: tenant.id,
+          userId: tenant.userId,
+          channel: 'IN_APP',
+          notificationType: 'NOTICE_BROADCAST',
+          idempotencyKey: `${moveOutKeyBase}:in_app`,
+          payloadJson: {
+            subject: `Move-out request ${updatedReq.status.toLowerCase()}`,
+            body: `Your vacate request for ${updatedReq.requestedLeaveDate} is now ${updatedReq.status}.${updatedReq.ownerNote ? ` Note: ${updatedReq.ownerNote}` : ''}`,
+            linkUrl: '/tenant',
+          },
+        });
       }
 
       return res.json({ moveOutRequest: updatedReq });
@@ -1172,6 +1573,7 @@ tenantsRouter.post('/:id/transfer', requireAuth, requireRole('OWNER', 'MANAGER')
         .limit(1);
       if (!tenant) throw new AdmissionHttpError(404, 'Tenant not found.');
       if (!canAccessProperty(user, tenant.propertyId)) throw new AdmissionHttpError(403, 'Access denied.');
+      if (isHistoricalTenantRecord(tenant)) throw new AdmissionHttpError(409, 'Historical logbook stays cannot be transferred.');
       if (tenant.status === 'LEFT') throw new AdmissionHttpError(409, 'A checked-out tenant cannot be transferred.');
 
       const [targetBed] = await tx
@@ -1202,6 +1604,9 @@ tenantsRouter.post('/:id/transfer', requireAuth, requireRole('OWNER', 'MANAGER')
         .orderBy(asc(schema.properties.id))
         .for('update');
       if (properties.length !== propertyIds.length) throw new AdmissionHttpError(404, 'Property not found.');
+      if (properties.some((property) => !isActiveHostelProperty(property))) {
+        throw new AdmissionHttpError(409, 'Archived or closed hostels cannot participate in live transfers.');
+      }
       if (properties.some((property) => !isLogbookAutomationActive(property))) {
         throw new AdmissionHttpError(409, 'Activate both property logbooks before transferring a tenant.');
       }
@@ -1369,6 +1774,9 @@ tenantsRouter.post('/:id/move-out', requireAuth, requireRole('OWNER', 'MANAGER')
       if (!canAccessProperty(user, lockedTenant.propertyId)) {
         throw new AdmissionHttpError(403, 'Access denied');
       }
+      if (isHistoricalTenantRecord(lockedTenant)) {
+        throw new AdmissionHttpError(409, 'Historical logbook stays are already closed records.');
+      }
       if (lockedTenant.status === 'LEFT') {
         throw new AdmissionHttpError(409, 'This tenant has already been checked out.');
       }
@@ -1496,6 +1904,24 @@ tenantsRouter.post('/:id/move-out', requireAuth, requireRole('OWNER', 'MANAGER')
 
       return { tenant: updated, settlement };
     });
+
+    const settleKeyBase = `moveout-complete:${result.tenant.id}:${parsed.data.leaveDate}`;
+    if (result.tenant.userId) {
+      await enqueueOutboxNotificationSafe({
+        organizationId: user.organizationId,
+        propertyId: result.tenant.propertyId,
+        tenantId: result.tenant.id,
+        userId: result.tenant.userId,
+        channel: 'IN_APP',
+        notificationType: 'NOTICE_BROADCAST',
+        idempotencyKey: `${settleKeyBase}:in_app`,
+        payloadJson: {
+          subject: 'Move-out & security deposit settled',
+          body: `Checked out on ${parsed.data.leaveDate}. Net refundable deposit: ₹${result.settlement.netRefundable.toLocaleString('en-IN')}.`,
+          linkUrl: '/tenant',
+        },
+      });
+    }
 
     return res.json({ tenant: result.tenant, settlement: result.settlement });
   } catch (err) {

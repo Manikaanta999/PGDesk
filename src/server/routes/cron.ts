@@ -6,7 +6,7 @@ import { verifyCronSecret } from '../../lib/security.ts';
 import { runBillingCycleForOrg } from '../billingEngine.ts';
 import { expirePendingInvitations } from '../invitations.ts';
 import { enqueueRentReminders, processNotificationOutbox } from '../notifications.ts';
-import { expireOrganizationTrials, reconcileExpiredPastDueOrganizations } from '../subscriptions.ts';
+import { expireOrganizationTrials, reconcileExpiredPastDueOrganizations, sendUpcomingSubscriptionRenewalReminders } from '../subscriptions.ts';
 import { cleanupExpiredUploads, type CleanupExpiredUploadsResult } from './files.ts';
 import { recordAuditTx } from '../audit.ts';
 import { logServerError } from '../safeLogger.ts';
@@ -20,6 +20,7 @@ export interface CronRouterDeps {
   processOutbox?: typeof processNotificationOutbox;
   expireTrials?: typeof expireOrganizationTrials;
   reconcileGraceExpiry?: typeof reconcileExpiredPastDueOrganizations;
+  sendRenewalReminders?: () => Promise<number>;
 }
 
 function getTodayISTYMD(): { asOfDate: string; year: number; month: number } {
@@ -44,6 +45,11 @@ export function createCronRouter(deps: CronRouterDeps = {}): Router {
   const processOutbox = deps.processOutbox ?? processNotificationOutbox;
   const expireTrials = deps.expireTrials ?? expireOrganizationTrials;
   const reconcileGraceExpiry = deps.reconcileGraceExpiry ?? reconcileExpiredPastDueOrganizations;
+  const sendRenewalReminders =
+    deps.sendRenewalReminders ??
+    (deps.expireTrials || deps.reconcileGraceExpiry
+      ? async () => 0
+      : () => sendUpcomingSubscriptionRenewalReminders());
 
   router.post('/expire-invitations', async (req, res) => {
     try {
@@ -104,7 +110,8 @@ export function createCronRouter(deps: CronRouterDeps = {}): Router {
       const now = new Date();
       const trialsExpired = await expireTrials(now);
       const gracePeriodsReconciled = await reconcileGraceExpiry(now);
-      return res.json({ ok: true, trialsExpired, gracePeriodsReconciled });
+      const renewalRemindersQueued = await sendRenewalReminders();
+      return res.json({ ok: true, trialsExpired, gracePeriodsReconciled, renewalRemindersQueued });
     } catch (err) {
       logServerError('cron.reconcile_subscriptions_failed', err, { req, res });
       return res.status(500).json({ error: 'Subscription reconciliation failed' });
@@ -174,6 +181,7 @@ export function createCronRouter(deps: CronRouterDeps = {}): Router {
       const notificationDelivery = await processOutbox();
       const trialsExpired = await expireTrials();
       const gracePeriodsReconciled = await reconcileGraceExpiry();
+      const renewalRemindersQueued = await sendRenewalReminders();
       const uploadCleanup = await cleanupUploads();
 
       return res.json({
@@ -187,6 +195,7 @@ export function createCronRouter(deps: CronRouterDeps = {}): Router {
         notificationDelivery,
         trialsExpired,
         gracePeriodsReconciled,
+        renewalRemindersQueued,
         uploadsCleaned: uploadCleanup.cleanedCount,
         uploadCleanup: {
           cleanedCount: uploadCleanup.cleanedCount,

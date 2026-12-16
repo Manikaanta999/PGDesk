@@ -811,6 +811,8 @@ test('post-lockout-expiry invalidated-token retries return 400 without re-lockin
         next();
       },
       checkEmailConflict: async () => false,
+      isEmailConfigured: () => true,
+      sendEmail: async () => ({ sent: true, channel: 'console' }),
       recordAudit: async () => {},
     })
   );
@@ -1843,6 +1845,8 @@ test('SEC-01: /verify-otp, /email-change/*, and /phone-change/* reject legacy SH
         next();
       },
       checkEmailConflict: async () => false,
+      isEmailConfigured: () => true,
+      sendEmail: async () => ({ sent: true, channel: 'console' }),
       recordAudit: async () => {},
     })
   );
@@ -2030,5 +2034,362 @@ test('SEC-01: /verify-otp, /email-change/*, and /phone-change/* reject legacy SH
   } finally {
     await closeServer(sValid.server);
     await closeServer(sBad.server);
+  }
+});
+
+test('login blocks unverified OWNER, MANAGER, and TENANT accounts; forgot-password skips unverified users; request-otp enforces 30s cooldown & rejects disposable email; email-change notifies previous email', async () => {
+  const { hashPassword } = await import('../../lib/security.ts');
+  let currentNow = new Date('2026-12-10T10:00:00.000Z');
+  const sentEmails: Array<{ to: string; subject: string }> = [];
+  const securityNotifications: Array<{ recipient: unknown; subject: unknown }> = [];
+
+  const env = {
+    AUTH_EMAIL_VERIFICATION_ENABLED: 'true',
+    AUTH_EMAIL_PASSWORD_RESET_ENABLED: 'true',
+    EMAIL_FROM: 'PGMantra <noreply@pgmantra.in>',
+    RESEND_API_KEY: 're_test_dummy',
+    SESSION_SECRET: TEST_SESSION_SECRET,
+    PGDESK_RESET_OTP_HMAC_KEY: TEST_RESET_OTP_HMAC_KEY,
+  } as NodeJS.ProcessEnv;
+
+  const passwordHash = hashPassword('StrongPass@123');
+  const store = createMemoryOtpGuardStore(
+    [
+      {
+        id: 401,
+        organizationId: 10,
+        name: 'Unverified Owner',
+        email: 'unverified.owner@example.com',
+        phone: '9876543210',
+        role: 'OWNER',
+        emailVerified: false,
+      },
+      {
+        id: 402,
+        organizationId: 10,
+        name: 'Unverified Manager',
+        email: 'unverified.manager@example.com',
+        phone: '9876543211',
+        role: 'MANAGER',
+        emailVerified: false,
+      },
+      {
+        id: 403,
+        organizationId: 10,
+        name: 'Unverified Tenant',
+        email: 'unverified.tenant@example.com',
+        phone: '9876543212',
+        role: 'TENANT',
+        emailVerified: false,
+      },
+      {
+        id: 404,
+        organizationId: 10,
+        name: 'Verified User',
+        email: 'old@example.com',
+        phone: '9876543213',
+        role: 'OWNER',
+        emailVerified: true,
+        pendingEmail: 'new@example.com',
+        pendingEmailCodeHash: hashAccountOtp(
+          { userId: 404, otp: '445566', purpose: EMAIL_CHANGE_OTP_PURPOSE },
+          env
+        ),
+        pendingEmailExpiresAt: new Date('2026-12-10T10:30:00.000Z'),
+      },
+    ],
+    () => currentNow
+  );
+
+  const app = express();
+  app.use(express.json());
+  app.use(
+    '/api/auth',
+    createAuthRouter({
+      otpGuard: store,
+      now: () => currentNow,
+      env,
+      ensureReady: async () => {},
+      isEmailConfigured: () => true,
+      sendEmail: async (payload) => {
+        sentEmails.push({ to: payload.to, subject: payload.subject });
+        return { sent: true, channel: 'resend' as const };
+      },
+      findLoginCandidates: async (identifier) => {
+        const user = store.getUsers().find((u) => u.email.toLowerCase() === identifier.toLowerCase());
+        if (!user) return [];
+        return [
+          {
+            id: user.id,
+            organizationId: user.organizationId,
+            name: user.name,
+            email: user.email,
+            phone: user.phone,
+            photoUrl: null,
+            role: user.role,
+            assignedPropertyIds: [],
+            passwordHash,
+            isActive: true,
+            emailVerified: user.emailVerified,
+            firebaseUid: null,
+            otpCodeHash: null,
+            otpExpiresAt: null,
+            otpFailedAttempts: 0,
+            otpLockedUntil: null,
+            resetCodeHash: null,
+            resetExpiresAt: null,
+            resetFailedAttempts: 0,
+            resetLockedUntil: null,
+            pendingEmail: null,
+            pendingEmailCodeHash: null,
+            pendingEmailExpiresAt: null,
+            emailChangeFailedAttempts: 0,
+            emailChangeLockedUntil: null,
+            pendingPhone: null,
+            pendingPhoneCodeHash: null,
+            pendingPhoneExpiresAt: null,
+            phoneChangeFailedAttempts: 0,
+            phoneChangeLockedUntil: null,
+            tokenVersion: 1,
+            notificationPrefs: null,
+            lastLoginAt: null,
+            createdAt: currentNow,
+          },
+        ] as never[];
+      },
+    })
+  );
+  app.use(
+    '/api/account',
+    createAccountRouter({
+      otpGuard: store,
+      now: () => currentNow,
+      env,
+      authMiddleware: (req: AuthRequest, _res, next) => {
+        req.user = {
+          id: 404,
+          organizationId: 10,
+          name: 'Verified User',
+          email: 'old@example.com',
+          phone: '9876543213',
+          role: 'OWNER',
+          assignedPropertyIds: [],
+        };
+        next();
+      },
+      recordAudit: async () => {},
+      enqueueSecurityNotification: async (input) => {
+        securityNotifications.push({
+          recipient: input.payloadJson?.recipient,
+          subject: input.payloadJson?.subject,
+        });
+        return 1;
+      },
+    })
+  );
+
+  const { server, baseUrl } = await startServer(app);
+  try {
+    // Unverified OWNER, MANAGER, TENANT blocked from password login
+    for (const email of [
+      'unverified.owner@example.com',
+      'unverified.manager@example.com',
+      'unverified.tenant@example.com',
+    ]) {
+      const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ identifier: email, password: 'StrongPass@123' }),
+      });
+      assert.equal(loginRes.status, 403);
+      const body = (await loginRes.json()) as { code: string; requiresOtp: boolean };
+      assert.equal(body.code, 'EMAIL_NOT_VERIFIED');
+      assert.equal(body.requiresOtp, true);
+    }
+
+    // /forgot-password returns generic 200 without sending email to unverified users
+    const forgotUnverified = await fetch(`${baseUrl}/api/auth/forgot-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier: 'unverified.owner@example.com' }),
+    });
+    assert.equal(forgotUnverified.status, 200);
+    assert.equal(sentEmails.length, 0);
+
+    // /request-otp rejects disposable domains before cooldown/send
+    const disposableRes = await fetch(`${baseUrl}/api/auth/request-otp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'throwaway@yopmail.com' }),
+    });
+    assert.equal(disposableRes.status, 400);
+    const disposableBody = (await disposableRes.json()) as { code: string };
+    assert.equal(disposableBody.code, 'DISPOSABLE_EMAIL');
+
+    // /request-otp enforces 30s cooldown per user
+    const firstOtp = await fetch(`${baseUrl}/api/auth/request-otp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'unverified.owner@example.com' }),
+    });
+    assert.equal(firstOtp.status, 200);
+    assert.equal(sentEmails.length, 1);
+
+    const cooldownOtp = await fetch(`${baseUrl}/api/auth/request-otp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'unverified.owner@example.com' }),
+    });
+    assert.equal(cooldownOtp.status, 200);
+    assert.equal(sentEmails.length, 1, '30s cooldown prevents duplicate OTP dispatch');
+
+    currentNow = new Date(currentNow.getTime() + 31 * 1000);
+    const afterCooldownOtp = await fetch(`${baseUrl}/api/auth/request-otp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'unverified.owner@example.com' }),
+    });
+    assert.equal(afterCooldownOtp.status, 200);
+    assert.equal(sentEmails.length, 2);
+
+    // Email change confirmation queues security notification to previous email
+    const confirmEmailChange = await fetch(`${baseUrl}/api/account/email-change/confirm`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: '445566' }),
+    });
+    assert.equal(confirmEmailChange.status, 200);
+    assert.equal(securityNotifications.some((n) => n.recipient === 'old@example.com'), true);
+  } finally {
+    await closeServer(server);
+  }
+});
+
+test('M1: /request-otp and /forgot-password report explicit Resend rejections as 503 while preserving nonexistent-user enumeration protection', async () => {
+  const currentNow = new Date('2026-12-14T10:00:00.000Z');
+  let outboxDispatchCount = 0;
+
+  const env = {
+    NODE_ENV: 'development',
+    AUTH_EMAIL_VERIFICATION_ENABLED: 'true',
+    AUTH_EMAIL_PASSWORD_RESET_ENABLED: 'true',
+    RESEND_API_KEY: 're_test_dummy',
+    SESSION_SECRET: TEST_SESSION_SECRET,
+    PGDESK_RESET_OTP_HMAC_KEY: TEST_RESET_OTP_HMAC_KEY,
+  } as NodeJS.ProcessEnv;
+
+  const store = createMemoryOtpGuardStore(
+    [
+      {
+        id: 501,
+        organizationId: 10,
+        name: 'Existing Owner',
+        email: 'owner@example.com',
+        phone: '9876543210',
+        role: 'OWNER',
+        emailVerified: true,
+      },
+    ],
+    () => currentNow
+  );
+
+  const app = express();
+  app.use(express.json());
+  app.use(
+    '/api/auth',
+    createAuthRouter({
+      otpGuard: store,
+      now: () => currentNow,
+      env,
+      ensureReady: async () => {},
+      isEmailConfigured: () => true,
+      sendOutboxEmail: async () => {
+        outboxDispatchCount += 1;
+        return { kind: 'rejected', channel: 'resend', status: 403 };
+      },
+      validateEmail: async (raw) => ({
+        ok: true,
+        normalizedEmail: raw.trim().toLowerCase(),
+        domain: 'example.com',
+        mxStatus: 'SKIPPED',
+      }),
+    })
+  );
+  app.use(
+    '/api/account',
+    createAccountRouter({
+      otpGuard: store,
+      now: () => currentNow,
+      env: { ...env, RESEND_API_KEY: undefined },
+      isEmailConfigured: () => false,
+      authMiddleware: (req: AuthRequest, _res, next) => {
+        req.user = {
+          id: 501,
+          organizationId: 10,
+          name: 'Existing Owner',
+          email: 'owner@example.com',
+          phone: '9876543210',
+          role: 'OWNER',
+          assignedPropertyIds: [],
+        };
+        next();
+      },
+      validateEmail: async (raw) => ({
+        ok: true,
+        normalizedEmail: raw.trim().toLowerCase(),
+        domain: 'example.com',
+        mxStatus: 'SKIPPED',
+      }),
+      checkEmailConflict: async () => false,
+    })
+  );
+
+  const { server, baseUrl } = await startServer(app);
+  try {
+    const missingOtpRes = await fetch(`${baseUrl}/api/auth/request-otp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'missing@example.com' }),
+    });
+    assert.equal(missingOtpRes.status, 200);
+    assert.equal(outboxDispatchCount, 0);
+
+    const rejectedOtpRes = await fetch(`${baseUrl}/api/auth/request-otp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'owner@example.com' }),
+    });
+    assert.equal(rejectedOtpRes.status, 503);
+    const rejectedOtpBody = (await rejectedOtpRes.json()) as { code: string };
+    assert.equal(rejectedOtpBody.code, 'EMAIL_DELIVERY_REJECTED');
+    assert.equal(store.getUsers().find((u) => u.id === 501)?.otpCodeHash, null);
+
+    const missingForgotRes = await fetch(`${baseUrl}/api/auth/forgot-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier: 'missing@example.com' }),
+    });
+    assert.equal(missingForgotRes.status, 200);
+
+    const rejectedForgotRes = await fetch(`${baseUrl}/api/auth/forgot-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier: 'owner@example.com' }),
+    });
+    assert.equal(rejectedForgotRes.status, 503);
+    const rejectedForgotBody = (await rejectedForgotRes.json()) as { code: string };
+    assert.equal(rejectedForgotBody.code, 'EMAIL_DELIVERY_REJECTED');
+    assert.equal(store.getUsers().find((u) => u.id === 501)?.resetTokenHash, null);
+
+    const unconfiguredEmailChange = await fetch(`${baseUrl}/api/account/email-change/request`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ newEmail: 'next@example.com', currentPassword: '' }),
+    });
+    assert.equal(unconfiguredEmailChange.status, 503);
+    assert.equal(store.getUsers().find((u) => u.id === 501)?.pendingEmail, null);
+    assert.equal(store.getUsers().find((u) => u.id === 501)?.pendingEmailCodeHash, null);
+  } finally {
+    await closeServer(server);
   }
 });

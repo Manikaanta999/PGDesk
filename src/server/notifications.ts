@@ -1,9 +1,10 @@
-import { and, eq, inArray, isNull, lte, lt, or, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, lte, lt, or, sql } from 'drizzle-orm';
 import { db, schema } from '../db/index.ts';
 import type { UserNotificationPrefs } from '../db/schema.ts';
 import { addDaysYmd, reconcileInvoiceWithPayments } from '../lib/billing.ts';
 import { sanitizeNotificationPrefs } from '../lib/studentPortalHelpers.ts';
 import { isLogbookAutomationActive } from './logbookSetupPolicy.ts';
+import { isActiveHostelProperty, isHistoricalTenantRecord } from './historicalLogbookPolicy.ts';
 import { createNotificationProviders, type NotificationProviders } from './notificationProviders.ts';
 import {
   createReminderIdempotencyKey,
@@ -18,6 +19,7 @@ import {
   type NotificationOutboxRepository,
 } from './notificationOutboxWorker.ts';
 import { finalizeNotificationOutcomeTx, prepareNotificationDispatchTx } from './notificationCommerce.ts';
+import { isEmailAddressSuppressedInOutbox } from './transactionalOutbox.ts';
 
 function isReminderOptedIn(
   tenant: typeof schema.tenants.$inferSelect,
@@ -42,7 +44,7 @@ function reminderPayload(invoiceId: number, kind: RentReminderKind) {
 
 export async function enqueueRentReminders(asOfDate: string): Promise<number> {
   const properties = await db.select().from(schema.properties).where(isNull(schema.properties.deletedAt));
-  const activeProperties = properties.filter(isLogbookAutomationActive);
+  const activeProperties = properties.filter((p) => isActiveHostelProperty(p) && isLogbookAutomationActive(p));
   if (!activeProperties.length) return 0;
 
   const propertyIds = activeProperties.map((property) => property.id);
@@ -100,7 +102,9 @@ export async function enqueueRentReminders(asOfDate: string): Promise<number> {
     const tenant = tenantById.get(invoice.tenantId);
     if (
       !property?.logbookActivatedAt ||
+      !isActiveHostelProperty(property) ||
       !tenant ||
+      isHistoricalTenantRecord(tenant) ||
       property.organizationId !== invoice.organizationId ||
       tenant.organizationId !== invoice.organizationId ||
       tenant.status === 'LEFT'
@@ -124,7 +128,7 @@ export async function enqueueRentReminders(asOfDate: string): Promise<number> {
     if (!kind) continue;
 
     const userPrefs = tenant.userId ? userPrefsById.get(tenant.userId) : null;
-    for (const channel of ['EMAIL', 'WHATSAPP'] as const) {
+    for (const channel of ['WHATSAPP'] as const) {
       if (!isReminderOptedIn(tenant, channel, userPrefs)) continue;
       values.push({
         organizationId: invoice.organizationId,
@@ -285,12 +289,41 @@ export async function processNotificationOutbox(
                 )
               )
               .limit(1)
-          : Promise.resolve([]),
+          : claimed.notificationType === 'SUBSCRIPTION_ALERT'
+            ? db
+                .select({
+                  email: schema.users.email,
+                  phone: schema.users.phone,
+                  notificationPrefs: schema.users.notificationPrefs,
+                })
+                .from(schema.users)
+                .where(
+                  and(
+                    eq(schema.users.organizationId, claimed.organizationId),
+                    eq(schema.users.role, 'OWNER'),
+                    eq(schema.users.isActive, true)
+                  )
+                )
+                .orderBy(asc(schema.users.id))
+                .limit(1)
+            : Promise.resolve([]),
       ]);
       approvedPayments = payments;
       notificationPrefs = targetUser[0]?.notificationPrefs ?? null;
       userEmail = targetUser[0]?.email ?? null;
       userPhone = targetUser[0]?.phone ?? null;
+
+      let emailSuppressed = false;
+      if (claimed.channel === 'EMAIL') {
+        const payloadRecipient =
+          typeof claimed.payloadJson?.recipient === 'string' && claimed.payloadJson.recipient.trim()
+            ? claimed.payloadJson.recipient.trim()
+            : null;
+        const emailTarget = payloadRecipient ?? tenant?.email ?? userEmail;
+        if (emailTarget) {
+          emailSuppressed = await isEmailAddressSuppressedInOutbox(emailTarget);
+        }
+      }
 
       return {
         property: property ?? null,
@@ -300,6 +333,7 @@ export async function processNotificationOutbox(
         notificationPrefs,
         userEmail,
         userPhone,
+        emailSuppressed,
       };
     },
     markSkipped: async (claimed, reason, at) => {
@@ -351,12 +385,13 @@ export async function processNotificationOutbox(
         }).where(and(eq(schema.notificationOutbox.id, claimed.id),eq(schema.notificationOutbox.organizationId, claimed.organizationId),eq(schema.notificationOutbox.idempotencyKey, claimed.idempotencyKey),eq(schema.notificationOutbox.status, 'UNKNOWN'),eq(schema.notificationOutbox.updatedAt, now))).returning({id:schema.notificationOutbox.id});
         if(!persisted)return false;
         await finalizeNotificationOutcomeTx(tx,claimed,update.status,billing,update.updatedAt);
-        if (
-          claimed.channel === 'WHATSAPP' &&
-          update.status === 'SKIPPED' &&
-          update.lastError &&
-          !update.lastError.toLowerCase().includes('opted out')
-        ) {
+        const shouldCreateInAppRow =
+          (claimed.channel === 'IN_APP' && update.status === 'SENT') ||
+          (claimed.channel === 'WHATSAPP' &&
+            update.status === 'SKIPPED' &&
+            update.lastError &&
+            !update.lastError.toLowerCase().includes('opted out'));
+        if (shouldCreateInAppRow) {
           let recipientUserId = claimed.userId ?? null;
           if (!recipientUserId && claimed.tenantId) {
             const [tenantRow] = await tx
@@ -373,18 +408,41 @@ export async function processNotificationOutbox(
           }
           if (recipientUserId) {
             const reminderKind = claimed.payload?.reminderKind;
+            const customSubject =
+              typeof claimed.payloadJson?.subject === 'string' && claimed.payloadJson.subject.trim()
+                ? claimed.payloadJson.subject.trim()
+                : '';
             const title =
-              claimed.notificationType === 'RENT_REMINDER'
+              customSubject ||
+              (claimed.notificationType === 'RENT_REMINDER'
                 ? reminderKind === 'OVERDUE'
                   ? 'Overdue rent reminder'
                   : 'Upcoming rent reminder'
-                : claimed.notificationType.replaceAll('_', ' ');
+                : claimed.notificationType.replaceAll('_', ' '));
             const body =
               typeof claimed.payloadJson?.body === 'string' && claimed.payloadJson.body.trim()
                 ? claimed.payloadJson.body.trim()
                 : claimed.notificationType === 'RENT_REMINDER'
                   ? 'You have a rent reminder pending in your hostel account.'
                   : `Notification update (${claimed.notificationType.replaceAll('_', ' ')}) from your hostel.`;
+            const linkUrl =
+              typeof claimed.payloadJson?.linkUrl === 'string' && claimed.payloadJson.linkUrl.trim()
+                ? claimed.payloadJson.linkUrl.trim()
+                : claimed.tenantId === null && claimed.notificationType === 'SUBSCRIPTION_ALERT'
+                  ? '/dashboard/subscription-billing'
+                  : claimed.notificationType === 'COMPLAINT_UPDATE'
+                    ? claimed.tenantId
+                      ? '/tenant?tab=complaints'
+                      : '/dashboard/complaints'
+                    : claimed.notificationType === 'NOTICE_BROADCAST'
+                      ? '/tenant?tab=notices'
+                      : claimed.notificationType === 'RENT_REMINDER' || claimed.notificationType === 'PAYMENT_RECEIPT'
+                        ? claimed.tenantId
+                          ? '/tenant?tab=payments'
+                          : '/dashboard/billing'
+                        : claimed.tenantId
+                          ? '/tenant'
+                          : '/dashboard';
             await tx
               .insert(schema.inAppNotifications)
               .values({
@@ -396,7 +454,7 @@ export async function processNotificationOutbox(
                 title,
                 body,
                 status: 'UNREAD',
-                linkUrl: claimed.notificationType === 'RENT_REMINDER' ? '/tenant/invoices' : '/tenant',
+                linkUrl,
                 createdAt: update.updatedAt,
               })
               .onConflictDoNothing();

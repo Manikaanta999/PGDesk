@@ -21,6 +21,11 @@ export type WhatsAppNotificationInput =
       amountPaid: number;
       paidDate: string;
       receiptNumber: string;
+      tenantName?: string;
+      invoiceNumber?: string;
+      totalRent?: number;
+      previouslyPaid?: number;
+      remainingBalance?: number;
     }
   | {
       type: 'TENANT_ADMISSION';
@@ -38,6 +43,16 @@ export type WhatsAppNotificationInput =
       propertyName: string;
       complaintTitle: string;
       status: string;
+    }
+  | {
+      type: 'SUBSCRIPTION_ALERT';
+      organizationId?: number;
+      recipient: string;
+      propertyName: string;
+      eventKind: string;
+      summaryLine: string;
+      referenceValue: string;
+      actionDate: string;
     };
 
 export type WhatsAppProviderResult =
@@ -73,6 +88,7 @@ export interface WhatsAppCloudOptions {
   timeoutMs?: number;
   organizationId?: number;
   resolveOrgConfig?: (organizationId: number) => Promise<OrganizationWhatsAppSenderRecord | null>;
+  routePolicy?: 'ORG_OR_FALLBACK' | 'PLATFORM_ONLY';
 }
 
 interface TemplateParameter {
@@ -104,6 +120,7 @@ export interface MetaWhatsAppPlatformConfig {
   webhookVerifyToken: string;
   graphApiVersion: string;
   platformPhoneNumberId: string;
+  platformBusinessAccountId: string;
   platformAccessToken: string;
   platformFallbackAvailable: boolean;
 }
@@ -118,12 +135,15 @@ export function resolveMetaWhatsAppPlatformConfig(
   const webhookVerifyToken =
     environment.META_WEBHOOK_VERIFY_TOKEN?.trim() ||
     environment.WHATSAPP_WEBHOOK_VERIFY_TOKEN?.trim() ||
+    environment.WHATSAPP_VERIFY_TOKEN?.trim() ||
     '';
   const graphApiVersion =
     environment.META_GRAPH_API_VERSION?.trim() ||
     environment.WHATSAPP_GRAPH_API_VERSION?.trim() ||
+    environment.WHATSAPP_API_VERSION?.trim() ||
     'v22.0';
   const platformPhoneNumberId = environment.WHATSAPP_PHONE_NUMBER_ID?.trim() || '';
+  const platformBusinessAccountId = environment.WHATSAPP_BUSINESS_ACCOUNT_ID?.trim() || '';
   const platformAccessToken = environment.WHATSAPP_ACCESS_TOKEN?.trim() || '';
 
   return {
@@ -133,10 +153,212 @@ export function resolveMetaWhatsAppPlatformConfig(
     webhookVerifyToken,
     graphApiVersion,
     platformPhoneNumberId,
+    platformBusinessAccountId,
     platformAccessToken,
     platformFallbackAvailable:
       /^\d+$/.test(platformPhoneNumberId) && platformAccessToken.length > 0,
   };
+}
+
+export interface WhatsAppPlatformHealth {
+  configured: boolean;
+  apiReachable: boolean;
+  displayPhoneNumber: string | null;
+  verifiedName: string | null;
+  qualityRating: string | null;
+  configuredTemplates: string[];
+  subscriptionTemplates?: Array<{
+    eventKind: string;
+    envKey: string;
+    configuredTemplateName: string | null;
+    metaApprovalStatus: 'APPROVED' | 'UNVERIFIED' | 'MISSING' | 'REJECTED' | 'NOT_APPROVED';
+    metaCategory: string | null;
+    metaLanguage: string | null;
+  }>;
+  missingSubscriptionTemplateBlockers?: string[];
+  message: string;
+}
+
+const SUBSCRIPTION_TEMPLATE_SPECS = [
+  { eventKind: 'PAYMENT_RECEIPT', envKey: 'WHATSAPP_TEMPLATE_SUBSCRIPTION_PAYMENT_CONFIRMATION' },
+  { eventKind: 'RENEWAL_CONFIRMATION', envKey: 'WHATSAPP_TEMPLATE_SUBSCRIPTION_PAYMENT_CONFIRMATION' },
+  { eventKind: 'RENEWAL_REMINDER', envKey: 'WHATSAPP_TEMPLATE_SUBSCRIPTION_RENEWAL_REMINDER' },
+  { eventKind: 'EXPIRY_WARNING', envKey: 'WHATSAPP_TEMPLATE_SUBSCRIPTION_RENEWAL_REMINDER' },
+  { eventKind: 'PAYMENT_FAILURE', envKey: 'WHATSAPP_TEMPLATE_SUBSCRIPTION_PAYMENT_FAILURE' },
+  { eventKind: 'EXPIRED', envKey: 'WHATSAPP_TEMPLATE_SUBSCRIPTION_EXPIRY' },
+  { eventKind: 'BILLING_ALERT', envKey: 'WHATSAPP_TEMPLATE_SUBSCRIPTION_ALERT' },
+] as const;
+
+export function inspectConfiguredSubscriptionTemplates(environment: WhatsAppEnvironment = process.env) {
+  const genericFallback = environment.WHATSAPP_TEMPLATE_SUBSCRIPTION_ALERT?.trim() || null;
+  const templates = SUBSCRIPTION_TEMPLATE_SPECS.map((spec) => {
+    const specific = environment[spec.envKey]?.trim() || null;
+    const effectiveName = specific ?? genericFallback;
+    return {
+      eventKind: spec.eventKind,
+      envKey: spec.envKey,
+      configuredTemplateName: effectiveName,
+      metaApprovalStatus: (effectiveName ? 'UNVERIFIED' : 'MISSING') as 'APPROVED' | 'UNVERIFIED' | 'MISSING' | 'REJECTED' | 'NOT_APPROVED',
+      metaCategory: null as string | null,
+      metaLanguage: null as string | null,
+    };
+  });
+  const missingSubscriptionTemplateBlockers = templates
+    .filter((entry) => entry.metaApprovalStatus === 'MISSING')
+    .map((entry) => `${entry.eventKind} (${entry.envKey})`);
+  return { templates, missingSubscriptionTemplateBlockers };
+}
+
+export async function checkWhatsAppPlatformHealth(
+  environment: WhatsAppEnvironment = process.env,
+  fetchFn: typeof fetch = fetch
+): Promise<WhatsAppPlatformHealth> {
+  const cfg = resolveMetaWhatsAppPlatformConfig(environment);
+  const configuredTemplates = Object.entries(TEMPLATE_ENVIRONMENT_KEYS)
+    .filter(([, envKey]) => Boolean(environment[envKey]?.trim()))
+    .map(([type]) => type);
+  const subscriptionTemplateInspect = inspectConfiguredSubscriptionTemplates(environment);
+
+  if (!cfg.platformFallbackAvailable) {
+    return {
+      configured: false,
+      apiReachable: false,
+      displayPhoneNumber: null,
+      verifiedName: null,
+      qualityRating: null,
+      configuredTemplates,
+      subscriptionTemplates: subscriptionTemplateInspect.templates,
+      missingSubscriptionTemplateBlockers: subscriptionTemplateInspect.missingSubscriptionTemplateBlockers,
+      message: 'Platform WhatsApp credentials are not configured.',
+    };
+  }
+  if (isLocalAuthTestMode() || isLocalAuthTestMode(environment)) {
+    return {
+      configured: true,
+      apiReachable: false,
+      displayPhoneNumber: null,
+      verifiedName: null,
+      qualityRating: null,
+      configuredTemplates,
+      subscriptionTemplates: subscriptionTemplateInspect.templates,
+      missingSubscriptionTemplateBlockers: subscriptionTemplateInspect.missingSubscriptionTemplateBlockers,
+      message: 'WhatsApp live API checks are disabled in local authentication test mode.',
+    };
+  }
+
+  try {
+    const data = await requestWithTimeout(async (signal) => {
+      const response = await fetchFn(
+        `https://graph.facebook.com/${cfg.graphApiVersion}/${cfg.platformPhoneNumberId}?fields=display_phone_number,verified_name,quality_rating`,
+        {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${cfg.platformAccessToken}` },
+          signal,
+        }
+      );
+      if (!response.ok) {
+        const txt = await response.text().catch(() => '');
+        const parsedErr = parseMetaGraphError(txt);
+        return {
+          ok: false as const,
+          message: parsedErr.errorMessage || `Meta Graph API returned HTTP ${response.status}.`,
+        };
+      }
+      const json = (await response.json()) as {
+        display_phone_number?: string;
+        verified_name?: string;
+        quality_rating?: string;
+      };
+      return { ok: true as const, json };
+    }, REQUEST_TIMEOUT_MS);
+
+    if (!data.ok) {
+      return {
+        configured: true,
+        apiReachable: false,
+        displayPhoneNumber: null,
+        verifiedName: null,
+        qualityRating: null,
+        configuredTemplates,
+        subscriptionTemplates: subscriptionTemplateInspect.templates,
+        missingSubscriptionTemplateBlockers: subscriptionTemplateInspect.missingSubscriptionTemplateBlockers,
+        message: data.message,
+      };
+    }
+
+    let subscriptionTemplates = subscriptionTemplateInspect.templates;
+    let blockers = [...subscriptionTemplateInspect.missingSubscriptionTemplateBlockers];
+    if (cfg.platformBusinessAccountId && /^\d+$/.test(cfg.platformBusinessAccountId)) {
+      try {
+        const tplMeta = await requestWithTimeout(async (signal) => {
+          const tplResp = await fetchFn(
+            `https://graph.facebook.com/${cfg.graphApiVersion}/${cfg.platformBusinessAccountId}/message_templates?fields=name,status,category,language&limit=100`,
+            { method: 'GET', headers: { Authorization: `Bearer ${cfg.platformAccessToken}` }, signal }
+          );
+          if (!tplResp.ok) return null;
+          return (await tplResp.json()) as {
+            data?: Array<{ name?: string; status?: string; category?: string; language?: string }>;
+          };
+        }, REQUEST_TIMEOUT_MS);
+        if (tplMeta && Array.isArray(tplMeta.data)) {
+          const byName = new Map(
+            tplMeta.data
+              .filter((row) => typeof row.name === 'string')
+              .map((row) => [row.name!.trim(), row])
+          );
+          subscriptionTemplates = subscriptionTemplateInspect.templates.map((entry) => {
+            if (!entry.configuredTemplateName) return entry;
+            const found = byName.get(entry.configuredTemplateName);
+            if (!found) {
+              return { ...entry, metaApprovalStatus: 'MISSING' as const };
+            }
+            const rawStatus = (found.status || '').trim().toUpperCase();
+            const status =
+              rawStatus === 'APPROVED'
+                ? ('APPROVED' as const)
+                : rawStatus === 'REJECTED'
+                  ? ('REJECTED' as const)
+                  : ('NOT_APPROVED' as const);
+            return {
+              ...entry,
+              metaApprovalStatus: status,
+              metaCategory: found.category ?? null,
+              metaLanguage: found.language ?? null,
+            };
+          });
+          blockers = subscriptionTemplates
+            .filter((entry) => entry.metaApprovalStatus !== 'APPROVED')
+            .map((entry) => `${entry.eventKind} (${entry.envKey}: ${entry.metaApprovalStatus})`);
+        }
+      } catch {
+        // Keep static UNVERIFIED/MISSING status if template metadata query fails
+      }
+    }
+
+    return {
+      configured: true,
+      apiReachable: true,
+      displayPhoneNumber: data.json.display_phone_number ?? null,
+      verifiedName: data.json.verified_name ?? null,
+      qualityRating: data.json.quality_rating ?? null,
+      configuredTemplates,
+      subscriptionTemplates,
+      missingSubscriptionTemplateBlockers: blockers,
+      message: 'Meta WhatsApp Graph API connection verified.',
+    };
+  } catch {
+    return {
+      configured: true,
+      apiReachable: false,
+      displayPhoneNumber: null,
+      verifiedName: null,
+      qualityRating: null,
+      configuredTemplates,
+      subscriptionTemplates: subscriptionTemplateInspect.templates,
+      missingSubscriptionTemplateBlockers: subscriptionTemplateInspect.missingSubscriptionTemplateBlockers,
+      message: 'Meta WhatsApp API health check timed out or failed.',
+    };
+  }
 }
 
 export async function defaultResolveOrgWhatsAppConfig(
@@ -168,9 +390,30 @@ const TEMPLATE_ENVIRONMENT_KEYS = {
   PAYMENT_CONFIRMATION: 'WHATSAPP_TEMPLATE_PAYMENT_CONFIRMATION',
   TENANT_ADMISSION: 'WHATSAPP_TEMPLATE_TENANT_ADMISSION',
   COMPLAINT_STATUS: 'WHATSAPP_TEMPLATE_COMPLAINT_STATUS',
+  SUBSCRIPTION_ALERT: 'WHATSAPP_TEMPLATE_SUBSCRIPTION_ALERT',
 } as const;
 
-function templateValues(input: WhatsAppNotificationInput): string[] {
+function resolveSubscriptionTemplateEnvKey(eventKind: string): string {
+  const normalized = (eventKind || '').trim().toUpperCase();
+  if (normalized === 'PAYMENT_RECEIPT' || normalized === 'RENEWAL_CONFIRMATION') {
+    return 'WHATSAPP_TEMPLATE_SUBSCRIPTION_PAYMENT_CONFIRMATION';
+  }
+  if (normalized === 'RENEWAL_REMINDER' || normalized === 'EXPIRY_WARNING') {
+    return 'WHATSAPP_TEMPLATE_SUBSCRIPTION_RENEWAL_REMINDER';
+  }
+  if (normalized === 'PAYMENT_FAILURE') {
+    return 'WHATSAPP_TEMPLATE_SUBSCRIPTION_PAYMENT_FAILURE';
+  }
+  if (normalized === 'EXPIRED') {
+    return 'WHATSAPP_TEMPLATE_SUBSCRIPTION_EXPIRY';
+  }
+  return 'WHATSAPP_TEMPLATE_SUBSCRIPTION_ALERT';
+}
+
+function templateValues(
+  input: WhatsAppNotificationInput,
+  useDetailedPaymentTemplate = false
+): string[] {
   switch (input.type) {
     case 'RENT_REMINDER':
       return [
@@ -181,11 +424,29 @@ function templateValues(input: WhatsAppNotificationInput): string[] {
         input.reminderKind === 'OVERDUE' ? 'overdue' : 'upcoming',
       ];
     case 'PAYMENT_CONFIRMATION':
+      if (useDetailedPaymentTemplate && typeof input.remainingBalance === 'number') {
+        return [
+          input.propertyName,
+          input.tenantName?.trim() || 'Resident',
+          input.invoiceNumber?.trim() || input.receiptNumber,
+          String(input.amountPaid),
+          String(input.totalRent ?? input.amountPaid),
+          String(input.remainingBalance),
+          `${input.receiptNumber} (${input.paidDate})`,
+        ];
+      }
       return [input.propertyName, String(input.amountPaid), input.paidDate, input.receiptNumber];
     case 'TENANT_ADMISSION':
       return [input.propertyName, input.tenantName, input.roomLabel, input.joinDate];
     case 'COMPLAINT_STATUS':
       return [input.propertyName, input.complaintTitle, input.status];
+    case 'SUBSCRIPTION_ALERT':
+      return [
+        input.propertyName,
+        input.summaryLine,
+        input.referenceValue,
+        input.actionDate,
+      ];
   }
 }
 
@@ -256,11 +517,29 @@ export function parseMetaGraphError(rawBodyText: string): {
   }
 }
 
+function resolveDetailedPaymentTemplateName(
+  input: WhatsAppNotificationInput,
+  environment: WhatsAppEnvironment
+): string | null {
+  if (input.type !== 'PAYMENT_CONFIRMATION' || typeof input.remainingBalance !== 'number') {
+    return null;
+  }
+  const detailed = environment.WHATSAPP_TEMPLATE_PAYMENT_CONFIRMATION_DETAILED?.trim();
+  if (!detailed || !/^[a-z0-9_]{1,512}$/.test(detailed)) {
+    return null;
+  }
+  return detailed;
+}
+
 function getEffectiveTemplateName(
   input: WhatsAppNotificationInput,
   environment: WhatsAppEnvironment,
   hasOrgConfig: boolean
 ): { templateName?: string; error?: string } {
+  const detailed = resolveDetailedPaymentTemplateName(input, environment);
+  if (detailed) {
+    return { templateName: detailed };
+  }
   const templateKey = TEMPLATE_ENVIRONMENT_KEYS[input.type];
   const configured = environment[templateKey]?.trim();
   if (configured) {
@@ -269,8 +548,10 @@ function getEffectiveTemplateName(
     }
     return { templateName: configured };
   }
-  if (hasOrgConfig && input.type === 'RENT_REMINDER') {
-    return { templateName: 'pgmantra_rent_reminder' };
+  if (hasOrgConfig) {
+    if (input.type === 'RENT_REMINDER') return { templateName: 'pgmantra_rent_reminder' };
+    if (input.type === 'PAYMENT_CONFIRMATION') return { templateName: 'pgmantra_payment_receipt' };
+    if (input.type === 'COMPLAINT_STATUS') return { templateName: 'pgmantra_complaint_update' };
   }
   return { error: `Missing WhatsApp template configuration: ${templateKey}.` };
 }
@@ -295,7 +576,10 @@ function getPlatformConfiguration(
     'WHATSAPP_TEMPLATE_LANGUAGE_CODE',
     'WHATSAPP_DEFAULT_COUNTRY_CODE',
   ];
-  const templateKey = TEMPLATE_ENVIRONMENT_KEYS[input.type];
+  const templateKey =
+    input.type === 'SUBSCRIPTION_ALERT'
+      ? resolveSubscriptionTemplateEnvKey(input.eventKind)
+      : TEMPLATE_ENVIRONMENT_KEYS[input.type];
   if (input.type === 'RENT_REMINDER') required.push(templateKey);
   const missing = required.filter((key) => !environment[key]?.trim());
   if (missing.length > 0) {
@@ -310,7 +594,13 @@ function getPlatformConfiguration(
     'v22.0';
   const languageCode = environment.WHATSAPP_TEMPLATE_LANGUAGE_CODE!.trim();
   const defaultCountryCode = environment.WHATSAPP_DEFAULT_COUNTRY_CODE!.trim();
-  const templateName = environment[templateKey]?.trim();
+  const templateName =
+    resolveDetailedPaymentTemplateName(input, environment) ??
+    (input.type === 'SUBSCRIPTION_ALERT'
+      ? environment[templateKey]?.trim() ||
+        environment.WHATSAPP_TEMPLATE_SUBSCRIPTION_ALERT?.trim() ||
+        undefined
+      : environment[templateKey]?.trim());
 
   if (!/^\d+$/.test(phoneNumberId)) {
     return {
@@ -333,6 +623,11 @@ function getPlatformConfiguration(
     };
   }
   if (!templateName) {
+    if (input.type === 'SUBSCRIPTION_ALERT') {
+      return {
+        error: `Meta-approved WhatsApp Utility template is missing for SUBSCRIPTION_ALERT (${input.eventKind}). Set ${templateKey} or WHATSAPP_TEMPLATE_SUBSCRIPTION_ALERT.`,
+      };
+    }
     return { error: `Missing WhatsApp template configuration: ${templateKey}.` };
   }
   if (!/^[a-z0-9_]{1,512}$/.test(templateName)) {
@@ -346,7 +641,8 @@ export function buildWhatsAppTemplateRequest(
   input: WhatsAppNotificationInput,
   templateName: string,
   languageCode: string,
-  defaultCountryCode: string
+  defaultCountryCode: string,
+  useDetailedPaymentTemplate = false
 ): WhatsAppTemplateRequest | null {
   const phone = normalizeWhatsAppPhone(input.recipient, defaultCountryCode);
   if (!phone || !input.propertyName.trim()) return null;
@@ -362,7 +658,7 @@ export function buildWhatsAppTemplateRequest(
       components: [
         {
           type: 'body',
-          parameters: templateValues(input).map((text) => ({ type: 'text', text })),
+          parameters: templateValues(input, useDetailedPaymentTemplate).map((text) => ({ type: 'text', text })),
         },
       ],
     },
@@ -451,6 +747,8 @@ export async function sendWhatsAppCloudMessage(
   }
 
   const organizationId = options.organizationId ?? input.organizationId;
+  const forcePlatformOnly =
+    options.routePolicy === 'PLATFORM_ONLY' || input.type === 'SUBSCRIPTION_ALERT';
   let token = '';
   let phoneNumberId = '';
   let apiVersion = resolveMetaWhatsAppPlatformConfig(environment).graphApiVersion;
@@ -458,7 +756,25 @@ export async function sendWhatsAppCloudMessage(
   let defaultCountryCode = environment.WHATSAPP_DEFAULT_COUNTRY_CODE?.trim() || '91';
   let templateName = '';
 
-  if (organizationId !== undefined) {
+  if (forcePlatformOnly) {
+    if (!input.recipient || !input.recipient.trim()) {
+      return {
+        kind: 'rejected',
+        channel: 'whatsapp',
+        reason: 'Owner WhatsApp phone number is missing on the organization owner account.',
+      };
+    }
+    const config = getPlatformConfiguration(input, environment);
+    if ('error' in config) {
+      return {
+        kind: 'unavailable',
+        channel: 'none',
+        skipped: false,
+        reason: config.error,
+      };
+    }
+    ({ token, phoneNumberId, apiVersion, languageCode, defaultCountryCode, templateName } = config);
+  } else if (organizationId !== undefined) {
     const resolveOrgConfig = options.resolveOrgConfig ?? defaultResolveOrgWhatsAppConfig;
     const orgRow = await resolveOrgConfig(organizationId);
     if (orgRow && orgRow.status === 'CONNECTED') {
@@ -513,7 +829,14 @@ export async function sendWhatsAppCloudMessage(
     return { kind: 'unavailable', channel: 'none', reason: 'Invalid WhatsApp sender configuration.' };
   }
 
-  const body = buildWhatsAppTemplateRequest(input, templateName, languageCode, defaultCountryCode);
+  const detailedTemplateName = resolveDetailedPaymentTemplateName(input, environment);
+  const body = buildWhatsAppTemplateRequest(
+    input,
+    templateName,
+    languageCode,
+    defaultCountryCode,
+    Boolean(detailedTemplateName && templateName === detailedTemplateName)
+  );
   if (!body) {
     return {
       kind: 'rejected',
@@ -632,7 +955,20 @@ export async function sendTemplateMessage(
     : await resolveOrgConfig(params.organizationId);
 
   if (orgRow && orgRow.status === 'CONNECTED') {
-    token = decryptToken(orgRow.encryptedAccessToken, environment);
+    try {
+      token = decryptToken(orgRow.encryptedAccessToken, environment);
+    } catch {
+      return {
+        ok: false,
+        skipped: false,
+        source: 'ORGANIZATION',
+        providerMessageId: null,
+        phoneNumberId: orgRow.phoneNumberId,
+        reason: 'DECRYPT_FAILED',
+        errorCode: null,
+        errorMessage: 'Connected WhatsApp token could not be decrypted.',
+      };
+    }
     phoneNumberId = orgRow.phoneNumberId.trim();
     source = 'ORGANIZATION';
   } else if (

@@ -47,6 +47,7 @@ const [
   {
     SubscriptionBillingError,
     buildSubscriptionQuotePreview,
+    cancelRazorpayCheckoutAttempt,
     generateSubscriptionInvoice,
     initiateSubscriptionPayment,
     reconcileSubscriptionPaymentOrder,
@@ -1864,4 +1865,212 @@ test('subscription refund timeout stays reserved and reconciles failure then suc
   assert.equal(statusRequests, 3);
   assert.equal(store.audits.filter((entry) => entry.action === 'SUBSCRIPTION_REFUND_SUCCEEDED').length, 1);
   assert.equal(store.audits.filter((entry) => entry.action === 'SUBSCRIPTION_REFUND_FAILED').length, 1);
+});
+
+test('cancelRazorpayCheckoutAttempt cancels uncaptured attempts safely and reconciles if already captured', async () => {
+  const store = createBillingTestStore();
+  const repo = createBillingRepo(store);
+  const { invoice } = await generateSubscriptionInvoice({
+    organizationId: 1,
+    periodStart: new Date('2026-12-01T00:00:00Z'),
+    periodEnd: new Date('2027-01-01T00:00:00Z'),
+    dueDate: new Date('2026-12-06T00:00:00Z'),
+    propertyCount: 1,
+    billableBedCount: 10,
+    idempotencyKey: 'cancel-checkout-inv',
+    now: new Date('2026-12-01T00:00:00Z'),
+  }, repo);
+
+  let orderStatus: 'CONFIRMED_CREATED' | 'SUCCEEDED' = 'CONFIRMED_CREATED';
+  const baseAdapter = createSandboxPaymentAdapter({} as NodeJS.ProcessEnv);
+  const adapter = {
+    ...baseAdapter,
+    provider: 'RAZORPAY' as const,
+    isConfigured: () => true,
+    getOrderReference: (input: { idempotencyKey: string }) => `PGMRZP-${input.idempotencyKey}`,
+    async createOrder(input: { providerOrderId?: string; amountPaise: number; currency: string }) {
+      return {
+        provider: 'RAZORPAY' as const,
+        providerOrderId: 'order_cancel_test_1',
+        providerReference: input.providerOrderId!,
+        amountPaise: input.amountPaise,
+        currency: input.currency,
+        status: 'CREATED' as const,
+        checkoutMetadata: { orderId: 'order_cancel_test_1' },
+      };
+    },
+    async getPaymentOrderStatus(input: { providerOrderId: string; amountPaise: number; currency: string }) {
+      return {
+        provider: 'RAZORPAY' as const,
+        providerOrderId: input.providerOrderId,
+        amountPaise: input.amountPaise,
+        currency: input.currency,
+        status: orderStatus,
+        providerPaymentId: orderStatus === 'SUCCEEDED' ? 'pay_captured_race_1' : null,
+      };
+    },
+  };
+
+  const initiation = await initiateSubscriptionPayment(
+    { organizationId: 1, subscriptionInvoiceId: invoice.id, provider: 'RAZORPAY', idempotencyKey: 'cancel-attempt-1' },
+    repo,
+    adapter
+  );
+  const cancelled = await cancelRazorpayCheckoutAttempt(
+    { organizationId: 1, paymentAttemptId: initiation.attempt.id, reason: 'Owner closed popup' },
+    repo,
+    adapter
+  );
+  assert.equal(cancelled.cancelled, true);
+  assert.equal(cancelled.attempt.status, 'CANCELLED');
+
+  // If gateway actually captured the payment before cancel ran, never overwrite as CANCELLED
+  const secondInitiation = await initiateSubscriptionPayment(
+    { organizationId: 1, subscriptionInvoiceId: invoice.id, provider: 'RAZORPAY', idempotencyKey: 'cancel-attempt-2' },
+    repo,
+    adapter
+  );
+  orderStatus = 'SUCCEEDED';
+  const capturedInstead = await cancelRazorpayCheckoutAttempt(
+    { organizationId: 1, paymentAttemptId: secondInitiation.attempt.id },
+    repo,
+    adapter
+  );
+  assert.equal(capturedInstead.cancelled, false);
+  assert.equal(store.invoices[0].status, 'PAID');
+});
+
+test('0-paise coupon invoice activates subscription immediately in transaction', async () => {
+  const store = createBillingTestStore();
+  const repo = createBillingRepo(store);
+  const zeroRule = {
+    ...store.rules[0],
+    ruleId: 'zero-fee-rule',
+    perBedChargePaise: 0,
+    fixedPlatformChargePaise: 0,
+    gstEnabled: false,
+  };
+  const { invoice } = await generateSubscriptionInvoice({
+    organizationId: 1,
+    periodStart: new Date('2026-12-01T00:00:00Z'),
+    periodEnd: new Date('2027-01-01T00:00:00Z'),
+    dueDate: new Date('2026-12-06T00:00:00Z'),
+    propertyCount: 1,
+    billableBedCount: 5,
+    pricingRuleOverride: zeroRule,
+    idempotencyKey: 'zero-paise-activation',
+    now: new Date('2026-12-01T00:00:00Z'),
+  }, repo);
+  assert.equal(invoice.status, 'PAID');
+  assert.equal(invoice.totalPaise, 0);
+  assert.equal(store.orgs.get(1)!.subscriptionStatus, 'ACTIVE');
+});
+
+test('pilot organizations cannot generate subscription invoices or initiate subscription payment checkout', async () => {
+  const store = createBillingTestStore();
+  store.orgs.set(2, {
+    id: 2,
+    name: 'Early Pilot Hostel',
+    slug: 'early-pilot-hostel',
+    commercialClassification: 'PILOT',
+    planTier: 'STARTER',
+    subscriptionStatus: 'PILOT',
+    trialStartedAt: null,
+    trialEndsAt: null,
+    pilotEntitlement: true,
+    subscriptionUpdatedAt: new Date('2026-12-01T00:00:00Z'),
+    renewalAt: null,
+    graceEndsAt: null,
+    suspendedAt: null,
+  });
+  store.subscriptions.push({
+    id: 2,
+    organizationId: 2,
+    planTier: 'STARTER',
+    status: 'PILOT',
+    billingPeriod: 'MONTHLY',
+    pricingRuleId: null,
+    pricingVersionId: null,
+    activationEvent: 'OWNER_ACCOUNT_ACTIVATED',
+    activatedAt: new Date('2026-12-01T00:00:00Z'),
+    trialStartedAt: null,
+    trialEndsAt: null,
+    currentPeriodStart: null,
+    currentPeriodEnd: null,
+    renewalAt: null,
+    graceEndsAt: null,
+    priceLockUntil: null,
+    cancelledAt: null,
+    cancellationReason: null,
+    suspendedAt: null,
+    suspensionReason: null,
+    expiredAt: null,
+    autoRenew: true,
+    isFirstSubscription: true,
+    createdByUserId: 1,
+    createdAt: new Date('2026-12-01T00:00:00Z'),
+    updatedAt: new Date('2026-12-01T00:00:00Z'),
+  });
+  const repo = createBillingRepo(store);
+
+  await assert.rejects(
+    () =>
+      generateSubscriptionInvoice(
+        {
+          organizationId: 2,
+          periodStart: new Date('2026-12-01T00:00:00Z'),
+          periodEnd: new Date('2027-01-01T00:00:00Z'),
+          dueDate: new Date('2026-12-06T00:00:00Z'),
+          propertyCount: 1,
+          billableBedCount: 10,
+          idempotencyKey: 'pilot-blocked-invoice',
+          now: new Date('2026-12-01T00:00:00Z'),
+        },
+        repo
+      ),
+    (err: { code?: string; statusCode?: number }) =>
+      err.code === 'PILOT_BILLING_DISABLED' && err.statusCode === 409
+  );
+  assert.equal(store.invoices.length, 0);
+
+  let adapterOrderCreated = false;
+  const spyAdapter = {
+    provider: 'SANDBOX' as const,
+    isConfigured: () => true,
+    getOrderReference: () => 'should-not-generate',
+    async createOrder() {
+      adapterOrderCreated = true;
+      throw new Error('Must not be invoked for pilot org');
+    },
+    async queryOrderStatus() {
+      throw new Error('unused');
+    },
+    parseAndVerifyWebhook: () => {
+      throw new Error('unused');
+    },
+    async refundPayment() {
+      throw new Error('unused');
+    },
+    async queryRefundStatus() {
+      throw new Error('unused');
+    },
+  };
+
+  await assert.rejects(
+    () =>
+      initiateSubscriptionPayment(
+        {
+          organizationId: 2,
+          subscriptionInvoiceId: 999,
+          provider: 'SANDBOX',
+          idempotencyKey: 'pilot-blocked-checkout',
+        },
+        repo,
+        spyAdapter as never
+      ),
+    (err: { code?: string; statusCode?: number }) =>
+      err.code === 'PILOT_BILLING_DISABLED' && err.statusCode === 409
+  );
+  assert.equal(adapterOrderCreated, false);
+  assert.equal(store.attempts.length, 0);
 });

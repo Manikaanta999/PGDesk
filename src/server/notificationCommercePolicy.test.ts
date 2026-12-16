@@ -182,3 +182,47 @@ test('non-chargeable WhatsApp categories (OTP, payment confirmation, information
     }
   }
 });
+
+test('M1: email rent reminders are blocked by policy while WhatsApp rent reminders remain chargeable', () => {
+  for (const category of ['RENT_DUE_REMINDER', 'RENT_OVERDUE_REMINDER', 'RENT_REMINDER']) {
+    assert.equal(isChargeableHostelCategory('EMAIL', category), false);
+    assert.equal(isChargeableHostelCategory('WHATSAPP', category), true);
+
+    const emailDecision = decideNotificationDispatch({
+      resolution: { kind: 'MISSING' },
+      channel: 'EMAIL',
+      messageCategory: category,
+      usedThisMonth: 500,
+      bedCount: 20,
+      availablePaise: 0n,
+    });
+    assert.deepEqual(emailDecision, {
+      allowed: false,
+      reason: 'EMAIL_CATEGORY_NOT_ALLOWED',
+    });
+
+    const emailEstimate = estimateNotificationCampaign({
+      resolution: { kind: 'MISSING' },
+      channel: 'EMAIL',
+      messageCategory: category,
+      quantity: 40,
+      usedThisMonth: 0,
+      bedCount: 10,
+      availablePaise: 0n,
+    });
+    assert.deepEqual(emailEstimate, {
+      kind: 'BLOCKED',
+      reason: 'EMAIL_CATEGORY_NOT_ALLOWED',
+    });
+
+    const whatsappMissing = decideNotificationDispatch({
+      resolution: { kind: 'MISSING' },
+      channel: 'WHATSAPP',
+      messageCategory: category,
+      usedThisMonth: 0,
+      bedCount: 10,
+      availablePaise: 500n,
+    });
+    assert.deepEqual(whatsappMissing, { allowed: false, reason: 'PRICING_MISSING' });
+  }
+});

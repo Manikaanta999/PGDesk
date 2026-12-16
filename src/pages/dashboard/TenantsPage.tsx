@@ -2,7 +2,8 @@ import { Select } from '../../components/ui/Select';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { ColumnDef } from '@tanstack/react-table';
-import { Check, Copy, Download, Link2, Pencil, Plus, Search, Upload, X } from 'lucide-react';
+import { Check, Copy, Download, History, Link2, Pencil, Plus, Search, Upload, X } from 'lucide-react';
+import { AddHistoricalStayModal, type HistoricalPropertyOption } from '../../components/tenants/AddHistoricalStayModal';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { AccessibleModal } from '../../components/ui/AccessibleModal';
 import { DataTable } from '../../components/ui/DataTable';
@@ -29,15 +30,22 @@ interface TenantRow {
   email: string | null;
   userId?: number | null;
   accountLinkStatus?: string;
+  recordSource?: 'LIVE' | 'HISTORICAL_IMPORT';
+  historicalRoomNumber?: string | null;
+  historicalBedLabel?: string | null;
+  notes?: string | null;
+  historicalPaymentNotes?: string | null;
   propertyId: number;
   propertyName: string;
+  propertyRecordStatus?: string;
   bedLabel: string;
   roomNumber: string;
   roomType?: string;
   status: 'ACTIVE' | 'NOTICE' | 'LEFT';
-  monthlyRent: number;
+  monthlyRent: number | null;
   securityDeposit: number;
   joinDate: string;
+  leaveDate?: string | null;
   balanceDue: number;
   paidTotal?: number;
   invoiceCount?: number;
@@ -49,6 +57,8 @@ interface TenantRow {
 interface PropertyBrief {
   id: number;
   name: string;
+  city?: string;
+  recordStatus?: 'ACTIVE' | 'ARCHIVED';
   automationEnabled?: boolean;
 }
 
@@ -95,11 +105,15 @@ export function TenantsPage() {
 
   const [tenants, setTenants] = useState<TenantRow[]>([]);
   const [properties, setProperties] = useState<PropertyBrief[]>([]);
+  const [allHistoricalProperties, setAllHistoricalProperties] = useState<HistoricalPropertyOption[]>([]);
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState(searchParams.get('status') || 'ALL');
-  const [propertyFilter, setPropertyFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState(
+    searchParams.get('historical') === '1' ? 'HISTORICAL' : (searchParams.get('status') || 'ALL')
+  );
+  const [propertyFilter, setPropertyFilter] = useState(searchParams.get('propertyId') || '');
   const [dueOnly, setDueOnly] = useState(false);
   const [exportingCsv, setExportingCsv] = useState(false);
+  const [historicalModalOpen, setHistoricalModalOpen] = useState(searchParams.get('historical') === '1');
 
   // Onboarding Wizard Modal
   const [wizardOpen, setWizardOpen] = useState(searchParams.get('new') === '1');
@@ -175,7 +189,11 @@ export function TenantsPage() {
 
   const loadTenants = useCallback(async () => {
     const params = new URLSearchParams({ pageSize: '100' });
-    if (statusFilter !== 'ALL') params.set('status', statusFilter);
+    if (statusFilter === 'HISTORICAL') {
+      params.set('recordSource', 'HISTORICAL_IMPORT');
+    } else if (statusFilter !== 'ALL') {
+      params.set('status', statusFilter);
+    }
     if (propertyFilter) params.set('propertyId', propertyFilter);
     if (dueOnly) params.set('dueOnly', 'true');
     if (search.trim()) params.set('search', search.trim());
@@ -184,10 +202,11 @@ export function TenantsPage() {
     try {
       const [tRes, pRes] = await Promise.all([
         apiFetch<{ tenants: TenantRow[] }>(`/api/tenants?${params.toString()}`),
-        apiFetch<{ properties: PropertyBrief[] }>('/api/properties'),
+        apiFetch<{ properties: PropertyBrief[]; archivedProperties?: PropertyBrief[] }>('/api/properties'),
       ]);
       setTenants(tRes.tenants);
       setProperties(pRes.properties);
+      setAllHistoricalProperties([...pRes.properties, ...(pRes.archivedProperties ?? [])]);
       if (pRes.properties.length > 0) {
         setForm((prev) => ({ ...prev, propertyId: prev.propertyId || pRes.properties[0].id }));
       }
@@ -509,23 +528,34 @@ export function TenantsPage() {
       {
         accessorKey: 'bedLabel',
         header: 'Hostel / Room & Bed',
-        cell: ({ row }) => (
-          <div>
-            <p className="font-mono text-xs font-semibold text-slate-800 dark:text-slate-200">
-              {row.original.roomNumber
-                ? `Room ${row.original.roomNumber} · Bed ${row.original.bedLabel}`
-                : `Bed ${row.original.bedLabel}`}
-            </p>
-            <p className="text-xs text-slate-500 dark:text-slate-400">{row.original.propertyName}</p>
-          </div>
-        ),
+        cell: ({ row }) => {
+          const isHist = row.original.recordSource === 'HISTORICAL_IMPORT';
+          return (
+            <div>
+              <p className="font-mono text-xs font-semibold text-slate-800 dark:text-slate-200">
+                {row.original.roomNumber
+                  ? `Room ${row.original.roomNumber} · Bed ${row.original.bedLabel}`
+                  : isHist
+                    ? row.original.historicalBedLabel || 'Historical Stay'
+                    : `Bed ${row.original.bedLabel}`}
+                {isHist ? ' (Ref)' : ''}
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {row.original.propertyName}
+                {row.original.propertyRecordStatus === 'ARCHIVED' ? ' (Archived)' : ''}
+              </p>
+            </div>
+          );
+        },
       },
       {
         accessorKey: 'monthlyRent',
         header: 'Monthly Rent',
         cell: ({ row }) => (
           <span className="font-mono text-sm font-medium tabular-nums">
-            {formatINR(row.original.monthlyRent)}
+            {row.original.monthlyRent !== null && row.original.monthlyRent !== undefined
+              ? formatINR(row.original.monthlyRent)
+              : 'Not recorded'}
           </span>
         ),
       },
@@ -559,17 +589,24 @@ export function TenantsPage() {
         accessorKey: 'status',
         header: 'Status',
         cell: ({ row }) => (
-          <span
-            className={`text-xs font-semibold ${
-              row.original.status === 'ACTIVE'
-                ? 'text-emerald-700 dark:text-emerald-400'
-                : row.original.status === 'NOTICE'
-                  ? 'text-amber-700 dark:text-amber-400'
-                  : 'text-slate-500 dark:text-slate-400'
-            }`}
-          >
-            {formatTenantStatus(row.original.status)}
-          </span>
+          <div className="flex flex-col items-start gap-1">
+            <span
+              className={`text-xs font-semibold ${
+                row.original.status === 'ACTIVE'
+                  ? 'text-emerald-700 dark:text-emerald-400'
+                  : row.original.status === 'NOTICE'
+                    ? 'text-amber-700 dark:text-amber-400'
+                    : 'text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              {formatTenantStatus(row.original.status)}
+            </span>
+            {row.original.recordSource === 'HISTORICAL_IMPORT' && (
+              <span className="inline-flex rounded-full border border-slate-200 bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                Previous Stay
+              </span>
+            )}
+          </div>
         ),
       },
       {
@@ -582,7 +619,12 @@ export function TenantsPage() {
         header: 'Actions',
         cell: ({ row }) => {
           const t = row.original;
-          const canInvite = isOwner && !t.userId && (t.status === 'ACTIVE' || t.status === 'NOTICE');
+          const canInvite =
+            row.original.recordSource !== 'HISTORICAL_IMPORT' &&
+            (isOwner || user?.role === 'MANAGER') &&
+            !t.userId &&
+            Boolean(t.email) &&
+            (t.status === 'ACTIVE' || t.status === 'NOTICE');
           return (
             <div className="flex flex-wrap items-center gap-1.5">
               <Link
@@ -608,7 +650,7 @@ export function TenantsPage() {
         },
       },
     ],
-    [handleIssueStudentInvite, inviteBusyId, isOwner]
+    [handleIssueStudentInvite, inviteBusyId, isOwner, user?.role]
   );
 
   return (
@@ -625,6 +667,14 @@ export function TenantsPage() {
           >
             <Download className="h-3.5 w-3.5" />
             <span>{exportingCsv ? 'Preparing CSV...' : 'Download CSV'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setHistoricalModalOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            <History className="h-3.5 w-3.5" />
+            <span>Add Previous Stay</span>
           </button>
           <button
             type="button"
@@ -706,7 +756,7 @@ export function TenantsPage() {
               <div className="text-right">
                 <p className="text-slate-500 dark:text-slate-400">Monthly Rent</p>
                 <p className="mt-0.5 font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
-                  {formatINR(t.monthlyRent)}
+                  {t.monthlyRent !== null && t.monthlyRent !== undefined ? formatINR(t.monthlyRent) : 'Not recorded'}
                 </p>
               </div>
             </div>
@@ -738,7 +788,7 @@ export function TenantsPage() {
                 >
                   Edit
                 </Link>
-                {isOwner && !t.userId && (t.status === 'ACTIVE' || t.status === 'NOTICE') && (
+                {(isOwner || user?.role === 'MANAGER') && t.recordSource !== 'HISTORICAL_IMPORT' && !t.userId && (t.status === 'ACTIVE' || t.status === 'NOTICE') && (
                   <button
                     type="button"
                     disabled={inviteBusyId === t.id}
@@ -770,9 +820,9 @@ export function TenantsPage() {
               className="min-h-[40px] rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
             >
               <option value="">All Hostels</option>
-              {properties.map((p) => (
+              {allHistoricalProperties.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {p.name}
+                  {p.name}{p.recordStatus === 'ARCHIVED' ? ' (Archived)' : ''}
                 </option>
               ))}
             </Select>
@@ -786,6 +836,7 @@ export function TenantsPage() {
               <option value="ACTIVE">Active</option>
               <option value="NOTICE">On Notice</option>
               <option value="LEFT">Moved Out</option>
+              <option value="HISTORICAL">Previous Stays (Historical)</option>
             </Select>
             <label className="inline-flex min-h-[40px] items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
               <input
@@ -989,11 +1040,17 @@ export function TenantsPage() {
                     if (selectedProp && selectedProp.automationEnabled === false) {
                       return (
                         <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
-                          Logbook setup is incomplete for this property. Complete{' '}
-                          <Link to={`/dashboard/properties/${selectedProp.id}/logbook`} className="font-semibold underline">
-                            Logbook Setup
-                          </Link>{' '}
-                          before admitting residents.
+                          {isOwner ? (
+                            <>
+                              Logbook setup is incomplete for this property. Complete{' '}
+                              <Link to={`/dashboard/properties/${selectedProp.id}/logbook`} className="font-semibold underline">
+                                Logbook Setup
+                              </Link>{' '}
+                              before admitting residents.
+                            </>
+                          ) : (
+                            <span>Logbook setup is incomplete for this property. Ask your hostel owner to activate it from Properties.</span>
+                          )}
                         </div>
                       );
                     }
@@ -1330,6 +1387,25 @@ export function TenantsPage() {
             </div>
           </div>
         </AccessibleModal>
+      )}
+
+      {historicalModalOpen && (
+        <AddHistoricalStayModal
+          properties={allHistoricalProperties}
+          defaultPropertyId={propertyFilter ? Number(propertyFilter) : undefined}
+          onClose={() => {
+            setHistoricalModalOpen(false);
+            if (searchParams.get('historical') === '1') {
+              const next = new URLSearchParams(searchParams);
+              next.delete('historical');
+              setSearchParams(next, { replace: true });
+            }
+          }}
+          onSaved={async (msg) => {
+            showToast(msg);
+            await loadTenants();
+          }}
+        />
       )}
     </DashboardLayout>
   );

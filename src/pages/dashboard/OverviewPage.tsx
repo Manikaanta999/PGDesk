@@ -14,20 +14,20 @@ import {
 import {
   AlertCircle,
   ArrowRight,
-  Banknote,
   BedDouble,
-  Building2,
   CheckCircle2,
   Inbox,
   IndianRupee,
+  Info,
   MessageCircle,
   MessageSquareWarning,
   Search,
-  Smartphone,
   UserPlus,
   Wrench,
   X,
 } from 'lucide-react';
+import { RecordPaymentModal, type RecordPaymentSubmitPayload } from '../../components/billing/RecordPaymentModal';
+import type { WhatsappReceiptInfo } from '../../components/billing/WhatsappReceiptBadge';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { AccessibleModal } from '../../components/ui/AccessibleModal';
 import { useAuth } from '../../context/AuthContext';
@@ -41,7 +41,6 @@ import {
   formatPriorityLabel,
   getTimeOfDayGreeting,
   summarizeAttentionCounts,
-  validatePaymentAmount,
 } from '../../lib/dashboardHelpers';
 import {
   buildWhatsAppReminderUrl,
@@ -53,6 +52,7 @@ import {
   formatTitleCase,
   isExternalMessagingDisabled,
 } from '../../lib/format';
+import { isPilotOrganization } from '../../lib/subscriptionPolicy';
 
 interface OverdueTenantItem {
   invoiceId: number;
@@ -60,10 +60,14 @@ interface OverdueTenantItem {
   tenantId: number;
   tenantName: string;
   tenantPhone: string | null;
+  whatsappNotificationConsent?: boolean;
+  whatsappOptedOut?: boolean;
   propertyName: string;
   roomNumber?: string;
   bedLabel?: string;
   dueDate: string;
+  amount?: number;
+  paidAmount?: number;
   balanceDue: number;
   status: string;
   periodLabel: string;
@@ -185,13 +189,6 @@ export function OverviewPage() {
   const [payTarget, setPayTarget] = useState<OverdueTenantItem | null>(null);
   const [billPickerOpen, setBillPickerOpen] = useState(true);
   const [billSearch, setBillSearch] = useState('');
-  const [payForm, setPayForm] = useState({
-    amount: 0,
-    method: 'UPI' as 'UPI' | 'CASH' | 'BANK',
-    reference: '',
-    paidAt: new Date().toISOString().slice(0, 10),
-  });
-  const [payIdempotencyKey, setPayIdempotencyKey] = useState('');
   const [savingPay, setSavingPay] = useState(false);
 
   const loadDashboard = useCallback(async () => {
@@ -224,17 +221,6 @@ export function OverviewPage() {
     setPayTarget(chosen);
     setBillPickerOpen(!chosen);
     setBillSearch('');
-    setPayForm({
-      amount: chosen ? chosen.balanceDue : 0,
-      method: 'UPI',
-      reference: '',
-      paidAt: new Date().toISOString().slice(0, 10),
-    });
-    setPayIdempotencyKey(
-      typeof crypto !== 'undefined' && crypto.randomUUID
-        ? crypto.randomUUID()
-        : `ov-${chosen?.invoiceId || 0}-${Date.now()}`
-    );
     setPayModalOpen(true);
   };
 
@@ -243,16 +229,6 @@ export function OverviewPage() {
     setPayTarget(found);
     setBillPickerOpen(false);
     setBillSearch('');
-    setPayForm((f) => ({
-      ...f,
-      amount: found ? found.balanceDue : 0,
-      reference: '',
-    }));
-    setPayIdempotencyKey(
-      typeof crypto !== 'undefined' && crypto.randomUUID
-        ? crypto.randomUUID()
-        : `ov-${found?.invoiceId || 0}-${Date.now()}`
-    );
   };
 
   const filteredUnpaidList = unpaidList.filter((invoice) => {
@@ -269,31 +245,31 @@ export function OverviewPage() {
     ].some((value) => value?.toLowerCase().includes(query));
   });
 
-  const handleRecordPayment = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!payTarget || billPickerOpen || savingPay) return;
-    const check = validatePaymentAmount(payForm.amount, payTarget.balanceDue);
-    if (!check.valid) {
-      showToast(check.error || 'Enter a valid payment amount', 'error');
-      return;
-    }
+  const handleConfirmOverviewPayment = async (payload: RecordPaymentSubmitPayload) => {
+    if (!payTarget || savingPay) return;
     setSavingPay(true);
     try {
-      await apiFetch('/api/billing/payments', {
+      const res = await apiFetch<{ whatsappReceipt?: WhatsappReceiptInfo }>('/api/billing/payments', {
         method: 'POST',
-        body: JSON.stringify({
-          invoiceId: payTarget.invoiceId,
-          amount: payForm.amount,
-          method: payForm.method,
-          reference: payForm.reference,
-          paidAt: payForm.paidAt,
-          idempotencyKey: payIdempotencyKey || undefined,
-        }),
+        body: JSON.stringify(payload),
       });
-      showToast(`Recorded ${formatINR(payForm.amount)} from ${payTarget.tenantName}`);
+      const receipt = res.whatsappReceipt;
+      const receiptNote =
+        receipt?.status === 'SENT' || receipt?.status === 'DELIVERED' || receipt?.status === 'READ'
+          ? 'WhatsApp receipt sent.'
+          : receipt?.status === 'PENDING' || receipt?.status === 'QUEUED' || receipt?.status === 'PROCESSING'
+            ? 'WhatsApp receipt queued.'
+            : receipt?.status === 'FAILED'
+              ? `WhatsApp receipt failed${receipt.reason ? ': ' + receipt.reason : '.'}`
+              : receipt?.status === 'SKIPPED'
+                ? `WhatsApp receipt skipped${receipt.reason ? ' (' + receipt.reason + ')' : '.'}`
+                : 'WhatsApp receipt not sent.';
+      showToast(
+        `Recorded ${formatINR(payload.amount)} from ${payTarget.tenantName} · ${receiptNote}`,
+        receipt?.status === 'FAILED' ? 'error' : 'success'
+      );
       setPayModalOpen(false);
       setPayTarget(null);
-      setPayIdempotencyKey('');
       await loadDashboard();
     } catch (err: any) {
       showToast(err.message || 'Failed to record payment', 'error');
@@ -339,6 +315,7 @@ export function OverviewPage() {
   const monthlyExpenses = data?.financialSummary?.monthlyExpenses ?? 0;
   const netProfit = data?.financialSummary?.netProfit ?? monthlyIncome - monthlyExpenses;
   const sixMonthCollected = data?.revenueSeries.reduce((total, month) => total + month.collected, 0) ?? 0;
+  const isOwnerPilotTester = user?.role === 'OWNER' && isPilotOrganization(organization);
 
   return (
     <DashboardLayout
@@ -417,6 +394,47 @@ export function OverviewPage() {
               {overviewPeriod} · {tHeading('heading.dashboardActive')}
             </span>
           </div>
+
+          {isOwnerPilotTester && (
+            <section
+              aria-label="Early Pilot Tester status"
+              className="rounded-2xl border border-emerald-200/90 bg-white p-4 sm:p-5 dark:border-emerald-900/60 dark:bg-[#0E1A24]"
+            >
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-[#065F46] dark:bg-emerald-950/70 dark:text-emerald-300">
+                      Free Pilot Access
+                    </span>
+                    <h2 className="font-display text-sm font-bold text-slate-900 sm:text-base dark:text-white">
+                      You&apos;re an Early Pilot Tester
+                    </h2>
+                  </div>
+                  <p className="mt-1.5 text-xs leading-relaxed text-slate-600 sm:text-sm dark:text-slate-300">
+                    Welcome to PGMantra! You&apos;re among our first users helping us improve hostel management. Enjoy free access during the pilot testing period.
+                  </p>
+                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                    Your feedback helps us build a better product.
+                  </p>
+                </div>
+                <div className="flex shrink-0 flex-wrap items-center gap-2">
+                  <Link
+                    to="/dashboard/subscription-billing"
+                    className="inline-flex min-h-[38px] items-center rounded-xl border border-slate-200 bg-[#FAFCFB] px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                  >
+                    Subscription status
+                  </Link>
+                  <Link
+                    to="/dashboard/about"
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-1.5 text-xs font-semibold text-[#065F46] hover:bg-emerald-100/70 dark:border-emerald-800/70 dark:bg-emerald-950/40 dark:text-emerald-300"
+                  >
+                    <Info className="h-3.5 w-3.5" />
+                    <span>About PGMantra</span>
+                  </Link>
+                </div>
+              </div>
+            </section>
+          )}
 
           {/* Section 1: Four Primary Actions */}
           <section aria-label="Daily Actions">
@@ -963,7 +981,7 @@ export function OverviewPage() {
       )}
 
       {/* Record Rent Modal */}
-      {payModalOpen && (
+      {payModalOpen && (!payTarget || billPickerOpen) && (
         <AccessibleModal
           open
           busy={savingPay}
@@ -1008,20 +1026,9 @@ export function OverviewPage() {
               </div>
             </div>
           ) : (
-            <form
-              onSubmit={handleRecordPayment}
-              className="flex max-h-[88vh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-[#0E1A24]"
-            >
+            <div className="flex max-h-[88vh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-[#0E1A24]">
               <div className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 px-5 py-4 dark:border-slate-800">
-                <div>
-                  <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">Record Rent</h3>
-                  {payTarget && !billPickerOpen && (
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
-                      Receipt #{payTarget.invoiceNumber.split('/').pop() || String(payTarget.invoiceId).padStart(4, '0')}
-                      {' · '}Balance Due {formatINR(payTarget.balanceDue)}
-                    </p>
-                  )}
-                </div>
+                <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">Select Pending Bill</h3>
                 <button
                   type="button"
                   onClick={() => setPayModalOpen(false)}
@@ -1031,209 +1038,112 @@ export function OverviewPage() {
                   <X className="h-4 w-4" />
                 </button>
               </div>
-              <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
-                {billPickerOpen ? (
-                  <div className="space-y-3">
-                    <label htmlFor="home-record-rent-search" className="block text-xs font-medium">
-                      Search student or pending bill
-                    </label>
-                    <div className="relative">
-                      <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500 dark:text-slate-400" />
-                      <input
-                        id="home-record-rent-search"
-                        type="search"
-                        autoFocus
-                        value={billSearch}
-                        onChange={(e) => setBillSearch(e.target.value)}
-                        placeholder="Name, room number, or mobile..."
-                        className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white pl-9 pr-10 text-sm text-slate-900 placeholder:text-slate-500 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 dark:border-slate-700 dark:bg-[#09121B] dark:text-slate-100 dark:placeholder:text-slate-400"
-                      />
-                      {billSearch && (
-                        <button
-                          type="button"
-                          aria-label="Clear student search"
-                          onClick={() => setBillSearch('')}
-                          className="absolute right-2 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
-                        >
-                          <X className="h-4 w-4" />
-                        </button>
-                      )}
-                    </div>
-                    <div className="space-y-2">
-                      {filteredUnpaidList.length === 0 ? (
-                        <p className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
-                          No pending bills match that search.
-                        </p>
-                      ) : (
-                        filteredUnpaidList.map((invoice) => (
-                          <button
-                            key={invoice.invoiceId}
-                            type="button"
-                            onClick={() => handleSelectInvoiceForPay(invoice.invoiceId)}
-                            className="w-full rounded-xl border border-slate-200 bg-white p-3 text-left transition-colors hover:border-emerald-500 hover:bg-emerald-50/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:border-slate-800 dark:bg-[#09121B] dark:hover:bg-emerald-950/20"
-                          >
-                            <span className="flex items-start justify-between gap-2">
-                              <span className="min-w-0">
-                                <span className="block truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
-                                  {formatTitleCase(invoice.tenantName)}
-                                </span>
-                                <span className="mt-1 inline-flex max-w-full rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
-                                  {invoice.roomNumber
-                                    ? `Room ${invoice.roomNumber}${invoice.bedLabel ? ` · ${formatBedLabel(invoice.bedLabel)}` : ''}`
-                                    : invoice.propertyName}
-                                </span>
-                                <span className="mt-1 block text-[11px] text-slate-600 dark:text-slate-400">
-                                  Bill: {invoice.periodLabel}
-                                </span>
-                              </span>
-                              <span className="shrink-0 text-right">
-                                <span className="block font-mono text-sm font-bold tabular-nums text-amber-700 dark:text-amber-300">
-                                  {formatINR(invoice.balanceDue)}
-                                </span>
-                              </span>
+              <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-5 py-4">
+                <label htmlFor="home-record-rent-search" className="block text-xs font-medium">
+                  Search student or pending bill
+                </label>
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500 dark:text-slate-400" />
+                  <input
+                    id="home-record-rent-search"
+                    type="search"
+                    autoFocus
+                    value={billSearch}
+                    onChange={(e) => setBillSearch(e.target.value)}
+                    placeholder="Name, room number, or mobile..."
+                    className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white pl-9 pr-10 text-sm text-slate-900 placeholder:text-slate-500 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 dark:border-slate-700 dark:bg-[#09121B] dark:text-slate-100 dark:placeholder:text-slate-400"
+                  />
+                  {billSearch && (
+                    <button
+                      type="button"
+                      aria-label="Clear student search"
+                      onClick={() => setBillSearch('')}
+                      className="absolute right-2 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  )}
+                </div>
+                <div className="space-y-2">
+                  {filteredUnpaidList.length === 0 ? (
+                    <p className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
+                      No pending bills match that search.
+                    </p>
+                  ) : (
+                    filteredUnpaidList.map((invoice) => (
+                      <button
+                        key={invoice.invoiceId}
+                        type="button"
+                        onClick={() => handleSelectInvoiceForPay(invoice.invoiceId)}
+                        className="w-full rounded-xl border border-slate-200 bg-white p-3 text-left transition-colors hover:border-emerald-500 hover:bg-emerald-50/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:border-slate-800 dark:bg-[#09121B] dark:hover:bg-emerald-950/20"
+                      >
+                        <span className="flex items-start justify-between gap-2">
+                          <span className="min-w-0">
+                            <span className="block truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
+                              {formatTitleCase(invoice.tenantName)}
                             </span>
-                          </button>
-                        ))
-                      )}
-                    </div>
-                  </div>
-                ) : payTarget ? (
-                  <>
-                    <div className="rounded-xl border border-emerald-300 bg-emerald-50/70 p-3 dark:border-emerald-800 dark:bg-emerald-950/25">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="flex min-w-0 items-start gap-2">
-                          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700 dark:text-emerald-400" />
-                          <div className="min-w-0">
-                            <p className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
-                              {formatTitleCase(payTarget.tenantName)}
-                            </p>
-                            <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
-                              {payTarget.roomNumber
-                                ? `Room ${payTarget.roomNumber}${payTarget.bedLabel ? ` · ${formatBedLabel(payTarget.bedLabel)}` : ''}`
-                                : payTarget.propertyName}
-                              {' · '}{payTarget.periodLabel}
-                            </p>
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setBillPickerOpen(true);
-                            setBillSearch('');
-                          }}
-                          className="min-h-[36px] shrink-0 rounded-lg px-2.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 dark:text-emerald-300 dark:hover:bg-emerald-900/40"
-                        >
-                          Change
-                        </button>
-                      </div>
-                    </div>
-
-                    <div>
-                      <label htmlFor="home-record-rent-amount" className="block text-xs font-medium">
-                        Amount Received (₹)
-                      </label>
-                      <input
-                        id="home-record-rent-amount"
-                        type="number"
-                        required
-                        min={1}
-                        max={payTarget.balanceDue || 999999}
-                        value={payForm.amount}
-                        onChange={(e) => setPayForm((prev) => ({ ...prev, amount: Number(e.target.value) }))}
-                        className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 dark:border-slate-700 dark:bg-[#09121B] dark:text-slate-100"
-                      />
-                      {payForm.amount > 0 && payForm.amount < payTarget.balanceDue && (
-                        <button
-                          type="button"
-                          onClick={() => setPayForm((prev) => ({ ...prev, amount: payTarget.balanceDue }))}
-                          className="mt-2 min-h-[32px] rounded-full border border-emerald-200 bg-emerald-50 px-3 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300 dark:hover:bg-emerald-950"
-                        >
-                          Full: {formatINR(payTarget.balanceDue)}
-                        </button>
-                      )}
-                    </div>
-
-                    <fieldset>
-                      <legend className="mb-2 text-xs font-medium">Payment Mode</legend>
-                      <div className="grid grid-cols-3 gap-2">
-                        {[
-                          { value: 'UPI' as const, label: 'UPI', icon: <Smartphone className="h-4 w-4" /> },
-                          { value: 'CASH' as const, label: 'Cash', icon: <Banknote className="h-4 w-4" /> },
-                          { value: 'BANK' as const, label: 'Bank', icon: <Building2 className="h-4 w-4" /> },
-                        ].map((mode) => (
-                          <button
-                            key={mode.value}
-                            type="button"
-                            aria-pressed={payForm.method === mode.value}
-                            onClick={() =>
-                              setPayForm((prev) => ({
-                                ...prev,
-                                method: mode.value,
-                                reference: mode.value === 'CASH' ? '' : prev.reference,
-                              }))
-                            }
-                            className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border px-2 text-xs font-semibold transition-colors ${
-                              payForm.method === mode.value
-                                ? 'border-emerald-600 bg-emerald-600 text-white shadow-sm dark:border-emerald-500 dark:bg-emerald-500 dark:text-slate-950'
-                                : 'border-slate-300 bg-white text-slate-700 hover:border-emerald-500 dark:border-slate-700 dark:bg-[#09121B] dark:text-slate-200'
-                            }`}
-                          >
-                            {mode.icon}
-                            {mode.label}
-                          </button>
-                        ))}
-                      </div>
-                    </fieldset>
-
-                    <div>
-                      <label htmlFor="home-record-rent-date" className="block text-xs font-medium">
-                        Payment Date
-                      </label>
-                      <input
-                        id="home-record-rent-date"
-                        type="date"
-                        required
-                        value={payForm.paidAt}
-                        onChange={(e) => setPayForm((prev) => ({ ...prev, paidAt: e.target.value }))}
-                        className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-[#09121B] dark:text-slate-100"
-                      />
-                    </div>
-                    {payForm.method !== 'CASH' && (
-                      <div>
-                        <label htmlFor="home-record-rent-ref" className="block text-xs font-medium">
-                          UTR / Reference No. (Optional)
-                        </label>
-                        <input
-                          id="home-record-rent-ref"
-                          value={payForm.reference}
-                          onChange={(e) => setPayForm((prev) => ({ ...prev, reference: e.target.value }))}
-                          placeholder="Enter UTR or reference number"
-                          className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-[#09121B] dark:text-slate-100"
-                        />
-                      </div>
-                    )}
-                  </>
-                ) : null}
+                            <span className="mt-1 inline-flex max-w-full rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                              {invoice.roomNumber
+                                ? `Room ${invoice.roomNumber}${invoice.bedLabel ? ` · ${formatBedLabel(invoice.bedLabel)}` : ''}`
+                                : invoice.propertyName}
+                            </span>
+                            <span className="mt-1 block text-[11px] text-slate-600 dark:text-slate-400">
+                              Bill: {invoice.periodLabel}
+                            </span>
+                          </span>
+                          <span className="shrink-0 text-right">
+                            <span className="block font-mono text-sm font-bold tabular-nums text-amber-700 dark:text-amber-300">
+                              {formatINR(invoice.balanceDue)}
+                            </span>
+                          </span>
+                        </span>
+                      </button>
+                    ))
+                  )}
+                </div>
               </div>
-              <div className="mt-auto flex shrink-0 justify-end gap-2 border-t border-slate-200 bg-white px-5 py-4 dark:border-slate-800 dark:bg-[#0E1A24]">
-                <button
-                  type="button"
-                  onClick={() => setPayModalOpen(false)}
-                  className="min-h-[44px] rounded-xl border border-slate-200 px-4 py-2 text-sm font-medium dark:border-slate-700"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={savingPay || !payTarget || billPickerOpen}
-                  className="min-h-[44px] rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-60 dark:bg-emerald-500 dark:text-slate-950 dark:hover:bg-emerald-400"
-                >
-                  {savingPay ? 'Recording...' : 'Confirm Payment'}
-                </button>
-              </div>
-            </form>
+            </div>
           )}
         </AccessibleModal>
+      )}
+      {payModalOpen && payTarget && !billPickerOpen && (
+        <RecordPaymentModal
+          target={{
+            invoiceId: payTarget.invoiceId,
+            invoiceNumber: payTarget.invoiceNumber,
+            tenantName: payTarget.tenantName,
+            roomNumber: payTarget.roomNumber,
+            bedLabel: payTarget.bedLabel,
+            periodLabel: payTarget.periodLabel,
+            totalAmount: payTarget.amount ?? payTarget.balanceDue,
+            paidAmount: payTarget.paidAmount ?? Math.max(0, (payTarget.amount ?? payTarget.balanceDue) - payTarget.balanceDue),
+            balanceDue: payTarget.balanceDue,
+            tenantPhone: payTarget.tenantPhone ?? undefined,
+            whatsappNotificationConsent: payTarget.whatsappNotificationConsent,
+            whatsappOptedOut: payTarget.whatsappOptedOut,
+          }}
+          targets={unpaidList.map((inv) => ({
+            invoiceId: inv.invoiceId,
+            invoiceNumber: inv.invoiceNumber,
+            tenantName: inv.tenantName,
+            roomNumber: inv.roomNumber,
+            bedLabel: inv.bedLabel,
+            periodLabel: inv.periodLabel,
+            totalAmount: inv.amount ?? inv.balanceDue,
+            paidAmount: inv.paidAmount ?? Math.max(0, (inv.amount ?? inv.balanceDue) - inv.balanceDue),
+            balanceDue: inv.balanceDue,
+            tenantPhone: inv.tenantPhone ?? undefined,
+            whatsappNotificationConsent: inv.whatsappNotificationConsent,
+            whatsappOptedOut: inv.whatsappOptedOut,
+          }))}
+          onSelectTarget={handleSelectInvoiceForPay}
+          busy={savingPay}
+          onClose={() => {
+            setPayModalOpen(false);
+            setPayTarget(null);
+          }}
+          onConfirm={handleConfirmOverviewPayment}
+        />
       )}
     </DashboardLayout>
   );

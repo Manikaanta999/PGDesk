@@ -7,6 +7,9 @@ import { getDashboardRouteForRole } from './lib/authRoles';
 import { LandingPage } from './pages/LandingPage';
 
 const AboutPage = lazy(() => import('./pages/InfoPages').then((m) => ({ default: m.AboutPage })));
+const AboutDashboardPage = lazy(() =>
+  import('./pages/dashboard/AboutDashboardPage').then((m) => ({ default: m.AboutDashboardPage }))
+);
 const ContactPage = lazy(() => import('./pages/InfoPages').then((m) => ({ default: m.ContactPage })));
 const PrivacyPolicyPage = lazy(() => import('./pages/InfoPages').then((m) => ({ default: m.PrivacyPolicyPage })));
 const TermsPage = lazy(() => import('./pages/InfoPages').then((m) => ({ default: m.TermsPage })));
@@ -188,6 +191,8 @@ export default function App() {
                 <Route path="/platform-admin/invitations" element={<RequireRoleRoute allowed={['ADMIN']}><PlatformAdminPage initialSection="invitations" /></RequireRoleRoute>} />
                 <Route path="/platform-admin/coupons" element={<RequireRoleRoute allowed={['ADMIN']}><PlatformAdminPage initialSection="coupons" /></RequireRoleRoute>} />
                 <Route path="/platform-admin/notification-pricing" element={<RequireRoleRoute allowed={['ADMIN']}><PlatformAdminPage initialSection="notificationPricing" /></RequireRoleRoute>} />
+                <Route path="/platform-admin/integrations" element={<RequireRoleRoute allowed={['ADMIN']}><PlatformAdminPage initialSection="integrations" /></RequireRoleRoute>} />
+                <Route path="/platform-admin/about" element={<RequireRoleRoute allowed={['ADMIN']}><PlatformAdminPage initialSection="about" /></RequireRoleRoute>} />
                 <Route
                   path="/platform-admin/pricing"
                   element={
@@ -294,6 +299,14 @@ export default function App() {
                   element={
                     <RequireRoleRoute allowed={['OWNER', 'MANAGER']}>
                       <SettingsPage />
+                    </RequireRoleRoute>
+                  }
+                />
+                <Route
+                  path="/dashboard/about"
+                  element={
+                    <RequireRoleRoute allowed={['OWNER', 'MANAGER']}>
+                      <AboutDashboardPage />
                     </RequireRoleRoute>
                   }
                 />

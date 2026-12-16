@@ -1,4 +1,6 @@
 import { resolveSubscriptionAccess, type SubscriptionSnapshot } from '../lib/subscriptionPolicy.ts';
+import { isEmailChannelAllowedForCategory } from './notificationPolicy.ts';
+import type { WhatsAppSendingRoute } from './whatsappBillingConfig.ts';
 
 export type NotificationFunding = 'PLATFORM'|'OWNER'|'FREE';
 export interface NotificationPricingCandidate {
@@ -32,13 +34,9 @@ export function isChargeableHostelCategory(channel: string, messageCategory: str
   const normalizedChannel = (channel || '').trim().toUpperCase();
   const normalizedCategory = (messageCategory || '').trim().toUpperCase();
   if (normalizedChannel === 'IN_APP') return false;
+  // All email notifications (including rent due and overdue reminders) remain free to hostel owners.
+  if (normalizedChannel === 'EMAIL') return false;
   if (normalizedChannel === 'WHATSAPP') {
-    return (
-      CHARGEABLE_WHATSAPP_CATEGORIES.has(normalizedCategory) ||
-      normalizedCategory === 'RENT_REMINDER'
-    );
-  }
-  if (normalizedChannel === 'EMAIL') {
     return (
       CHARGEABLE_WHATSAPP_CATEGORIES.has(normalizedCategory) ||
       normalizedCategory === 'RENT_REMINDER'
@@ -94,11 +92,11 @@ export function resolveNotificationPricing(input:{rules:NotificationPricingCandi
 
 export type DispatchDecision=
  |{allowed:true;fundingSource:NotificationFunding;pricingRuleId:number;providerCostPaise:bigint;customerChargePaise:bigint;billingStatus:'FREE_QUOTA'|'PLATFORM_FUNDED'|'RECORDED'|'DEDUCTED'}
- |{allowed:false;reason:'PRICING_MISSING'|'PRICING_AMBIGUOUS'|'OVERAGE_UNCONFIRMED'|'INSUFFICIENT_BALANCE'|'WALLET_UNAVAILABLE'};
+ |{allowed:false;reason:'PRICING_MISSING'|'PRICING_AMBIGUOUS'|'OVERAGE_UNCONFIRMED'|'INSUFFICIENT_BALANCE'|'WALLET_UNAVAILABLE'|'EMAIL_CATEGORY_NOT_ALLOWED'|'WHATSAPP_NOT_CONNECTED'};
 
 export type CampaignEstimate =
  | { kind:'ESTIMATE'; estimatedWalletDeductionPaise:bigint; providerCostPaise:bigint; remainingAfterPaise:bigint; canProceed:boolean; includedQuantity:number }
- | { kind:'BLOCKED'; reason:'PRICING_MISSING'|'PRICING_AMBIGUOUS'|'OVERAGE_UNCONFIRMED' };
+ | { kind:'BLOCKED'; reason:'PRICING_MISSING'|'PRICING_AMBIGUOUS'|'OVERAGE_UNCONFIRMED'|'EMAIL_CATEGORY_NOT_ALLOWED'|'WHATSAPP_NOT_CONNECTED' };
 
 export function paidNotificationSubscriptionAllowed(
  decision:DispatchDecision,
@@ -119,27 +117,72 @@ export function subscriptionAllowsPaidNotificationCharge(
 }
 
 /** Preview only: this does not reserve funds or authorize dispatch. */
-export function estimateNotificationCampaign(input:{resolution:PricingResolution;channel:string;messageCategory?:string;quantity:number;usedThisMonth:number;bedCount:number;availablePaise:bigint}):CampaignEstimate{
+export function estimateNotificationCampaign(input:{resolution:PricingResolution;channel:string;messageCategory?:string;quantity:number;usedThisMonth:number;bedCount:number;availablePaise:bigint;whatsappRoute?:WhatsAppSendingRoute;envVerifiedAllowancePerMonth?:number}):CampaignEstimate{
  if(!Number.isSafeInteger(input.quantity)||input.quantity<1||input.quantity>10_000)throw new RangeError('quantity must be an integer between 1 and 10000.');
  const category=(input.messageCategory??'').trim().toUpperCase();
+ if(input.channel.trim().toUpperCase()==='EMAIL'&&category&&!isEmailChannelAllowedForCategory('EMAIL',category)){
+   return {kind:'BLOCKED',reason:'EMAIL_CATEGORY_NOT_ALLOWED'};
+ }
+ if(input.channel.trim().toUpperCase()==='WHATSAPP'&&input.whatsappRoute==='UNAVAILABLE'){
+   return {kind:'BLOCKED',reason:'WHATSAPP_NOT_CONNECTED'};
+ }
+ if(input.channel.trim().toUpperCase()==='WHATSAPP'&&input.whatsappRoute==='OWNER_WABA'){
+   return {kind:'ESTIMATE',estimatedWalletDeductionPaise:0n,providerCostPaise:0n,remainingAfterPaise:input.availablePaise,canProceed:true,includedQuantity:input.quantity};
+ }
  const chargeable=category?isChargeableHostelCategory(input.channel,category):true;
  if(chargeable&&input.resolution.kind==='MISSING')return{kind:'BLOCKED',reason:'PRICING_MISSING'};
  if(input.resolution.kind==='AMBIGUOUS')return{kind:'BLOCKED',reason:'PRICING_AMBIGUOUS'};
  let charge=0n;let providerCost=0n;let includedQuantity=0;
  const unlimitedBalance=9_223_372_036_854_775_807n;
  for(let index=0;index<input.quantity;index+=1){
-  const decision=decideNotificationDispatch({resolution:input.resolution,channel:input.channel,messageCategory:input.messageCategory,usedThisMonth:input.usedThisMonth+index,bedCount:input.bedCount,availablePaise:unlimitedBalance});
-  if(!decision.allowed){if(decision.reason==='OVERAGE_UNCONFIRMED')return{kind:'BLOCKED',reason:decision.reason};if(decision.reason==='PRICING_MISSING'||decision.reason==='PRICING_AMBIGUOUS')return{kind:'BLOCKED',reason:decision.reason};throw new RangeError('Campaign estimate could not be calculated safely.');}
+  const decision=decideNotificationDispatch({resolution:input.resolution,channel:input.channel,messageCategory:input.messageCategory,usedThisMonth:input.usedThisMonth+index,bedCount:input.bedCount,availablePaise:unlimitedBalance,whatsappRoute:input.whatsappRoute,envVerifiedAllowancePerMonth:input.envVerifiedAllowancePerMonth});
+  if(!decision.allowed){if(decision.reason==='OVERAGE_UNCONFIRMED'||decision.reason==='PRICING_MISSING'||decision.reason==='PRICING_AMBIGUOUS'||decision.reason==='EMAIL_CATEGORY_NOT_ALLOWED'||decision.reason==='WHATSAPP_NOT_CONNECTED')return{kind:'BLOCKED',reason:decision.reason};throw new RangeError('Campaign estimate could not be calculated safely.');}
   charge+=decision.customerChargePaise;providerCost+=decision.providerCostPaise;if(decision.customerChargePaise===0n)includedQuantity+=1;
   if(charge>unlimitedBalance||providerCost>unlimitedBalance)throw new RangeError('Campaign estimate exceeds the supported amount range.');
  }
  return{kind:'ESTIMATE',estimatedWalletDeductionPaise:charge,providerCostPaise:providerCost,remainingAfterPaise:input.availablePaise-charge,canProceed:input.availablePaise>=charge,includedQuantity};
 }
 
-export function decideNotificationDispatch(input:{resolution:PricingResolution;channel:string;messageCategory?:string;usedThisMonth:number;bedCount:number;availablePaise:bigint}):DispatchDecision{
-  if(input.channel==='IN_APP')return {allowed:true,fundingSource:'FREE',pricingRuleId:0,providerCostPaise:0n,customerChargePaise:0n,billingStatus:'FREE_QUOTA'};
+export function decideNotificationDispatch(input:{resolution:PricingResolution;channel:string;messageCategory?:string;usedThisMonth:number;bedCount:number;availablePaise:bigint;whatsappRoute?:WhatsAppSendingRoute;envVerifiedAllowancePerMonth?:number;platformOperatingCostPaise?:bigint}):DispatchDecision{
+  const normalizedChannel = (input.channel || '').trim().toUpperCase();
+  if(normalizedChannel==='IN_APP')return {allowed:true,fundingSource:'FREE',pricingRuleId:0,providerCostPaise:0n,customerChargePaise:0n,billingStatus:'FREE_QUOTA'};
   const category = (input.messageCategory ?? '').trim().toUpperCase();
-  if (category && !isChargeableHostelCategory(input.channel, category)) {
+  if (normalizedChannel === 'EMAIL' && category && !isEmailChannelAllowedForCategory('EMAIL', category)) {
+    return { allowed: false, reason: 'EMAIL_CATEGORY_NOT_ALLOWED' };
+  }
+  if (normalizedChannel === 'WHATSAPP' && category === 'SUBSCRIPTION_ALERT') {
+    const rule = input.resolution.kind === 'RULE' ? input.resolution.rule : null;
+    const providerCost =
+      rule && rule.unitCostPaise >= 0n
+        ? rule.unitCostPaise
+        : input.platformOperatingCostPaise && input.platformOperatingCostPaise >= 0n
+          ? input.platformOperatingCostPaise
+          : 0n;
+    return {
+      allowed: true,
+      fundingSource: 'PLATFORM',
+      pricingRuleId: rule?.id ?? 0,
+      providerCostPaise: providerCost,
+      customerChargePaise: 0n,
+      billingStatus: 'PLATFORM_FUNDED',
+    };
+  }
+  if (normalizedChannel === 'WHATSAPP') {
+    if (input.whatsappRoute === 'UNAVAILABLE') {
+      return { allowed: false, reason: 'WHATSAPP_NOT_CONNECTED' };
+    }
+    if (input.whatsappRoute === 'OWNER_WABA') {
+      return {
+        allowed: true,
+        fundingSource: 'FREE',
+        pricingRuleId: 0,
+        providerCostPaise: 0n,
+        customerChargePaise: 0n,
+        billingStatus: 'RECORDED',
+      };
+    }
+  }
+  if (category && !isChargeableHostelCategory(normalizedChannel, category)) {
     const rule = input.resolution.kind === 'RULE' ? input.resolution.rule : null;
     const providerCost = rule && rule.unitCostPaise >= 0n ? rule.unitCostPaise : 0n;
     const fundingSource: NotificationFunding = rule?.fundingSource === 'FREE' ? 'FREE' : 'PLATFORM';
@@ -158,7 +201,9 @@ export function decideNotificationDispatch(input:{resolution:PricingResolution;c
   if(rule.unitCostPaise<0n||rule.customerChargePaise<0n)return {allowed:false,reason:'PRICING_MISSING'};
   if(rule.fundingSource==='FREE')return {allowed:true,fundingSource:'FREE',pricingRuleId:rule.id,providerCostPaise:rule.unitCostPaise,customerChargePaise:0n,billingStatus:'RECORDED'};
   if(rule.fundingSource==='PLATFORM')return {allowed:true,fundingSource:'PLATFORM',pricingRuleId:rule.id,providerCostPaise:rule.unitCostPaise,customerChargePaise:0n,billingStatus:'PLATFORM_FUNDED'};
-  const included=rule.includedAllowancePerMonth+rule.freeQuotaPerBedPerMonth*input.bedCount;
+  const ruleIncluded = rule.includedAllowancePerMonth + rule.freeQuotaPerBedPerMonth * input.bedCount;
+  const envIncluded = Math.max(0, input.envVerifiedAllowancePerMonth ?? 0);
+  const included = ruleIncluded > 0 ? ruleIncluded : envIncluded;
   if(input.usedThisMonth<included)return {allowed:true,fundingSource:'OWNER',pricingRuleId:rule.id,providerCostPaise:rule.unitCostPaise,customerChargePaise:0n,billingStatus:'FREE_QUOTA'};
   if(rule.customerChargePaise===0n)return {allowed:true,fundingSource:'OWNER',pricingRuleId:rule.id,providerCostPaise:rule.unitCostPaise,customerChargePaise:0n,billingStatus:'RECORDED'};
   if(!rule.overagePricingConfirmed)return {allowed:false,reason:'OVERAGE_UNCONFIRMED'};

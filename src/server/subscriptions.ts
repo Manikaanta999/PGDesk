@@ -1,4 +1,4 @@
-import { and, desc, eq, isNull, lte, or } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNull, lte, or } from 'drizzle-orm';
 import { db, schema } from '../db/index.ts';
 import type { PlanTier } from '../lib/entitlements.ts';
 import {
@@ -15,6 +15,7 @@ import {
   getActivePlatformSettingsTx,
   type PlatformSettingsTx,
 } from './platformSettings.ts';
+import { enqueueSubscriptionWhatsAppAlertSafe } from './subscriptionNotifications.ts';
 
 export type SubscriptionBillingPeriod = 'MONTHLY' | 'QUARTERLY' | 'ANNUAL' | 'CUSTOM';
 
@@ -732,6 +733,28 @@ export async function expireOrganizationTrials(
     }
 
     return count;
+  }).then(async (expiredCount) => {
+    if (!deps?.repository && expiredCount > 0) {
+      const recentlyExpired = await db
+        .select({
+          id: schema.organizations.id,
+          name: schema.organizations.name,
+        })
+        .from(schema.organizations)
+        .where(eq(schema.organizations.subscriptionStatus, 'EXPIRED'));
+      const dayStamp = now.toISOString().slice(0, 10);
+      for (const orgRow of recentlyExpired) {
+        await enqueueSubscriptionWhatsAppAlertSafe({
+          organizationId: orgRow.id,
+          organizationName: orgRow.name,
+          eventKind: 'EXPIRED',
+          idempotencyKey: `sub-expired:${orgRow.id}:${dayStamp}:wa`,
+          expiredAt: dayStamp,
+          now,
+        });
+      }
+    }
+    return expiredCount;
   });
 }
 
@@ -1058,9 +1081,22 @@ export async function renewSubscriptionTx(
 
 export async function renewSubscription(
   params: Parameters<typeof renewSubscriptionTx>[1],
-  repository: SubscriptionRepository = createDbSubscriptionRepository()
+  repository?: SubscriptionRepository
 ) {
-  return repository.transaction((tx) => renewSubscriptionTx(tx, params));
+  const repo = repository ?? createDbSubscriptionRepository();
+  const result = await repo.transaction((tx) => renewSubscriptionTx(tx, params));
+  if (!repository) {
+    await enqueueSubscriptionWhatsAppAlertSafe({
+      organizationId: result.organization.id,
+      organizationName: result.organization.name,
+      eventKind: 'RENEWAL_CONFIRMATION',
+      idempotencyKey: `sub-renewed:${result.subscription.id}:${result.subscription.renewalAt?.toISOString().slice(0, 10) ?? 'now'}:wa`,
+      billingPeriod: result.subscription.billingPeriod,
+      expiresAt: result.subscription.renewalAt?.toISOString().slice(0, 10) ?? undefined,
+      paidDate: new Date().toISOString().slice(0, 10),
+    });
+  }
+  return result;
 }
 
 export async function markSubscriptionPastDueTx(
@@ -1699,9 +1735,75 @@ export async function reconcileExpiredPastDueOrganizations(
     );
     if (res.transitionedTo !== null) {
       transitionedCount += 1;
+      if (!deps?.repository) {
+        const [orgRow] = await db
+          .select({ id: schema.organizations.id, name: schema.organizations.name })
+          .from(schema.organizations)
+          .where(eq(schema.organizations.id, org.id))
+          .limit(1);
+        if (orgRow) {
+          const dayStamp = now.toISOString().slice(0, 10);
+          await enqueueSubscriptionWhatsAppAlertSafe({
+            organizationId: orgRow.id,
+            organizationName: orgRow.name,
+            eventKind: 'EXPIRED',
+            idempotencyKey: `sub-grace-expired:${orgRow.id}:${dayStamp}:wa`,
+            expiredAt: dayStamp,
+            now,
+          });
+        }
+      }
     }
   }
   return transitionedCount;
+}
+
+export async function sendUpcomingSubscriptionRenewalReminders(now: Date = new Date()): Promise<number> {
+  const reminderCutoff = new Date(now.getTime() + 3 * 24 * 60 * 60 * 1000);
+  const candidates = await db
+    .select({
+      id: schema.organizations.id,
+      name: schema.organizations.name,
+      email: schema.organizations.email,
+      subscriptionStatus: schema.organizations.subscriptionStatus,
+      trialEndsAt: schema.organizations.trialEndsAt,
+      renewalAt: schema.organizations.renewalAt,
+    })
+    .from(schema.organizations)
+    .where(
+      or(
+        and(
+          eq(schema.organizations.subscriptionStatus, 'TRIALING'),
+          gt(schema.organizations.trialEndsAt, now),
+          lte(schema.organizations.trialEndsAt, reminderCutoff)
+        ),
+        and(
+          eq(schema.organizations.subscriptionStatus, 'ACTIVE'),
+          gt(schema.organizations.renewalAt, now),
+          lte(schema.organizations.renewalAt, reminderCutoff)
+        )
+      )
+    );
+
+  let sentCount = 0;
+  const dayStamp = now.toISOString().slice(0, 10);
+  for (const org of candidates) {
+    const expiryDate = org.subscriptionStatus === 'TRIALING' ? org.trialEndsAt : org.renewalAt;
+    if (!expiryDate) continue;
+    const daysLeft = Math.max(1, Math.ceil((expiryDate.getTime() - now.getTime()) / (24 * 60 * 60 * 1000)));
+    const expiresAtLabel = expiryDate.toISOString().slice(0, 10);
+    const outboxId = await enqueueSubscriptionWhatsAppAlertSafe({
+      organizationId: org.id,
+      organizationName: org.name,
+      eventKind: org.subscriptionStatus === 'TRIALING' ? 'EXPIRY_WARNING' : 'RENEWAL_REMINDER',
+      idempotencyKey: `sub-renewal-reminder:${org.id}:${org.subscriptionStatus}:${expiresAtLabel}:${dayStamp}:wa`,
+      expiresAt: expiresAtLabel,
+      daysLeft,
+      now,
+    });
+    if (outboxId !== null) sentCount += 1;
+  }
+  return sentCount;
 }
 
 export async function getOrganizationSubscriptionSummary(
