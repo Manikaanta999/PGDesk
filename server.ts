@@ -10,6 +10,11 @@ import { db, createPool, schema } from './src/db/index.ts';
 import { ensureSeeded } from './src/db/seed.ts';
 import { PLATFORM_ORG_SLUG } from './src/lib/platformAuth.ts';
 import { buildRobotsTxt, buildSitemapXml } from './src/lib/seoSitemap.ts';
+import { getPublicRouteMeta, injectPublicRouteMetadata } from './src/lib/publicRouteMeta.ts';
+import {
+  createPublicHtmlRequestHandler,
+  resolvePublicOriginFromRequest,
+} from './src/server/publicHtml.ts';
 import { isDemoModeEnabled, validateSessionSecret } from './src/lib/security.ts';
 import { isLocalAuthTestMode } from './src/lib/authTestMode.ts';
 import { createRequestIdMiddleware } from './src/middleware/requestId.ts';
@@ -167,15 +172,35 @@ app.use('/api/notification-campaigns', notificationCampaignRouter);
       appType: 'spa',
       envDir: isLocalAuthTestMode() ? false : undefined,
     });
+    const devIndexPath = path.resolve(process.cwd(), 'index.html');
+    app.get('*', async (req, res, next) => {
+      if (
+        !getPublicRouteMeta(req.path) ||
+        path.posix.extname(req.path) ||
+        req.accepts('html') !== 'html'
+      ) {
+        return next();
+      }
+      try {
+        const rawHtml = fs.readFileSync(devIndexPath, 'utf8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
+        const html = injectPublicRouteMetadata(
+          transformed,
+          req.path,
+          resolvePublicOriginFromRequest(req)
+        );
+        return res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').send(html);
+      } catch (err) {
+        return next(err);
+      }
+    });
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
     const indexHtmlPath = path.join(distDir, 'index.html');
     if (fs.existsSync(indexHtmlPath)) {
-      app.use(express.static(distDir));
-      app.get('*', (_req, res) => {
-        res.sendFile(indexHtmlPath);
-      });
+      app.use(express.static(distDir, { index: false }));
+      app.get('*', createPublicHtmlRequestHandler(indexHtmlPath));
     } else {
       logServerError('startup.dist_missing', new Error('Frontend dist bundle not found.'));
       app.get('*', (_req, res) => {

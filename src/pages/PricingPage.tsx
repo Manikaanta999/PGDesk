@@ -5,6 +5,7 @@ import { PricingCalculatorSection } from '../components/public/PricingCalculator
 import { PublicFooter } from '../components/public/PublicFooter';
 import { PublicNavbar } from '../components/public/PublicNavbar';
 import { SeoHead } from '../components/seo/SeoHead';
+import { getPublicRouteMeta } from '../lib/publicRouteMeta';
 import {
   buildFaqPageJsonLd,
   buildOrganizationJsonLd,
@@ -32,6 +33,7 @@ const PRICING_FAQS: readonly FaqEntry[] = [
 ];
 
 export function PricingPage() {
+  const routeMeta = getPublicRouteMeta('/pricing')!;
   const jsonLd = useMemo(() => {
     const origin =
       typeof window !== 'undefined' && window.location?.origin
@@ -47,8 +49,8 @@ export function PricingPage() {
   return (
     <div className="min-h-screen bg-[#FAFCFB] text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       <SeoHead
-        title="PGMantra Pricing — Hostel & PG Management Software (₹1/Bed)"
-        description="Transparent Indian hostel & PG management software pricing: 30-day free trial, then ₹50/hostel + ₹1 per occupied bed/month with pay-as-you-go WhatsApp wallet credits."
+        title={routeMeta.title}
+        description={routeMeta.description}
         canonicalPath="/pricing"
         jsonLdId="pgmantra-pricing-jsonld"
         jsonLd={jsonLd}

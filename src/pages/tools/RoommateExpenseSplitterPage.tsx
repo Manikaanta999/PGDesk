@@ -4,6 +4,7 @@ import { PublicToolLayout } from '../../components/public/PublicToolLayout';
 import type { FaqEntry } from '../../data/seoSchemas';
 import { buildToolWebAppJsonLd } from '../../data/seoSchemas';
 import { isExternalMessagingDisabled } from '../../lib/format';
+import { getPublicRouteMeta } from '../../lib/publicRouteMeta';
 import {
   buildWhatsAppShareUrl,
   calculateRoommateExpenseSplit,
@@ -100,10 +101,12 @@ export function RoommateExpenseSplitterPage() {
     }
   };
 
+  const routeMeta = getPublicRouteMeta('/tools/roommate-expense-splitter')!;
+
   return (
     <PublicToolLayout
-      metaTitle="Hostel Roommate Expense Splitter — PGMantra Hostel & PG Management Software"
-      metaDescription="Split hostel roommate expenses, water cans, Wi-Fi and shared groceries. Get minimal who-owes-whom settlement steps ready for WhatsApp."
+      metaTitle={routeMeta.title}
+      metaDescription={routeMeta.description}
       canonicalPath="/tools/roommate-expense-splitter"
       jsonLdId="pgmantra-roommate-splitter-jsonld"
       jsonLd={jsonLd}

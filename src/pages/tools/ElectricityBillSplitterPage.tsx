@@ -4,6 +4,7 @@ import { PublicToolLayout } from '../../components/public/PublicToolLayout';
 import type { FaqEntry } from '../../data/seoSchemas';
 import { buildToolWebAppJsonLd } from '../../data/seoSchemas';
 import { isExternalMessagingDisabled } from '../../lib/format';
+import { getPublicRouteMeta } from '../../lib/publicRouteMeta';
 import { buildWhatsAppShareUrl, calculateElectricitySplit } from '../../lib/publicTools';
 
 const EB_FAQS: readonly FaqEntry[] = [
@@ -103,10 +104,12 @@ export function ElectricityBillSplitterPage() {
   const inputClass =
     'mt-1 min-h-[42px] w-full rounded-xl border border-slate-200 bg-[#FAFCFB] px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white';
 
+  const routeMeta = getPublicRouteMeta('/tools/electricity-bill-splitter')!;
+
   return (
     <PublicToolLayout
-      metaTitle="Hostel Electricity Bill Splitter — PGMantra Hostel & PG Management Software"
-      metaDescription="Split PG room sub-meter units or total EB charges equally or pro-rata by days stayed. Share instant itemized breakdowns on WhatsApp."
+      metaTitle={routeMeta.title}
+      metaDescription={routeMeta.description}
       canonicalPath="/tools/electricity-bill-splitter"
       jsonLdId="pgmantra-eb-splitter-jsonld"
       jsonLd={jsonLd}

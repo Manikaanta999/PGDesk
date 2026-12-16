@@ -5,6 +5,7 @@ import { PublicFooter } from '../../components/public/PublicFooter';
 import { PublicNavbar } from '../../components/public/PublicNavbar';
 import { SeoHead } from '../../components/seo/SeoHead';
 import { buildOrganizationJsonLd, buildSoftwareApplicationJsonLd } from '../../data/seoSchemas';
+import { getPublicRouteMeta } from '../../lib/publicRouteMeta';
 
 const TOOL_CARDS = [
   {
@@ -34,6 +35,7 @@ const TOOL_CARDS = [
 ] as const;
 
 export function ToolsHubPage() {
+  const routeMeta = getPublicRouteMeta('/tools')!;
   const jsonLd = useMemo(() => {
     const origin =
       typeof window !== 'undefined' && window.location?.origin
@@ -45,8 +47,8 @@ export function ToolsHubPage() {
   return (
     <div className="min-h-screen bg-[#FAFCFB] text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       <SeoHead
-        title="Free Hostel & PG Tools — PGMantra Hostel & PG Management Software"
-        description="Zero-login calculators built for Indian hostel owners and PG residents: Electricity Bill Splitter, WhatsApp Rent Reminder Generator in English/Telugu/Tenglish, and Roommate Expense Splitter."
+        title={routeMeta.title}
+        description={routeMeta.description}
         canonicalPath="/tools"
         jsonLdId="pgmantra-tools-hub-jsonld"
         jsonLd={jsonLd}

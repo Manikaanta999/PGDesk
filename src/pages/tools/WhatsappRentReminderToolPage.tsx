@@ -5,6 +5,7 @@ import { PublicToolLayout } from '../../components/public/PublicToolLayout';
 import type { FaqEntry } from '../../data/seoSchemas';
 import { buildToolWebAppJsonLd } from '../../data/seoSchemas';
 import { isExternalMessagingDisabled } from '../../lib/format';
+import { getPublicRouteMeta } from '../../lib/publicRouteMeta';
 import {
   buildWhatsAppShareUrl,
   generateWhatsAppRentReminder,
@@ -98,14 +99,12 @@ export function WhatsappRentReminderToolPage({
   const inputClass =
     'mt-1 min-h-[42px] w-full rounded-xl border border-slate-200 bg-[#FAFCFB] px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white';
 
+  const routeMeta = getPublicRouteMeta(canonicalPath)!;
+
   return (
     <PublicToolLayout
-      metaTitle={
-        uiLang === 'te'
-          ? 'WhatsApp అద్దె రిమైండర్ జనరేటర్ — PGMantra Hostel & PG Management Software'
-          : 'WhatsApp Rent Reminder Generator — PGMantra Hostel & PG Management Software'
-      }
-      metaDescription="Create ready-to-send PG and hostel rent reminders for WhatsApp in English, Telugu, and Tenglish with UPI note and instant wa.me sending."
+      metaTitle={routeMeta.title}
+      metaDescription={routeMeta.description}
       canonicalPath={canonicalPath}
       lang={uiLang}
       alternates={[

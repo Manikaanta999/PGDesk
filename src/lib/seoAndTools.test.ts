@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import test from 'node:test';
+import express from 'express';
 import {
   buildArticleJsonLd,
   buildFaqPageJsonLd,
@@ -9,7 +11,9 @@ import {
   buildSoftwareApplicationJsonLd,
   buildToolWebAppJsonLd,
 } from '../data/seoSchemas.ts';
+import { injectPublicRouteMetadata } from './publicRouteMeta.ts';
 import { HEADING_TRANSLATIONS } from './i18n.ts';
+import { createPublicHtmlRequestHandler } from '../server/publicHtml.ts';
 import {
   calculateElectricitySplit,
   calculateRoommateExpenseSplit,
@@ -195,4 +199,111 @@ test('Homepage hero H1 includes Hostel & PG Management Software and avoids doubl
   assert.ok(landingSource.includes("{tHeading('heading.hero')}"));
   assert.equal(landingSource.includes('Pg Mantraa'), false);
   assert.equal(landingSource.includes('PGDesk'), false);
+});
+
+test('injectPublicRouteMetadata injects route-specific OG/Twitter/title/canonical tags without duplicates across public paths', () => {
+  const indexTemplate = readFileSync(resolve(process.cwd(), 'index.html'), 'utf8');
+  const pathsToVerify = [
+    '/tools',
+    '/tools/electricity-bill-splitter',
+    '/tools/whatsapp-rent-reminder-generator',
+    '/te/tools/whatsapp-rent-reminder-generator',
+    '/tools/roommate-expense-splitter',
+    '/pricing',
+    '/pilot',
+    '/partners',
+    '/about',
+    '/blog',
+    '/blog/hostel-register-vs-pg-management-software',
+    '/blog/custom-future-article',
+    '/hostel-management-software-vijayawada',
+    '/hostel-management-software-guntur',
+    '/te',
+  ];
+
+  for (const routePath of pathsToVerify) {
+    const rendered = injectPublicRouteMetadata(indexTemplate, routePath, 'https://pgmantra.in');
+    assert.equal((rendered.match(/<title>/gi) ?? []).length, 1, `Duplicate title on ${routePath}`);
+    assert.equal(
+      (rendered.match(/name=["']description["']/gi) ?? []).length,
+      1,
+      `Duplicate meta description on ${routePath}`
+    );
+    assert.equal(
+      (rendered.match(/rel=["']canonical["']/gi) ?? []).length,
+      1,
+      `Duplicate canonical on ${routePath}`
+    );
+    assert.equal(
+      (rendered.match(/property=["']og:title["']/gi) ?? []).length,
+      1,
+      `Duplicate og:title on ${routePath}`
+    );
+    assert.equal(
+      (rendered.match(/property=["']og:description["']/gi) ?? []).length,
+      1,
+      `Duplicate og:description on ${routePath}`
+    );
+    assert.equal(
+      (rendered.match(/property=["']og:url["']/gi) ?? []).length,
+      1,
+      `Duplicate og:url on ${routePath}`
+    );
+    assert.equal(
+      (rendered.match(/name=["']twitter:title["']/gi) ?? []).length,
+      1,
+      `Duplicate twitter:title on ${routePath}`
+    );
+    assert.equal(
+      (rendered.match(/name=["']twitter:description["']/gi) ?? []).length,
+      1,
+      `Duplicate twitter:description on ${routePath}`
+    );
+    assert.ok(rendered.includes(`href="https://pgmantra.in${routePath}"`));
+  }
+
+  const teRendered = injectPublicRouteMetadata(indexTemplate, '/te', 'https://pgmantra.in');
+  assert.ok(teRendered.includes('<html lang="te">'));
+
+  // Non-public dashboard path preserves template unchanged
+  const dashboardRendered = injectPublicRouteMetadata(
+    indexTemplate,
+    '/dashboard/billing',
+    'https://pgmantra.in'
+  );
+  assert.equal(dashboardRendered, indexTemplate);
+});
+
+test('Express public HTML handler serves /tools/electricity-bill-splitter with Electricity and Bill Splitter in title and og:description', async () => {
+  const app = express();
+  app.get('*', createPublicHtmlRequestHandler(resolve(process.cwd(), 'index.html')));
+
+  const server = createServer(app);
+  await new Promise<void>((resolveListen) => server.listen(0, '127.0.0.1', () => resolveListen()));
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    const response = await fetch(
+      `http://127.0.0.1:${address.port}/tools/electricity-bill-splitter`
+    );
+    assert.equal(response.status, 200);
+    const html = await response.text();
+
+    const titleMatch = html.match(/<title>([\s\S]*?)<\/title>/i);
+    assert.ok(titleMatch, 'Expected <title> in response HTML');
+    assert.ok(titleMatch[1].includes('Electricity'));
+    assert.ok(titleMatch[1].includes('Bill Splitter'));
+
+    const ogDescMatch = html.match(
+      /<meta\s+property=["']og:description["']\s+content=["']([^"']*)["']/i
+    );
+    assert.ok(ogDescMatch, 'Expected og:description in response HTML');
+    assert.ok(ogDescMatch[1].includes('Electricity'));
+    assert.ok(ogDescMatch[1].includes('Bill Splitter'));
+    assert.ok(html.includes('<link rel="canonical"'));
+    assert.ok(html.includes('property="og:url"'));
+    assert.ok(html.includes('name="twitter:description"'));
+  } finally {
+    await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
+  }
 });
