@@ -39,6 +39,7 @@ publicRouter.post('/demo-requests', async (req, res) => {
     }
     const noteLines = [
       parsed.data.currentManagementMethod ? `Current management method: ${parsed.data.currentManagementMethod}` : '',
+      parsed.data.referralCode ? `Referral / Vendor Code: ${parsed.data.referralCode}` : '',
       parsed.data.message ? `Message: ${parsed.data.message}` : '',
     ].filter(Boolean);
     const fingerprint = createHash('sha256').update(`${parsed.data.hostelName.toLowerCase()}|${email}|${phone}`).digest('hex');
@@ -53,7 +54,7 @@ publicRouter.post('/demo-requests', async (req, res) => {
         city: parsed.data.city, estimatedBedCount: parsed.data.estimatedBedCount,
         contactPreference: parsed.data.contactPreference, status: 'NEW', followUpStatus: 'PENDING',
         internalNotes: noteLines.join('\n'),
-        source: 'PUBLIC_DEMO_FORM', submissionFingerprint: fingerprint,
+        source: parsed.data.source || 'PUBLIC_DEMO_FORM', submissionFingerprint: fingerprint,
       }).returning({ id: schema.platformDemoLeads.id });
       if (leadRow) {
         await tx.insert(schema.platformDemoLeadEvents).values({

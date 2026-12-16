@@ -1658,12 +1658,12 @@ export function createGetInvoiceReceiptPdfHandler(deps: { database?: typeof db }
 
     const baseAppUrl = (process.env.APP_URL || '').replace(/\/$/, '');
     const pdfBytes = await generateReceiptPdfBytes({
-      organizationName: org?.name || 'PGDesk Residence',
+      organizationName: org?.name || 'PGMantra Residence',
       organizationAddress: org?.address || '',
       organizationPhone: org?.phone || '',
       gstin: org?.gstin || undefined,
       gstRatePct: org?.gstRatePct ?? 0,
-      upiId: org?.upiId || 'pgdesk@okicici',
+      upiId: org?.upiId || 'pgmantra@okicici',
       propertyName: prop?.name || 'PG Residence',
       propertyAddress: prop?.address || '',
       invoiceNumber: invoice.invoiceNumber,

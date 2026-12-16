@@ -17,14 +17,14 @@ export function PgMantraaLogo({
   size = 'md',
   className = '',
 }: PgMantraaLogoProps) {
-  const gradientId = `pg-mantraa-${useId().replace(/:/g, '')}`;
+  const gradientId = `pg-mantra-${useId().replace(/:/g, '')}`;
   const sizeClasses = SIZE_CLASSES[size];
 
   return (
     <span
       className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap ${className}`}
       role={variant === 'icon-only' ? 'img' : undefined}
-      aria-label={variant === 'icon-only' ? 'PgMantraa' : undefined}
+      aria-label={variant === 'icon-only' ? 'PGMantra' : undefined}
     >
       <svg
         viewBox="0 0 48 44"
@@ -67,10 +67,12 @@ export function PgMantraaLogo({
 
       {variant === 'full' && (
         <span className={`font-display font-extrabold tracking-tight ${sizeClasses.wordmark}`}>
-          <span className="text-slate-900 dark:text-white">Pg</span>
-          <span className="text-emerald-600 dark:text-emerald-400">Mantraa</span>
+          <span className="text-slate-900 dark:text-white">PG</span>
+          <span className="text-emerald-600 dark:text-emerald-400">Mantra</span>
         </span>
       )}
     </span>
   );
 }
+
+export const PgMantraLogo = PgMantraaLogo;

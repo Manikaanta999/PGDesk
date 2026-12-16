@@ -47,9 +47,20 @@ export function PublicFooter() {
 
           <div className="md:col-span-4">
             <p className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Platform &amp; Support
+              Free Tools &amp; Owner Resources
             </p>
             <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 text-sm text-slate-600 dark:text-slate-300">
+              <Link to="/tools" className="hover:text-[#065F46] dark:hover:text-emerald-400">Free Owner Tools</Link>
+              <Link to="/tools/electricity-bill-splitter" className="hover:text-[#065F46] dark:hover:text-emerald-400">Electricity Splitter</Link>
+              <Link to="/tools/whatsapp-rent-reminder-generator" className="hover:text-[#065F46] dark:hover:text-emerald-400">Rent Reminder Tool</Link>
+              <Link to="/tools/roommate-expense-splitter" className="hover:text-[#065F46] dark:hover:text-emerald-400">Roommate Splitter</Link>
+              <Link to="/pilot" className="hover:text-[#065F46] dark:hover:text-emerald-400">Free 30-Day Pilot</Link>
+              <Link to="/partners" className="hover:text-[#065F46] dark:hover:text-emerald-400">Vendor Partners</Link>
+              <Link to="/pricing" className="hover:text-[#065F46] dark:hover:text-emerald-400">Pricing &amp; Calculator</Link>
+              <Link to="/blog" className="hover:text-[#065F46] dark:hover:text-emerald-400">Hostel Owner Guides</Link>
+              <Link to="/hostel-management-software-vijayawada" className="hover:text-[#065F46] dark:hover:text-emerald-400">Vijayawada Software</Link>
+              <Link to="/hostel-management-software-guntur" className="hover:text-[#065F46] dark:hover:text-emerald-400">Guntur Software</Link>
+              <Link to="/te" className="hover:text-[#065F46] dark:hover:text-emerald-400">తెలుగు (Telugu)</Link>
               <Link to="/hostels" className="hover:text-[#065F46] dark:hover:text-emerald-400">Hostel Directory</Link>
               <Link to="/about" className="hover:text-[#065F46] dark:hover:text-emerald-400">About</Link>
               <Link to="/contact" className="hover:text-[#065F46] dark:hover:text-emerald-400">Contact</Link>

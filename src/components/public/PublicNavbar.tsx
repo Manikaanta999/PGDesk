@@ -28,12 +28,12 @@ export function PublicNavbar({
   }, [location.pathname, location.hash]);
 
   const navItems = [
-    { label: 'Features', href: isHome ? '#features' : '/#features', isRoute: !isHome },
-    { label: 'WhatsApp', href: isHome ? '#whatsapp' : '/#whatsapp', isRoute: !isHome },
-    { label: 'How It Works', href: isHome ? '#how-it-works' : '/#how-it-works', isRoute: !isHome },
-    { label: 'About', href: '/about', isRoute: true },
-    { label: 'Pricing', href: isHome ? '#pricing' : '/#pricing', isRoute: !isHome },
+    { label: 'Tools', href: '/tools', isRoute: true },
+    { label: 'Pricing', href: isHome ? '#pricing' : '/pricing', isRoute: !isHome },
+    { label: 'Free Pilot', href: '/pilot', isRoute: true },
+    { label: 'Guides', href: '/blog', isRoute: true },
     { label: 'Browse Hostels', href: '/hostels', isRoute: true },
+    { label: 'About', href: '/about', isRoute: true },
   ];
 
   const ctaTarget = primaryCtaHref ?? (isHome ? '#request-demo' : '/#request-demo');

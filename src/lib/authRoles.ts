@@ -149,7 +149,7 @@ export function classifyGoogleSessionExchangeError(error: unknown): ClassifiedAu
         ? 'GOOGLE_DEMO_ACCESS_REQUIRED'
         : 'GOOGLE_ACCOUNT_NOT_PERMITTED',
       message: code === 'GOOGLE_DEMO_ACCESS_REQUIRED'
-        ? 'PGDesk is not yet publicly released. Please contact the administrator to request demo access.'
+        ? 'PGMantra is not yet publicly released. Please contact the administrator to request demo access.'
         : 'Your account is disabled or is not permitted to use Google Sign-In.',
       isNetwork: false,
       isProfileError: false,
@@ -159,7 +159,7 @@ export function classifyGoogleSessionExchangeError(error: unknown): ClassifiedAu
   if (status === 0 || code === 'NETWORK_ERROR') {
     return {
       code: 'GOOGLE_SESSION_NETWORK_ERROR',
-      message: 'Could not reach PGDesk while completing Google Sign-In. Please check your connection and try again.',
+      message: 'Could not reach PGMantra while completing Google Sign-In. Please check your connection and try again.',
       isNetwork: true,
       isProfileError: false,
       requiresVerification: false,
@@ -168,7 +168,7 @@ export function classifyGoogleSessionExchangeError(error: unknown): ClassifiedAu
   if (status !== undefined && status >= 500) {
     return {
       code: 'GOOGLE_SESSION_SERVER_ERROR',
-      message: 'PGDesk could not create your Google Sign-In session. Please try again.',
+      message: 'PGMantra could not create your Google Sign-In session. Please try again.',
       isNetwork: false,
       isProfileError: false,
       requiresVerification: false,
@@ -212,7 +212,7 @@ export function classifyAuthError(err: unknown, fallback = 'Sign in failed. Plea
   ) {
     return {
       code: 'NETWORK_ERROR',
-      message: 'Unable to reach the PGDesk server. Check your internet connection and try again.',
+      message: 'Unable to reach the PGMantra server. Check your internet connection and try again.',
       isNetwork: true,
       isProfileError: false,
       requiresVerification: false,

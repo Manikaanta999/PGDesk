@@ -157,7 +157,7 @@ test('classifyAuthError separates network, profile-load, unconfirmed-email, and 
 });
 
 test('Google demo access rejection signs out Firebase and preserves the backend error', async () => {
-  const message = 'PGDesk is not yet publicly released. Please contact the administrator to request demo access.';
+  const message = 'PGMantra is not yet publicly released. Please contact the administrator to request demo access.';
   const backendError = {
     status: 403,
     message,

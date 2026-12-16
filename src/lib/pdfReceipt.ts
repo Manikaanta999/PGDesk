@@ -218,7 +218,7 @@ export async function generateReceiptPdfBytes(data: ReceiptPdfInput): Promise<Ui
     });
   }
   page.drawText(
-    'This is a computer-generated receipt issued via PGDesk. No physical signature required.',
+    'This is a computer-generated receipt issued via PGMantra. No physical signature required.',
     { x: 44, y: 46, size: 8.5, font: fontRegular, color: muted }
   );
 

@@ -25,6 +25,21 @@ import { LeadsPage } from '../pages/dashboard/LeadsPage.tsx';
 import { LogbookSetupPage } from '../pages/dashboard/LogbookSetupPage.tsx';
 import { NoticesPage } from '../pages/dashboard/NoticesPage.tsx';
 import { OverviewPage } from '../pages/dashboard/OverviewPage.tsx';
+import { PricingCalculatorSection } from './public/PricingCalculatorSection.tsx';
+import { PricingPage } from '../pages/PricingPage.tsx';
+import { PilotPage } from '../pages/PilotPage.tsx';
+import { PartnersPage } from '../pages/PartnersPage.tsx';
+import { TeluguLandingPage } from '../pages/TeluguLandingPage.tsx';
+import { ToolsHubPage } from '../pages/tools/ToolsHubPage.tsx';
+import { ElectricityBillSplitterPage } from '../pages/tools/ElectricityBillSplitterPage.tsx';
+import { WhatsappRentReminderToolPage } from '../pages/tools/WhatsappRentReminderToolPage.tsx';
+import { RoommateExpenseSplitterPage } from '../pages/tools/RoommateExpenseSplitterPage.tsx';
+import {
+  BlogIndexPage,
+  CollectRentWhatsappUpiGuidePage,
+  RegisterVsSoftwareGuidePage,
+} from '../pages/BlogPages.tsx';
+import { CityOwnerLandingPage } from '../pages/CityOwnerLandingPage.tsx';
 import { PropertiesPage } from '../pages/dashboard/PropertiesPage.tsx';
 import { SettingsPage } from '../pages/dashboard/SettingsPage.tsx';
 import { SubscriptionBillingPage } from '../pages/dashboard/SubscriptionBillingPage.tsx';
@@ -1223,6 +1238,133 @@ test('Pilot Owner sees non-intrusive Pilot Tester indicator on Overview and Comi
         await Promise.resolve();
       });
       assert.equal(container.textContent.includes("You're an Early Pilot Tester"), false);
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('Public SEO, tools, pilot, partners, city owner, blog and Telugu pages render with clean PGMantra headings and JSON-LD', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ properties: [] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })) as typeof fetch;
+
+  const pagesToCheck: Array<{
+    name: string;
+    path: string;
+    element: React.ReactElement;
+  }> = [
+    { name: 'PricingPage', path: '/pricing', element: <PricingPage /> },
+    { name: 'ToolsHubPage', path: '/tools', element: <ToolsHubPage /> },
+    {
+      name: 'ElectricityBillSplitterPage',
+      path: '/tools/electricity-bill-splitter',
+      element: <ElectricityBillSplitterPage />,
+    },
+    {
+      name: 'WhatsappRentReminderToolPage (EN)',
+      path: '/tools/whatsapp-rent-reminder-generator',
+      element: <WhatsappRentReminderToolPage uiLang="en" />,
+    },
+    {
+      name: 'WhatsappRentReminderToolPage (TE)',
+      path: '/te/tools/whatsapp-rent-reminder-generator',
+      element: <WhatsappRentReminderToolPage uiLang="te" />,
+    },
+    {
+      name: 'RoommateExpenseSplitterPage',
+      path: '/tools/roommate-expense-splitter',
+      element: <RoommateExpenseSplitterPage />,
+    },
+    { name: 'PilotPage', path: '/pilot', element: <PilotPage /> },
+    { name: 'PartnersPage', path: '/partners', element: <PartnersPage /> },
+    { name: 'BlogIndexPage', path: '/blog', element: <BlogIndexPage /> },
+    {
+      name: 'RegisterVsSoftwareGuidePage',
+      path: '/blog/hostel-register-vs-pg-management-software',
+      element: <RegisterVsSoftwareGuidePage />,
+    },
+    {
+      name: 'CollectRentWhatsappUpiGuidePage',
+      path: '/blog/how-to-collect-pg-rent-on-time-whatsapp-upi',
+      element: <CollectRentWhatsappUpiGuidePage />,
+    },
+    {
+      name: 'CityOwnerLandingPage (Vijayawada)',
+      path: '/hostel-management-software-vijayawada',
+      element: <CityOwnerLandingPage cityKey="vijayawada" />,
+    },
+    {
+      name: 'CityOwnerLandingPage (Guntur)',
+      path: '/hostel-management-software-guntur',
+      element: <CityOwnerLandingPage cityKey="guntur" />,
+    },
+    { name: 'TeluguLandingPage', path: '/te', element: <TeluguLandingPage /> },
+  ];
+
+  try {
+    for (const entry of pagesToCheck) {
+      await withMountedDom(async ({ doc, container, createTrackedRoot }) => {
+        const root = createTrackedRoot(container);
+        const publicAuth: AuthContextValue = { ...makeAuthValue(), user: null };
+        await act(async () => {
+          root.render(
+            <MemoryRouter initialEntries={[entry.path]}>
+              <ToastProvider>
+                <LanguageProvider>
+                  <AuthContext.Provider value={publicAuth}>
+                    {entry.element}
+                  </AuthContext.Provider>
+                </LanguageProvider>
+              </ToastProvider>
+            </MemoryRouter>
+          );
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+
+        const text = container.textContent;
+        assert.ok(text.includes('PGMantra'), `${entry.name} must render PGMantra branding`);
+        assert.equal(
+          text.includes('PgMantraa') || text.includes('Pg Mantraa') || text.includes('PGDesk'),
+          false,
+          `${entry.name} must not expose legacy branding`
+        );
+
+        const h1List = container.getElementsByTagName('H1');
+        assert.equal(h1List.length, 1, `${entry.name} must render exactly one <h1>`);
+        const h1Text = h1List[0].textContent;
+        assert.ok(
+          h1Text.includes('Hostel & PG Management Software'),
+          `${entry.name} H1 must include Hostel & PG Management Software`
+        );
+
+        const jsonLdScripts = doc.head
+          .getElementsByTagName('SCRIPT')
+          .filter((el) => el.getAttribute('type') === 'application/ld+json');
+        assert.ok(jsonLdScripts.length > 0, `${entry.name} must inject JSON-LD`);
+        for (const script of jsonLdScripts) {
+          const parsed = JSON.parse(script.textContent || '{}');
+          assert.ok(parsed, `${entry.name} JSON-LD must parse cleanly`);
+        }
+      });
+    }
+
+    await withMountedDom(async ({ container, createTrackedRoot }) => {
+      const root = createTrackedRoot(container);
+      await act(async () => {
+        root.render(
+          <MemoryRouter>
+            <PricingCalculatorSection />
+          </MemoryRouter>
+        );
+        await Promise.resolve();
+      });
+      assert.ok(container.textContent.includes('Monthly Software & Notifications Calculator'));
+      assert.ok(container.textContent.includes('₹0.118/WhatsApp alert'));
     });
   } finally {
     globalThis.fetch = originalFetch;

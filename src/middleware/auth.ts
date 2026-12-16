@@ -45,7 +45,7 @@ export interface AuthRequest extends Request {
 export { SESSION_COOKIE_NAME };
 export const GOOGLE_DEMO_ACCESS_REQUIRED_CODE = 'GOOGLE_DEMO_ACCESS_REQUIRED';
 export const GOOGLE_DEMO_ACCESS_REQUIRED_MESSAGE =
-  'PGDesk is not yet publicly released. Please contact the administrator to request demo access.';
+  'PGMantra is not yet publicly released. Please contact the administrator to request demo access.';
 
 interface AuthResolutionError {
   authError: {

@@ -1,0 +1,198 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import test from 'node:test';
+import {
+  buildArticleJsonLd,
+  buildFaqPageJsonLd,
+  buildOrganizationJsonLd,
+  buildSoftwareApplicationJsonLd,
+  buildToolWebAppJsonLd,
+} from '../data/seoSchemas.ts';
+import { HEADING_TRANSLATIONS } from './i18n.ts';
+import {
+  calculateElectricitySplit,
+  calculateRoommateExpenseSplit,
+  generateWhatsAppRentReminder,
+} from './publicTools.ts';
+import { buildRobotsTxt, buildSitemapXml, PUBLIC_SITEMAP_ROUTES } from './seoSitemap.ts';
+import { platformDemoRequestSchema } from './validation.ts';
+
+test('buildRobotsTxt explicitly allows search and AI crawlers and references production sitemap', () => {
+  const robots = buildRobotsTxt('https://pgmantra.in');
+  for (const bot of [
+    'Googlebot',
+    'Bingbot',
+    'OAI-SearchBot',
+    'GPTBot',
+    'ClaudeBot',
+    'PerplexityBot',
+    'Google-Extended',
+  ]) {
+    assert.ok(robots.includes(`User-agent: ${bot}`), `Missing bot ${bot}`);
+  }
+  assert.ok(robots.includes('Sitemap: https://pgmantra.in/sitemap.xml'));
+  assert.ok(robots.includes('Disallow: /api'));
+});
+
+test('buildSitemapXml covers all public routes, tools, blog guides, city pages and bidirectional EN/TE hreflang tags', () => {
+  const xml = buildSitemapXml('https://pgmantra.in', [
+    { slug: 'sri-sai-hostel-guntur', updatedAt: new Date('2026-12-10T00:00:00Z') },
+  ]);
+
+  assert.ok(xml.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
+  assert.ok(xml.includes('xmlns:xhtml="http://www.w3.org/1999/xhtml"'));
+
+  for (const route of PUBLIC_SITEMAP_ROUTES) {
+    const expectedUrl = `https://pgmantra.in${route.path === '/' ? '' : route.path}`;
+    assert.ok(xml.includes(`<loc>${expectedUrl}</loc>`), `Missing sitemap route: ${route.path}`);
+  }
+
+  assert.ok(xml.includes('hreflang="te-IN" href="https://pgmantra.in/te"'));
+  assert.ok(
+    xml.includes(
+      'hreflang="te-IN" href="https://pgmantra.in/te/tools/whatsapp-rent-reminder-generator"'
+    )
+  );
+  assert.ok(xml.includes('https://pgmantra.in/pg/sri-sai-hostel-guntur'));
+});
+
+test('SEO JSON-LD builders return valid Schema.org payloads', () => {
+  const org = buildOrganizationJsonLd('https://pgmantra.in');
+  assert.equal(org['@type'], 'Organization');
+  assert.equal(org.name, 'PGMantra');
+
+  const app = buildSoftwareApplicationJsonLd('https://pgmantra.in');
+  assert.equal(app['@type'], 'SoftwareApplication');
+  assert.equal((app.offers as Record<string, unknown>).priceCurrency, 'INR');
+
+  const faq = buildFaqPageJsonLd([{ q: 'Test question?', a: 'Test answer.' }]);
+  assert.equal(faq['@type'], 'FAQPage');
+
+  const tool = buildToolWebAppJsonLd({
+    name: 'Test Tool',
+    description: 'Utility description',
+    url: 'https://pgmantra.in/tools/test',
+    faqs: [{ q: 'Q1?', a: 'A1.' }],
+  });
+  assert.equal(tool.length, 2);
+  assert.equal(tool[0]['@type'], 'WebApplication');
+  assert.equal(tool[1]['@type'], 'FAQPage');
+
+  const article = buildArticleJsonLd({
+    headline: 'Guide Title',
+    description: 'Guide Desc',
+    url: 'https://pgmantra.in/blog/test',
+    dateModified: '2026-12-16',
+    faqs: [{ q: 'Q?', a: 'A.' }],
+  });
+  assert.equal(article[0]['@type'], 'Article');
+  assert.equal(article[1]['@type'], 'FAQPage');
+});
+
+test('calculateElectricitySplit computes submeter consumption and exact pro-rata day splits summing to total', () => {
+  const result = calculateElectricitySplit({
+    mode: 'SUBMETER',
+    previousReading: 1000,
+    currentReading: 1200,
+    directUnits: 0,
+    ratePerUnit: 8,
+    directBillAmount: 0,
+    commonCharges: 200,
+    splitMode: 'PRORATA_DAYS',
+    entries: [
+      { id: '1', name: 'A', daysStayed: 30 },
+      { id: '2', name: 'B', daysStayed: 15 },
+      { id: '3', name: 'C', daysStayed: 15 },
+    ],
+  });
+
+  assert.equal(result.unitsConsumed, 200);
+  assert.equal(result.meterCharge, 1600);
+  assert.equal(result.totalBill, 1800);
+  assert.equal(result.rows[0].amount, 900);
+  assert.equal(result.rows[1].amount, 450);
+  assert.equal(result.rows[2].amount, 450);
+  assert.ok(result.shareText.includes('Total Payable: ₹1800'));
+});
+
+test('generateWhatsAppRentReminder formats English, Telugu, and Tenglish templates cleanly', () => {
+  const base = {
+    hostelName: 'Lotus PG',
+    residentName: 'Suresh',
+    roomBed: '202-A',
+    rentAmount: 7000,
+    dueDate: '5 Jan',
+    upiNote: 'lotus@upi',
+  };
+
+  const en = generateWhatsAppRentReminder({ ...base, tone: 'POLITE_UPCOMING', language: 'ENGLISH' });
+  assert.ok(en.includes('Lotus PG') && en.includes('7,000') && en.includes('lotus@upi'));
+
+  const te = generateWhatsAppRentReminder({ ...base, tone: 'DUE_TODAY', language: 'TELUGU' });
+  assert.ok(te.includes('నమస్కారం Suresh గారు') && te.includes('7,000'));
+
+  const tenglish = generateWhatsAppRentReminder({
+    ...base,
+    tone: 'OVERDUE_FOLLOWUP',
+    language: 'TENGLISH',
+  });
+  assert.ok(tenglish.includes('pending lo undi') && tenglish.includes('7,000'));
+});
+
+test('calculateRoommateExpenseSplit produces minimal debtor-to-creditor transfers', () => {
+  const result = calculateRoommateExpenseSplit(
+    [
+      { id: 'a', name: 'Ravi' },
+      { id: 'b', name: 'Karthik' },
+      { id: 'c', name: 'Manoj' },
+    ],
+    [
+      { id: 'e1', description: 'Water', paidById: 'a', amount: 600 },
+      { id: 'e2', description: 'WiFi', paidById: 'b', amount: 900 },
+    ]
+  );
+
+  assert.equal(result.totalSpend, 1500);
+  assert.equal(result.perPersonShare, 500);
+  assert.equal(result.transfers.length, 2);
+  const totalSettled = result.transfers.reduce((sum, t) => sum + t.amount, 0);
+  assert.equal(totalSettled, 500);
+  assert.ok(result.transfers.every((t) => t.fromName === 'Manoj'));
+});
+
+test('platformDemoRequestSchema preserves backward-compatible defaults and validates referralCode & source', () => {
+  const legacy = platformDemoRequestSchema.parse({
+    hostelName: 'Green Park PG',
+    contactName: 'Anil',
+    phone: '9876543210',
+    city: 'Guntur',
+  });
+  assert.equal(legacy.source, 'PUBLIC_DEMO_FORM');
+  assert.equal(legacy.referralCode, '');
+
+  const pilot = platformDemoRequestSchema.parse({
+    hostelName: 'Sunrise Hostel',
+    contactName: 'Ramesh',
+    phone: '9876543210',
+    city: 'Vijayawada',
+    estimatedBedCount: 80,
+    referralCode: 'VJA-WIFI-01',
+    source: 'PILOT_PAGE',
+  });
+  assert.equal(pilot.source, 'PILOT_PAGE');
+  assert.equal(pilot.referralCode, 'VJA-WIFI-01');
+});
+
+test('Homepage hero H1 includes Hostel & PG Management Software and avoids double-period punctuation typo', () => {
+  const enHero = HEADING_TRANSLATIONS.en['heading.hero'];
+  assert.ok(enHero.includes('Hostel & PG Management Software'));
+  assert.ok(enHero.endsWith('Without Paper Registers.'));
+  assert.equal(enHero.includes('..'), false);
+
+  const landingSource = readFileSync(resolve(process.cwd(), 'src/pages/LandingPage.tsx'), 'utf8');
+  assert.equal(landingSource.includes("{tHeading('heading.hero')}."), false);
+  assert.ok(landingSource.includes("{tHeading('heading.hero')}"));
+  assert.equal(landingSource.includes('Pg Mantraa'), false);
+  assert.equal(landingSource.includes('PGDesk'), false);
+});

@@ -26,6 +26,11 @@ export const platformDemoRequestSchema = z.object({
   contactPreference: z.enum(['PHONE', 'WHATSAPP', 'EMAIL']).default('PHONE'),
   currentManagementMethod: z.string().trim().max(80).optional().default(''),
   message: z.string().trim().max(500).optional().default(''),
+  referralCode: z.string().trim().max(40).optional().default(''),
+  source: z
+    .enum(['PUBLIC_DEMO_FORM', 'PILOT_PAGE', 'PARTNER_REFERRAL'])
+    .optional()
+    .default('PUBLIC_DEMO_FORM'),
   consent: z.boolean().optional().default(true),
   website: z.string().max(200).optional().default(''),
 });

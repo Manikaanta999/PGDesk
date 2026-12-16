@@ -1,7 +1,8 @@
 import { useState, type FormEvent } from 'react';
 import { CheckCircle2, Mail, MessageCircle, Phone } from 'lucide-react';
+import { SUPPORT_CONTACT_CONFIG } from '../../config/supportContact';
 import { apiFetch } from '../../lib/api';
-import { formatTitleCase } from '../../lib/format';
+import { formatTitleCase, isExternalMessagingDisabled } from '../../lib/format';
 
 interface DemoRequestFormProps {
   embeddedInSplit?: boolean;
@@ -22,6 +23,7 @@ export function DemoRequestForm({ embeddedInSplit = false }: DemoRequestFormProp
     estimatedBedCount: '',
     contactPreference: 'WHATSAPP',
     currentManagementMethod: '',
+    referralCode: '',
     message: '',
     consent: true,
     website: '',
@@ -29,6 +31,7 @@ export function DemoRequestForm({ embeddedInSplit = false }: DemoRequestFormProp
   const [moreDetailsOpen, setMoreDetailsOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const [submittedWhatsappText, setSubmittedWhatsappText] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const update = (key: keyof typeof form, value: string | boolean) =>
@@ -48,6 +51,7 @@ export function DemoRequestForm({ embeddedInSplit = false }: DemoRequestFormProp
     }
     setBusy(true);
     setMessage(null);
+    setSubmittedWhatsappText(null);
     setError(null);
     try {
       const response = await apiFetch<{ message: string }>('/api/public/demo-requests', {
@@ -58,9 +62,19 @@ export function DemoRequestForm({ embeddedInSplit = false }: DemoRequestFormProp
           hostelName,
           city: formatTitleCase(city),
           estimatedBedCount: Number(form.estimatedBedCount),
+          referralCode: form.referralCode.trim(),
+          source: 'PUBLIC_DEMO_FORM',
         }),
       });
       setMessage(response.message);
+      const summaryLines = [
+        `Hi PGMantra team, I just submitted an onboarding demo request.`,
+        `Owner: ${formatTitleCase(form.contactName)}`,
+        `Hostel: ${hostelName}, ${formatTitleCase(city)}`,
+        form.estimatedBedCount ? `Beds: ${form.estimatedBedCount}` : '',
+        form.referralCode.trim() ? `Referral Code: ${form.referralCode.trim()}` : '',
+      ].filter(Boolean);
+      setSubmittedWhatsappText(summaryLines.join('\n'));
       setForm({
         hostelDetails: '',
         contactName: '',
@@ -69,6 +83,7 @@ export function DemoRequestForm({ embeddedInSplit = false }: DemoRequestFormProp
         estimatedBedCount: '',
         contactPreference: 'WHATSAPP',
         currentManagementMethod: '',
+        referralCode: '',
         message: '',
         consent: true,
         website: '',
@@ -240,6 +255,18 @@ export function DemoRequestForm({ embeddedInSplit = false }: DemoRequestFormProp
                   </select>
                 </label>
 
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  Referral / Vendor Code (optional)
+                  <input
+                    type="text"
+                    maxLength={40}
+                    placeholder="e.g., GNT-WIFI-01"
+                    value={form.referralCode}
+                    onChange={(e) => update('referralCode', e.target.value)}
+                    className={input}
+                  />
+                </label>
+
                 <label className="block text-xs font-semibold text-slate-700 sm:col-span-2 dark:text-slate-200">
                   Message or Requirements
                   <textarea
@@ -287,13 +314,30 @@ export function DemoRequestForm({ embeddedInSplit = false }: DemoRequestFormProp
         </form>
 
         {message && (
-          <p
+          <div
             role="status"
-            className="mt-4 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200"
+            className="mt-4 space-y-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200"
           >
-            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-            <span>{message}</span>
-          </p>
+            <p className="flex items-center gap-2">
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+              <span>{message}</span>
+            </p>
+            {submittedWhatsappText && !isExternalMessagingDisabled() && (
+              <a
+                href={
+                  SUPPORT_CONTACT_CONFIG.phone.replace(/\D/g, '').length >= 10
+                    ? `https://wa.me/91${SUPPORT_CONTACT_CONFIG.phone.replace(/\D/g, '').slice(-10)}?text=${encodeURIComponent(submittedWhatsappText)}`
+                    : `https://wa.me/?text=${encodeURIComponent(submittedWhatsappText)}`
+                }
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#065F46] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#064E3B]"
+              >
+                <MessageCircle className="h-3.5 w-3.5" />
+                <span>Confirm on WhatsApp Now</span>
+              </a>
+            )}
+          </div>
         )}
         {error && (
           <p

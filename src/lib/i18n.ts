@@ -23,7 +23,7 @@ export const LANGUAGE_PROMPT_COPY = {
 export const HEADING_TRANSLATIONS = {
   en: {
     // Homepage main headings
-    'heading.hero': 'Run Every Hostel Bed, Rent Payment & Complaint Without Paper Registers.',
+    'heading.hero': 'Hostel & PG Management Software — Manage Beds, Rent & Complaints Without Paper Registers.',
     'heading.featuresSection': 'Everything You Need to Run Your Hostel Daily',
     'heading.featureStudents': 'Student Onboarding & Encrypted KYC',
     'heading.featureRooms': 'Live Bed Map & Vacancy Control',
@@ -78,7 +78,7 @@ export const HEADING_TRANSLATIONS = {
   },
   te: {
     // Homepage main headings
-    'heading.hero': 'PGMantra తో మీ హాస్టల్‌ను సులభంగా నిర్వహించండి',
+    'heading.hero': 'PGMantra హాస్టల్ & పీజీ మేనేజ్‌మెంట్ సాఫ్ట్‌వేర్ — పేపర్ రిజిస్టర్లు లేకుండా సులభంగా నిర్వహించండి.',
     'heading.featuresSection': 'మీ హాస్టల్ నడపడానికి కావలసినవన్నీ',
     'heading.featureStudents': 'విద్యార్థుల నిర్వహణ',
     'heading.featureRooms': 'గదుల నిర్వహణ',

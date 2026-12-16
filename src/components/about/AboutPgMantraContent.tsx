@@ -131,7 +131,7 @@ export function AboutPgMantraContent({
         </div>
 
         <h1 className="mt-4 max-w-3xl font-display text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl dark:text-white">
-          Everything you need to manage your PG or hostel, in one place.
+          Hostel &amp; PG Management Software — Everything you need to manage your PG or hostel, in one place.
         </h1>
         <p className="mt-3 max-w-2xl text-sm leading-relaxed text-slate-600 sm:text-base dark:text-slate-300">
           PGMantra helps hostel and PG owners manage tenants, rooms, rent payments, expenses and daily operations from one simple platform.

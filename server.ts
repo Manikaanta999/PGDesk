@@ -9,7 +9,7 @@ import { validateDatabaseTlsConfiguration } from './src/db/connection.ts';
 import { db, createPool, schema } from './src/db/index.ts';
 import { ensureSeeded } from './src/db/seed.ts';
 import { PLATFORM_ORG_SLUG } from './src/lib/platformAuth.ts';
-import { SEO_LOCATIONS } from './src/data/seoLocations.ts';
+import { buildRobotsTxt, buildSitemapXml } from './src/lib/seoSitemap.ts';
 import { isDemoModeEnabled, validateSessionSecret } from './src/lib/security.ts';
 import { isLocalAuthTestMode } from './src/lib/authTestMode.ts';
 import { createRequestIdMiddleware } from './src/middleware/requestId.ts';
@@ -119,19 +119,12 @@ app.use('/api/notification-campaigns', notificationCampaignRouter);
   });
   app.use('/api', apiErrorHandler);
 
-  // SEO sitemap.xml & robots.txt for public landing and PG listings
+  // SEO sitemap.xml & robots.txt for public landing, tools, blog, city, Telugu, and PG listings
   app.get('/sitemap.xml', async (req, res) => {
     try {
       await ensureSeeded();
-      const baseUrl = (process.env.APP_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
+      const baseUrl = (process.env.APP_URL || `${req.protocol}://${req.get('host')}` || 'https://pgmantra.in').replace(/\/$/, '');
       const demoEnabled = isDemoModeEnabled();
-      const escapeXml = (value: string): string =>
-        value
-          .replace(/&/g, '&amp;')
-          .replace(/</g, '&lt;')
-          .replace(/>/g, '&gt;')
-          .replace(/"/g, '&quot;')
-          .replace(/'/g, '&apos;');
 
       const props = await db
         .select({ slug: schema.properties.slug, updatedAt: schema.properties.updatedAt })
@@ -152,34 +145,8 @@ app.use('/api/notification-campaigns', notificationCampaignRouter);
               )
         );
 
-      const safeBaseUrl = escapeXml(baseUrl);
-      const staticSeoRoutes = [
-        { path: '/', changefreq: 'weekly', priority: '1.0' },
-        { path: '/hostels', changefreq: 'daily', priority: '0.95' },
-        { path: '/about', changefreq: 'monthly', priority: '0.7' },
-        { path: '/contact', changefreq: 'monthly', priority: '0.8' },
-        { path: '/privacy', changefreq: 'yearly', priority: '0.4' },
-        { path: '/terms', changefreq: 'yearly', priority: '0.4' },
-      ];
-      const citySeoUrls = SEO_LOCATIONS.map(
-        (loc) =>
-          `<url><loc>${safeBaseUrl}/hostels/${escapeXml(loc.slug)}</loc><changefreq>weekly</changefreq><priority>${loc.priority === 1 ? '0.9' : loc.priority === 2 ? '0.85' : '0.8'}</priority></url>`
-      );
-      const urls = [
-        ...staticSeoRoutes.map(
-          (r) => `<url><loc>${safeBaseUrl}${r.path}</loc><changefreq>${r.changefreq}</changefreq><priority>${r.priority}</priority></url>`
-        ),
-        ...citySeoUrls,
-        ...props.map(
-          (p) =>
-            `<url><loc>${safeBaseUrl}/pg/${escapeXml(p.slug)}</loc><lastmod>${p.updatedAt.toISOString().slice(0, 10)}</lastmod><changefreq>daily</changefreq><priority>0.9</priority></url>`
-        ),
-      ];
-
-      res.setHeader('Content-Type', 'application/xml');
-      res.send(
-        `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls.join('')}</urlset>`
-      );
+      res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+      res.send(buildSitemapXml(baseUrl, props));
     } catch (err) {
       logServerError('sitemap.generation_failed', err, { req, res });
       res.status(500).send('');
@@ -187,11 +154,9 @@ app.use('/api/notification-campaigns', notificationCampaignRouter);
   });
 
   app.get('/robots.txt', (req, res) => {
-    const baseUrl = (process.env.APP_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
-    res.type('text/plain');
-    res.send(
-      `User-agent: *\nAllow: /\nAllow: /hostels/\nAllow: /pg/\nAllow: /about\nAllow: /contact\nAllow: /privacy\nAllow: /terms\nDisallow: /dashboard\nDisallow: /tenant\nDisallow: /platform-admin\nDisallow: /api\nSitemap: ${baseUrl}/sitemap.xml\n`
-    );
+    const baseUrl = (process.env.APP_URL || `${req.protocol}://${req.get('host')}` || 'https://pgmantra.in').replace(/\/$/, '');
+    res.type('text/plain; charset=utf-8');
+    res.send(buildRobotsTxt(baseUrl));
   });
 
   // Vite middleware in dev, static dist in production

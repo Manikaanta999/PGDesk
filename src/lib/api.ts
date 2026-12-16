@@ -125,7 +125,7 @@ export async function apiFetch<T = any>(url: string, options: RequestInit = {}):
     });
   } catch {
     throw new ApiError(
-      'Unable to reach the PGDesk server. Check your internet connection and try again.',
+      'Unable to reach the PGMantra server. Check your internet connection and try again.',
       0,
       { code: 'NETWORK_ERROR' }
     );

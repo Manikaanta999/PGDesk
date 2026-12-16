@@ -7,6 +7,42 @@ import { getDashboardRouteForRole } from './lib/authRoles';
 import { LandingPage } from './pages/LandingPage';
 
 const AboutPage = lazy(() => import('./pages/InfoPages').then((m) => ({ default: m.AboutPage })));
+const PricingPage = lazy(() => import('./pages/PricingPage').then((m) => ({ default: m.PricingPage })));
+const PilotPage = lazy(() => import('./pages/PilotPage').then((m) => ({ default: m.PilotPage })));
+const PartnersPage = lazy(() => import('./pages/PartnersPage').then((m) => ({ default: m.PartnersPage })));
+const TeluguLandingPage = lazy(() =>
+  import('./pages/TeluguLandingPage').then((m) => ({ default: m.TeluguLandingPage }))
+);
+const ToolsHubPage = lazy(() =>
+  import('./pages/tools/ToolsHubPage').then((m) => ({ default: m.ToolsHubPage }))
+);
+const ElectricityBillSplitterPage = lazy(() =>
+  import('./pages/tools/ElectricityBillSplitterPage').then((m) => ({
+    default: m.ElectricityBillSplitterPage,
+  }))
+);
+const WhatsappRentReminderToolPage = lazy(() =>
+  import('./pages/tools/WhatsappRentReminderToolPage').then((m) => ({
+    default: m.WhatsappRentReminderToolPage,
+  }))
+);
+const RoommateExpenseSplitterPage = lazy(() =>
+  import('./pages/tools/RoommateExpenseSplitterPage').then((m) => ({
+    default: m.RoommateExpenseSplitterPage,
+  }))
+);
+const BlogIndexPage = lazy(() =>
+  import('./pages/BlogPages').then((m) => ({ default: m.BlogIndexPage }))
+);
+const RegisterVsSoftwareGuidePage = lazy(() =>
+  import('./pages/BlogPages').then((m) => ({ default: m.RegisterVsSoftwareGuidePage }))
+);
+const CollectRentWhatsappUpiGuidePage = lazy(() =>
+  import('./pages/BlogPages').then((m) => ({ default: m.CollectRentWhatsappUpiGuidePage }))
+);
+const CityOwnerLandingPage = lazy(() =>
+  import('./pages/CityOwnerLandingPage').then((m) => ({ default: m.CityOwnerLandingPage }))
+);
 const AboutDashboardPage = lazy(() =>
   import('./pages/dashboard/AboutDashboardPage').then((m) => ({ default: m.AboutDashboardPage }))
 );
@@ -151,6 +187,38 @@ export default function App() {
                 <Route path="/hostels/:locationSlug" element={<HostelDirectoryPage />} />
                 <Route path="/pg" element={<HostelDirectoryPage />} />
                 <Route path="/about" element={<AboutPage />} />
+                <Route path="/pricing" element={<PricingPage />} />
+                <Route path="/pilot" element={<PilotPage />} />
+                <Route path="/partners" element={<PartnersPage />} />
+                <Route path="/tools" element={<ToolsHubPage />} />
+                <Route path="/tools/electricity-bill-splitter" element={<ElectricityBillSplitterPage />} />
+                <Route
+                  path="/tools/whatsapp-rent-reminder-generator"
+                  element={<WhatsappRentReminderToolPage uiLang="en" />}
+                />
+                <Route path="/tools/roommate-expense-splitter" element={<RoommateExpenseSplitterPage />} />
+                <Route path="/blog" element={<BlogIndexPage />} />
+                <Route
+                  path="/blog/hostel-register-vs-pg-management-software"
+                  element={<RegisterVsSoftwareGuidePage />}
+                />
+                <Route
+                  path="/blog/how-to-collect-pg-rent-on-time-whatsapp-upi"
+                  element={<CollectRentWhatsappUpiGuidePage />}
+                />
+                <Route
+                  path="/hostel-management-software-vijayawada"
+                  element={<CityOwnerLandingPage cityKey="vijayawada" />}
+                />
+                <Route
+                  path="/hostel-management-software-guntur"
+                  element={<CityOwnerLandingPage cityKey="guntur" />}
+                />
+                <Route path="/te" element={<TeluguLandingPage />} />
+                <Route
+                  path="/te/tools/whatsapp-rent-reminder-generator"
+                  element={<WhatsappRentReminderToolPage uiLang="te" />}
+                />
                 <Route path="/contact" element={<ContactPage />} />
                 <Route path="/privacy" element={<PrivacyPolicyPage />} />
                 <Route path="/terms" element={<TermsPage />} />

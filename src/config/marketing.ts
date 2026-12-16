@@ -1,5 +1,6 @@
 import demoVideoThumbnailImg from '../assets/images/demo_video_thumbnail_1794744352742.jpg';
 import heroHostelDevicesImg from '../assets/images/hero_hostel_devices_1794744350651.jpg';
+export { SUPPORT_CONTACT_CONFIG } from './supportContact';
 
 export const HERO_VISUAL_CONFIG = {
   imageUrl: heroHostelDevicesImg,
@@ -25,9 +26,4 @@ export const DEMO_VIDEO_CONFIG = {
   subtitle: 'See how easy hostel management can be.',
   explanation:
     'Watch how easy it is to add your rooms, save student details, and check who has paid rent for the month.',
-} as const;
-
-export const SUPPORT_CONTACT_CONFIG = {
-  email: (import.meta.env.VITE_SUPPORT_EMAIL || '').trim(),
-  phone: (import.meta.env.VITE_SUPPORT_PHONE || '').trim(),
 } as const;
