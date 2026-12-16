@@ -178,7 +178,7 @@ test('POST /api/webhooks/resend fails closed with 503 when RESEND_WEBHOOK_SECRET
 });
 
 test('POST /api/webhooks/resend extracts delivery_delayed, suppressed, and complained status metadata', async () => {
-  const secret = 'whsec_dGVzdF9zZWNyZXRfMTIzNDU2Nzg=';
+  const secret = `whsec_${crypto.randomBytes(32).toString('base64')}`;
   const ts = String(Math.floor(Date.now() / 1000));
   const updates: ResendStatusUpdate[] = [];
   const baseUrl = await startRouter(
