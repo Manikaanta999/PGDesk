@@ -271,51 +271,35 @@ test('keeps non-rent template configuration optional until that producer is wire
   assert.equal(result.kind, 'unavailable');
 });
 
-test('sendTemplateMessage routes via connected org WABA token, falls back when allowed, skips when disconnected, and maps Meta errors 131042 & 132001', async () => {
-  const encKey = crypto.randomBytes(32).toString('hex');
-  const orgEnv: WhatsAppEnvironment = {
+test('sendTemplateMessage sends centrally through platform WhatsApp credentials and maps Meta errors 131042 & 132001', async () => {
+  const centralEnv: WhatsAppEnvironment = {
     ...environment,
-    WHATSAPP_TOKEN_ENCRYPTION_KEY: encKey,
     META_GRAPH_API_VERSION: 'v22.0',
-  };
-  const connectedRow: OrganizationWhatsAppSenderRecord = {
-    organizationId: 21,
-    wabaId: '444555666',
-    phoneNumberId: '777888999',
-    displayPhoneNumber: '+91 98480 00001',
-    verifiedName: 'Brodipet Hostel',
-    encryptedAccessToken: encryptToken('org-waba-secret-token', orgEnv),
-    isCoexistence: true,
-    usePlatformFallback: true,
-    status: 'CONNECTED',
-    qualityRating: 'GREEN',
   };
 
   let lastUrl = '';
   let lastAuth = '';
-  const orgSend = await sendTemplateMessage(
+  const centralSend = await sendTemplateMessage(
     { organizationId: 21, to: '9848011111', templateName: 'hello_world' },
     {
-      environment: orgEnv,
-      resolveOrgConfig: async (id) => (id === 21 ? connectedRow : null),
+      environment: centralEnv,
       fetchImplementation: async (url, init) => {
         lastUrl = String(url);
         lastAuth = String((init?.headers as Record<string, string>)?.Authorization ?? '');
-        return response({ messages: [{ id: 'wamid.org-connected-1' }] });
+        return response({ messages: [{ id: 'wamid.central-1' }] });
       },
     }
   );
-  assert.equal(orgSend.ok, true);
-  assert.equal(orgSend.source, 'ORGANIZATION');
-  assert.equal(orgSend.providerMessageId, 'wamid.org-connected-1');
-  assert.ok(lastUrl.includes('/v22.0/777888999/messages'));
-  assert.equal(lastAuth, 'Bearer org-waba-secret-token');
+  assert.equal(centralSend.ok, true);
+  assert.equal(centralSend.source, 'PLATFORM');
+  assert.equal(centralSend.providerMessageId, 'wamid.central-1');
+  assert.ok(lastUrl.includes('/v22.0/123456789/messages'));
+  assert.equal(lastAuth, 'Bearer test-token');
 
   const billingErr = await sendTemplateMessage(
     { organizationId: 21, to: '9848011111', templateName: 'pgmantra_rent_reminder' },
     {
-      environment: orgEnv,
-      resolveOrgConfig: async () => connectedRow,
+      environment: centralEnv,
       fetchImplementation: async () =>
         response({ error: { code: 131042, message: 'Payment method missing' } }, 400),
     }
@@ -327,8 +311,7 @@ test('sendTemplateMessage routes via connected org WABA token, falls back when a
   const templateErr = await sendTemplateMessage(
     { organizationId: 21, to: '9848011111', templateName: 'missing_tpl' },
     {
-      environment: orgEnv,
-      resolveOrgConfig: async () => connectedRow,
+      environment: centralEnv,
       fetchImplementation: async () =>
         response({ error: { code: 132001, message: 'Template does not exist' } }, 400),
     }
@@ -338,13 +321,12 @@ test('sendTemplateMessage routes via connected org WABA token, falls back when a
   assert.match(templateErr.errorMessage ?? '', /template does not exist/i);
 
   const skipped = await sendTemplateMessage(
-    { organizationId: 99, to: '9848011111', templateName: 'hello_world', allowPlatformFallback: false },
+    { organizationId: 99, to: '9848011111', templateName: 'hello_world' },
     {
-      environment: { WHATSAPP_TOKEN_ENCRYPTION_KEY: encKey },
-      resolveOrgConfig: async () => null,
+      environment: {},
     }
   );
   assert.equal(skipped.ok, false);
   assert.equal(skipped.skipped, true);
-  assert.equal(skipped.reason, 'WHATSAPP_NOT_CONNECTED');
+  assert.equal(skipped.reason, 'WHATSAPP_UNAVAILABLE');
 });

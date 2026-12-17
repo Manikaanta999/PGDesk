@@ -892,7 +892,8 @@ test('rent reminders continue while partial balance remains, stop once paid in f
     true
   );
 
-  assert.equal(isChargeableHostelCategory('WHATSAPP', 'PAYMENT_RECEIPT'), false);
+  assert.equal(isChargeableHostelCategory('WHATSAPP', 'SUBSCRIPTION_ALERT'), false);
+  assert.equal(isChargeableHostelCategory('WHATSAPP', 'PAYMENT_RECEIPT'), true);
   assert.equal(isChargeableHostelCategory('WHATSAPP', 'RENT_DUE_REMINDER'), true);
 
   const rule: NotificationPricingCandidate = {

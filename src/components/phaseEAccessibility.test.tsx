@@ -43,7 +43,9 @@ import { CityOwnerLandingPage } from '../pages/CityOwnerLandingPage.tsx';
 import { PropertiesPage } from '../pages/dashboard/PropertiesPage.tsx';
 import { SettingsPage } from '../pages/dashboard/SettingsPage.tsx';
 import { SubscriptionBillingPage } from '../pages/dashboard/SubscriptionBillingPage.tsx';
+import { NotificationBillingPage } from '../pages/dashboard/NotificationBillingPage.tsx';
 import { TenantsPage } from '../pages/dashboard/TenantsPage.tsx';
+import { WhatsAppIntegrationCard } from './settings/WhatsAppIntegrationCard.tsx';
 
 type Listener = (event: ShimEvent) => void;
 
@@ -1365,6 +1367,173 @@ test('Public SEO, tools, pilot, partners, city owner, blog and Telugu pages rend
       });
       assert.ok(container.textContent.includes('Monthly Software & Notifications Calculator'));
       assert.ok(container.textContent.includes('₹0.118/WhatsApp alert'));
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('WhatsAppIntegrationCard and NotificationBillingPage show central sender, 150 free allowance, exhausted recharge gate, and no Embedded Signup CTA', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const url = rawUrl.replace(/^https?:\/\/[^/]+/, '');
+    if (url.startsWith('/api/whatsapp/status')) {
+      return new Response(
+        JSON.stringify({
+          configured: true,
+          connected: true,
+          centralSender: true,
+          embeddedSignupEnabled: false,
+          platformFallbackAvailable: true,
+          sendingRoute: 'PLATFORM_FALLBACK',
+          free_messages_total: 150,
+          free_messages_used: 150,
+          free_messages_remaining: 0,
+          freeMessagesTotal: 150,
+          freeMessagesUsed: 150,
+          freeMessagesRemaining: 0,
+          freeQuotaExhausted: true,
+          freeQuotaPeriod: '2026-12',
+          freeQuotaTimezone: 'Asia/Kolkata',
+          freeQuotaResetsAt: '2026-12-31T18:30:00.000Z',
+          walletAvailablePaise: '0',
+          perMessageCostPaise: '14',
+          rechargeRequired: true,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.startsWith('/api/account/notification-commerce')) {
+      return new Response(
+        JSON.stringify({
+          wallet: {
+            currency: 'INR',
+            balancePaise: '0',
+            reservedBalancePaise: '0',
+            availableBalancePaise: '0',
+            lowBalanceThresholdPaise: '5000',
+            isLowBalance: true,
+            status: 'ACTIVE',
+            free_messages_total: 150,
+            free_messages_used: 150,
+            free_messages_remaining: 0,
+            freeQuotaExhausted: true,
+            rechargeRequired: true,
+          },
+          free_messages_total: 150,
+          free_messages_used: 150,
+          free_messages_remaining: 0,
+          freeMessagesTotal: 150,
+          freeMessagesUsed: 150,
+          freeMessagesRemaining: 0,
+          freeQuotaExhausted: true,
+          freeQuotaPeriod: '2026-12',
+          freeQuotaTimezone: 'Asia/Kolkata',
+          freeQuotaResetsAt: '2026-12-31T18:30:00.000Z',
+          rechargeRequired: true,
+          whatsappBilling: {
+            sendingRoute: 'PLATFORM_FALLBACK',
+            metaBillingOwner: 'PGMANTRA_PLATFORM',
+            centralSender: true,
+            whatsappStatus: 'CENTRAL',
+            connectedPhoneNumber: null,
+            verifiedName: 'PGMantra Official',
+            usePlatformFallback: true,
+            breakdown: {
+              sendingRoute: 'PLATFORM_FALLBACK',
+              metaBillingOwner: 'PGMANTRA_PLATFORM',
+              freeAllowance: 150,
+              allowanceSource: 'RULE',
+              messagesUsed: 150,
+              remainingFreeMessages: 0,
+              paidMessages: 0,
+              metaUnitCostPaise: '14',
+              serviceMarginUnitPaise: '0',
+              customerUnitChargePaise: '14',
+              metaCostPaise: '0',
+              serviceMarginPaise: '0',
+              totalWalletChargePaise: '0',
+              explanation: '150 free messages exhausted. Recharge wallet to continue sending.',
+            },
+            metaAllowanceFact: 'Includes 150 free WhatsApp messages via central PGMantra sender.',
+            freeMessagesTotal: 150,
+            freeMessagesUsed: 150,
+            freeMessagesRemaining: 0,
+            freeQuotaExhausted: true,
+            rechargeRequired: true,
+          },
+          usage: [],
+          transactions: [],
+          recentDeliveries: [],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.startsWith('/api/notification-wallet/recharges')) {
+      return new Response(JSON.stringify({ recharges: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.startsWith('/api/notification-campaigns')) {
+      return new Response(JSON.stringify({ campaigns: [], availableBalancePaise: '0' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }) as typeof fetch;
+
+  try {
+    await withMountedDom(async ({ container, createTrackedRoot }) => {
+      const root = createTrackedRoot(container);
+      await act(async () => {
+        root.render(
+          <MemoryRouter>
+            <ToastProvider>
+              <WhatsAppIntegrationCard />
+            </ToastProvider>
+          </MemoryRouter>
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const text = container.textContent;
+      assert.ok(text.includes('PGMantra Central WhatsApp Notifications'));
+      assert.ok(text.includes('Monthly Free Allowance Used'));
+      assert.ok(text.includes('150 / 150 / month'));
+      assert.ok(text.includes('Resets 1 Jan 2027 (IST)'));
+      assert.ok(text.includes('150 monthly free WhatsApp messages limit is over'));
+      assert.equal(text.includes('Connect WhatsApp Business'), false);
+      assert.equal(text.includes('Embedded Signup'), false);
+    });
+
+    await withMountedDom(async ({ container, createTrackedRoot }) => {
+      const root = createTrackedRoot(container);
+      await act(async () => {
+        root.render(
+          <MemoryRouter>
+            <ToastProvider>
+              <LanguageProvider>
+                <AuthContext.Provider value={makeAuthValue()}>
+                  <NotificationBillingPage />
+                </AuthContext.Provider>
+              </LanguageProvider>
+            </ToastProvider>
+          </MemoryRouter>
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const text = container.textContent;
+      assert.ok(text.includes('PGMantra Central Sender'));
+      assert.ok(text.includes('150 monthly free WhatsApp messages limit is over'));
+      assert.ok(text.includes('150 / month'));
+      assert.ok(text.includes('150 / 0'));
+      assert.ok(text.includes('Resets 1 Jan 2027 (IST)'));
     });
   } finally {
     globalThis.fetch = originalFetch;

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Server } from 'node:http';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import express from 'express';
 import type { AuthRequest } from '../middleware/auth.ts';
 import {
@@ -27,7 +28,7 @@ const [
   { createAccountRouter },
   { createNotificationProviders },
   { enqueueOutboxNotificationTx },
-  { captureReservation, prepareNotificationDispatchTx },
+  { captureReservation, countOrgWhatsAppMonthlyUsage, prepareNotificationDispatchTx },
   { sendWhatsAppCloudMessage, checkWhatsAppPlatformHealth },
   { enqueueSubscriptionWhatsAppAlertSafe },
   { mapNotificationOutcome },
@@ -139,87 +140,28 @@ test('M1 Resend Free Limits: documents accurate 3,000/month and 100/day UTC cap'
   assert.equal(RESEND_FREE_TIER_LIMITS.dailyCapUtc, 100);
 });
 
-test('M1 WhatsApp Route A (OWNER_WABA): charges zero wallet balance and zero PGMantra margin even when pricing rules exist', () => {
-  const route = resolveWhatsAppSendingRoute({
-    orgConfig: { status: 'CONNECTED', usePlatformFallback: true },
-    platformFallbackAvailable: true,
-  });
-  assert.equal(route, 'OWNER_WABA');
-
-  const rule = waRule({ unitCostPaise: 14n, customerChargePaise: 20n });
-  const dispatch = decideNotificationDispatch({
-    resolution: { kind: 'RULE', rule },
-    channel: 'WHATSAPP',
-    messageCategory: 'RENT_DUE_REMINDER',
-    usedThisMonth: 2500,
-    bedCount: 50,
-    availablePaise: 0n,
-    whatsappRoute: route,
-  });
-  assert.deepEqual(dispatch, {
-    allowed: true,
-    fundingSource: 'FREE',
-    pricingRuleId: 0,
-    providerCostPaise: 0n,
-    customerChargePaise: 0n,
-    billingStatus: 'RECORDED',
-  });
-
-  const estimate = estimateNotificationCampaign({
-    resolution: { kind: 'RULE', rule },
-    channel: 'WHATSAPP',
-    messageCategory: 'RENT_OVERDUE_REMINDER',
-    quantity: 150,
-    usedThisMonth: 1500,
-    bedCount: 50,
-    availablePaise: 0n,
-    whatsappRoute: route,
-  });
-  assert.deepEqual(estimate, {
-    kind: 'ESTIMATE',
-    estimatedWalletDeductionPaise: 0n,
-    providerCostPaise: 0n,
-    remainingAfterPaise: 0n,
-    canProceed: true,
-    includedQuantity: 150,
-  });
-
-  const breakdown = calculateWhatsAppBillingBreakdown({
-    route,
-    chargeableCategory: true,
-    quantity: 150,
-    usedThisMonth: 1500,
-    bedCount: 50,
-    resolution: { kind: 'RULE', rule },
-  });
-  assert.equal(breakdown.metaBillingOwner, 'HOSTEL_WABA');
-  assert.equal(breakdown.totalWalletChargePaise, '0');
-  assert.equal(breakdown.serviceMarginPaise, '0');
-  assert.equal(breakdown.metaCostPaise, '0');
-  assert.ok(breakdown.explanation.includes('1,000 free monthly replies apply only to Service messages'));
-});
-
-test('M1 WhatsApp Route B (PLATFORM_FALLBACK): defaults to 0 unverified free Utility allowance and bills Meta cost + configurable margin once verified allowance is exhausted', () => {
+test('Central WhatsApp Sender: grants 150 free messages by default, routes centrally regardless of legacy org config, and bills wallet after 150 free messages', () => {
   const defaultCfg = resolveWhatsAppBillingConfig({});
-  assert.equal(defaultCfg.verifiedFreeAllowancePerMonth, 0);
+  assert.equal(defaultCfg.verifiedFreeAllowancePerMonth, 150);
+  assert.equal(defaultCfg.freeMessagesTotal, 150);
   assert.equal(defaultCfg.metaUtilityCostPaise, 14n);
   assert.equal(defaultCfg.platformServiceMarginPaise, 0n);
+
+  const legacyOrgRoute = resolveWhatsAppSendingRoute({
+    orgConfig: { status: 'CONNECTED', usePlatformFallback: false },
+    platformFallbackAvailable: true,
+  });
+  assert.equal(legacyOrgRoute, 'PLATFORM_FALLBACK');
 
   const customCfg = resolveWhatsAppBillingConfig({
     WHATSAPP_META_UTILITY_COST_PAISE: '14',
     WHATSAPP_PLATFORM_MARGIN_PAISE: '6',
-    WHATSAPP_VERIFIED_FREE_ALLOWANCE_PER_MONTH: '1000',
+    WHATSAPP_FREE_ALLOWANCE: '150',
     WHATSAPP_PHONE_NUMBER_ID: '123456',
     WHATSAPP_ACCESS_TOKEN: 'token-abc',
   });
-  assert.equal(customCfg.verifiedFreeAllowancePerMonth, 1000);
+  assert.equal(customCfg.freeMessagesTotal, 150);
   assert.equal(customCfg.platformFallbackAvailable, true);
-
-  const route = resolveWhatsAppSendingRoute({
-    orgConfig: null,
-    platformFallbackAvailable: customCfg.platformFallbackAvailable,
-  });
-  assert.equal(route, 'PLATFORM_FALLBACK');
 
   const rule = waRule({
     unitCostPaise: 14n,
@@ -228,18 +170,18 @@ test('M1 WhatsApp Route B (PLATFORM_FALLBACK): defaults to 0 unverified free Uti
     freeQuotaPerBedPerMonth: 0,
   });
 
-  // Message 1000 (index 999) is inside verified 1,000 allowance -> ₹0.00 charge
-  const msg1000 = decideNotificationDispatch({
+  // Message 150 (index 149) is inside 150 free messages -> ₹0.00 charge even with 0 wallet
+  const msg150 = decideNotificationDispatch({
     resolution: { kind: 'RULE', rule },
     channel: 'WHATSAPP',
     messageCategory: 'RENT_DUE_REMINDER',
-    usedThisMonth: 999,
+    usedThisMonth: 149,
     bedCount: 40,
     availablePaise: 0n,
-    whatsappRoute: route,
+    whatsappRoute: legacyOrgRoute,
     envVerifiedAllowancePerMonth: customCfg.verifiedFreeAllowancePerMonth,
   });
-  assert.deepEqual(msg1000, {
+  assert.deepEqual(msg150, {
     allowed: true,
     fundingSource: 'OWNER',
     pricingRuleId: 101,
@@ -248,18 +190,34 @@ test('M1 WhatsApp Route B (PLATFORM_FALLBACK): defaults to 0 unverified free Uti
     billingStatus: 'FREE_QUOTA',
   });
 
-  // Message 1001 (index 1000) exhausts allowance -> Meta cost (14p) + margin (6p) = 20p
-  const msg1001 = decideNotificationDispatch({
+  // Message 151 (index 150) with insufficient wallet -> blocked cleanly
+  const msg151Blocked = decideNotificationDispatch({
     resolution: { kind: 'RULE', rule },
     channel: 'WHATSAPP',
     messageCategory: 'RENT_OVERDUE_REMINDER',
-    usedThisMonth: 1000,
+    usedThisMonth: 150,
     bedCount: 40,
-    availablePaise: 20n,
-    whatsappRoute: route,
+    availablePaise: 0n,
+    whatsappRoute: legacyOrgRoute,
     envVerifiedAllowancePerMonth: customCfg.verifiedFreeAllowancePerMonth,
   });
-  assert.deepEqual(msg1001, {
+  assert.deepEqual(msg151Blocked, {
+    allowed: false,
+    reason: 'INSUFFICIENT_BALANCE',
+  });
+
+  // Message 151 (index 150) with wallet funds -> Meta cost (14p) + margin (6p) = 20p
+  const msg151Paid = decideNotificationDispatch({
+    resolution: { kind: 'RULE', rule },
+    channel: 'WHATSAPP',
+    messageCategory: 'RENT_OVERDUE_REMINDER',
+    usedThisMonth: 150,
+    bedCount: 40,
+    availablePaise: 20n,
+    whatsappRoute: legacyOrgRoute,
+    envVerifiedAllowancePerMonth: customCfg.verifiedFreeAllowancePerMonth,
+  });
+  assert.deepEqual(msg151Paid, {
     allowed: true,
     fundingSource: 'OWNER',
     pricingRuleId: 101,
@@ -269,16 +227,16 @@ test('M1 WhatsApp Route B (PLATFORM_FALLBACK): defaults to 0 unverified free Uti
   });
 
   const breakdown = calculateWhatsAppBillingBreakdown({
-    route,
+    route: legacyOrgRoute,
     chargeableCategory: true,
     quantity: 5,
-    usedThisMonth: 998,
+    usedThisMonth: 148,
     bedCount: 40,
     resolution: { kind: 'RULE', rule },
     runtimeConfig: customCfg,
   });
-  assert.equal(breakdown.freeAllowance, 1000);
-  assert.equal(breakdown.messagesUsed, 998);
+  assert.equal(breakdown.freeAllowance, 150);
+  assert.equal(breakdown.messagesUsed, 148);
   assert.equal(breakdown.remainingFreeMessages, 2);
   assert.equal(breakdown.paidMessages, 3);
   assert.equal(breakdown.metaCostPaise, '42'); // 3 * 14p
@@ -286,53 +244,10 @@ test('M1 WhatsApp Route B (PLATFORM_FALLBACK): defaults to 0 unverified free Uti
   assert.equal(breakdown.totalWalletChargePaise, '60'); // 3 * 20p
 });
 
-test('M1 WhatsApp Route B without verified allowance charges from message #1, while non-rent WhatsApp alerts stay ₹0', () => {
-  const zeroAllowanceCfg = resolveWhatsAppBillingConfig({
-    WHATSAPP_PHONE_NUMBER_ID: '123456',
-    WHATSAPP_ACCESS_TOKEN: 'token-abc',
-  });
-  const rule = waRule({ unitCostPaise: 14n, customerChargePaise: 19n });
-
-  const firstRent = decideNotificationDispatch({
-    resolution: { kind: 'RULE', rule },
-    channel: 'WHATSAPP',
-    messageCategory: 'RENT_DUE_REMINDER',
-    usedThisMonth: 0,
-    bedCount: 20,
-    availablePaise: 19n,
-    whatsappRoute: 'PLATFORM_FALLBACK',
-    envVerifiedAllowancePerMonth: zeroAllowanceCfg.verifiedFreeAllowancePerMonth,
-  });
-  assert.deepEqual(firstRent, {
-    allowed: true,
-    fundingSource: 'OWNER',
-    pricingRuleId: 101,
-    providerCostPaise: 14n,
-    customerChargePaise: 19n,
-    billingStatus: 'DEDUCTED',
-  });
-
-  for (const nonChargeable of ['PAYMENT_CONFIRMATION', 'PAYMENT_RECEIPT', 'TENANT_ADMISSION', 'COMPLAINT_STATUS', 'AUTH_OTP']) {
-    const decision = decideNotificationDispatch({
-      resolution: { kind: 'MISSING' },
-      channel: 'WHATSAPP',
-      messageCategory: nonChargeable,
-      usedThisMonth: 5000,
-      bedCount: 20,
-      availablePaise: 0n,
-      whatsappRoute: 'PLATFORM_FALLBACK',
-    });
-    assert.equal(decision.allowed, true);
-    if (decision.allowed) {
-      assert.equal(decision.customerChargePaise, 0n);
-    }
-  }
-});
-
-test('M1 WhatsApp Route C (UNAVAILABLE): blocks dispatch when disconnected and fallback is unavailable/disabled', () => {
+test('Central WhatsApp unavailable blocks dispatch cleanly when platform credentials are missing', () => {
   const unavailable = resolveWhatsAppSendingRoute({
-    orgConfig: { status: 'DISCONNECTED', usePlatformFallback: false },
-    platformFallbackAvailable: true,
+    orgConfig: { status: 'CONNECTED', usePlatformFallback: false },
+    platformFallbackAvailable: false,
   });
   assert.equal(unavailable, 'UNAVAILABLE');
 
@@ -746,7 +661,12 @@ test('M1 Outbox & Providers: enqueueOutboxNotificationTx blocks prohibited EMAIL
   assert.equal(sentTypes.length, 4);
 });
 
-test('M1 Commerce Idempotency & Owner WABA: OWNER_WABA creates zero wallet reservation and retries/duplicate deliveries never double-debit', async () => {
+test('Central Commerce Idempotency & 150 Free Allowance Gate: pauses dispatch when 150 free messages are exhausted and wallet is empty', async () => {
+  const prevPhoneId = process.env.WHATSAPP_PHONE_NUMBER_ID;
+  const prevToken = process.env.WHATSAPP_ACCESS_TOKEN;
+  process.env.WHATSAPP_PHONE_NUMBER_ID = '1234567890';
+  process.env.WHATSAPP_ACCESS_TOKEN = 'central-test-token';
+
   const now = new Date('2026-12-15T10:00:00.000Z');
   const outboxItem = {
     id: 501,
@@ -760,139 +680,152 @@ test('M1 Commerce Idempotency & Owner WABA: OWNER_WABA creates zero wallet reser
     updatedAt: now,
   };
 
-  // Case A: OWNER_WABA connected -> zero wallet queries, zero wallet holds, fundingSource FREE
-  const insertedReservations: Array<Record<string, unknown>> = [];
-  const txOwnerWaba = {
-    select() {
-      return {
-        from(table: unknown) {
-          const tableName = String((table as Record<symbol, unknown>)?.[Symbol.for('drizzle:Name')] ?? '');
-          const chain = {
-            where() { return chain; },
-            for() { return chain; },
-            limit: async () => {
-              if (tableName === 'notification_outbox') return [outboxItem];
-              if (tableName === 'notification_delivery_reservations') return [];
-              if (tableName === 'organization_whatsapp_configs') {
-                return [{ status: 'CONNECTED', usePlatformFallback: true }];
-              }
-              return [];
-            },
-          };
-          return chain;
-        },
-      };
-    },
-    insert(table: unknown) {
-      const tableName = String((table as Record<symbol, unknown>)?.[Symbol.for('drizzle:Name')] ?? '');
-      return {
-        values(val: Record<string, unknown>) {
-          if (tableName === 'owner_wallets' || tableName === 'wallet_transactions') {
-            throw new Error(`OWNER_WABA must never touch ${tableName}`);
-          }
-          if (tableName === 'notification_delivery_reservations') insertedReservations.push(val);
-          return { onConflictDoNothing: async () => undefined };
-        },
-      };
-    },
-    update() {
-      return {
-        set() {
-          return {
-            where() {
-              return { returning: async () => [{ id: outboxItem.id }] };
-            },
-          };
-        },
-      };
-    },
-  };
+  try {
+    // Case A: 150 free messages used & wallet balance = 0 -> blocks cleanly without calling Meta
+    const updatedOutboxErrors: string[] = [];
+    const txExhausted = {
+      select() {
+        return {
+          from(table: unknown) {
+            const tableName = String((table as Record<symbol, unknown>)?.[Symbol.for('drizzle:Name')] ?? '');
+            const chain = {
+              innerJoin() { return chain; },
+              leftJoin() { return chain; },
+              where() { return chain; },
+              for() { return chain; },
+              limit: async () => {
+                if (tableName === 'notification_outbox') return [outboxItem];
+                if (tableName === 'notification_delivery_reservations') return [];
+                if (tableName === 'owner_wallets') {
+                  return [{ id: 7, balancePaise: 0n, reservedBalancePaise: 0n, status: 'ACTIVE' }];
+                }
+                return [];
+              },
+              then(resolve: (rows: unknown[]) => void) {
+                if (tableName === 'notification_usage_ledger') {
+                  resolve([{ quantity: 150 }]);
+                  return;
+                }
+                if (tableName === 'notification_delivery_reservations') {
+                  resolve([{ quantity: 0 }]);
+                  return;
+                }
+                resolve([]);
+              },
+            };
+            return chain;
+          },
+        };
+      },
+      insert() {
+        return { values: () => ({ onConflictDoNothing: async () => undefined }) };
+      },
+      update(table: unknown) {
+        const tableName = String((table as Record<symbol, unknown>)?.[Symbol.for('drizzle:Name')] ?? '');
+        return {
+          set(patch: Record<string, unknown>) {
+            if (tableName === 'notification_outbox' && typeof patch.lastError === 'string') {
+              updatedOutboxErrors.push(patch.lastError);
+            }
+            return {
+              where() {
+                return { returning: async () => [{ id: outboxItem.id }] };
+              },
+            };
+          },
+        };
+      },
+    };
 
-  const wabaDecision = await prepareNotificationDispatchTx(txOwnerWaba as never, outboxItem, now);
-  assert.deepEqual(wabaDecision, {
-    allowed: true,
-    fundingSource: 'FREE',
-    pricingRuleId: 0,
-    providerCostPaise: 0n,
-    customerChargePaise: 0n,
-    billingStatus: 'RECORDED',
-  });
-  assert.equal(insertedReservations[0]?.customerChargePaise, 0n);
+    const blockedDecision = await prepareNotificationDispatchTx(txExhausted as never, outboxItem, now);
+    assert.equal(blockedDecision, null);
+    assert.ok(updatedOutboxErrors.some((msg) => msg.includes('150 monthly free WhatsApp messages limit is over')));
 
-  // Case B: Retry on existing RESERVED hold returns prior decision without re-reserving wallet
-  const existingReserved = {
-    id: 88,
-    organizationId: 22,
-    outboxId: 501,
-    walletId: 7,
-    pricingRuleId: 101,
-    fundingSource: 'OWNER',
-    providerCostPaise: 14n,
-    customerChargePaise: 18n,
-    status: 'RESERVED',
-  };
-  const txRetry = {
-    select() {
-      return {
-        from(table: unknown) {
-          const tableName = String((table as Record<symbol, unknown>)?.[Symbol.for('drizzle:Name')] ?? '');
-          const chain = {
-            where() { return chain; },
-            for() { return chain; },
-            limit: async () => {
-              if (tableName === 'notification_outbox') return [outboxItem];
-              if (tableName === 'notification_delivery_reservations') return [existingReserved];
-              return [];
-            },
-          };
-          return chain;
-        },
-      };
-    },
-    insert() {
-      throw new Error('Retry with RESERVED hold must not insert duplicate wallet/reservation rows');
-    },
-    update() {
-      return {
-        set() {
-          return {
-            where() {
-              return { returning: async () => [{ id: outboxItem.id }] };
-            },
-          };
-        },
-      };
-    },
-  };
-  const retryDecision = await prepareNotificationDispatchTx(txRetry as never, outboxItem, now);
-  assert.equal(retryDecision?.allowed, true);
-  if (retryDecision?.allowed) {
-    assert.equal(retryDecision.customerChargePaise, 18n);
+    // Case B: Retry on existing RESERVED hold returns prior decision without re-reserving wallet
+    const existingReserved = {
+      id: 88,
+      organizationId: 22,
+      outboxId: 501,
+      walletId: 7,
+      pricingRuleId: 101,
+      fundingSource: 'OWNER',
+      providerCostPaise: 14n,
+      customerChargePaise: 18n,
+      status: 'RESERVED',
+    };
+    const txRetry = {
+      select() {
+        return {
+          from(table: unknown) {
+            const tableName = String((table as Record<symbol, unknown>)?.[Symbol.for('drizzle:Name')] ?? '');
+            const chain = {
+              where() { return chain; },
+              for() { return chain; },
+              limit: async () => {
+                if (tableName === 'notification_outbox') return [outboxItem];
+                if (tableName === 'notification_delivery_reservations') return [existingReserved];
+                return [];
+              },
+            };
+            return chain;
+          },
+        };
+      },
+      insert() {
+        throw new Error('Retry with RESERVED hold must not insert duplicate wallet/reservation rows');
+      },
+      update() {
+        return {
+          set() {
+            return {
+              where() {
+                return { returning: async () => [{ id: outboxItem.id }] };
+              },
+            };
+          },
+        };
+      },
+    };
+    const retryDecision = await prepareNotificationDispatchTx(txRetry as never, outboxItem, now);
+    assert.equal(retryDecision?.allowed, true);
+    if (retryDecision?.allowed) {
+      assert.equal(retryDecision.customerChargePaise, 18n);
+    }
+
+    // Case C: Duplicate DELIVERED callback after CAPTURED is an idempotent no-op
+    const txCaptured = {
+      select() {
+        return {
+          from() {
+            const chain = {
+              where() { return chain; },
+              for() { return chain; },
+              limit: async () => [{ ...existingReserved, status: 'CAPTURED' }],
+            };
+            return chain;
+          },
+        };
+      },
+      update() {
+        throw new Error('Already CAPTURED reservation must not re-debit on replay');
+      },
+    };
+    const capturedRes = await captureReservation(txCaptured as never, outboxItem, now);
+    assert.equal(capturedRes?.status, 'CAPTURED');
+  } finally {
+    if (prevPhoneId === undefined) delete process.env.WHATSAPP_PHONE_NUMBER_ID;
+    else process.env.WHATSAPP_PHONE_NUMBER_ID = prevPhoneId;
+    if (prevToken === undefined) delete process.env.WHATSAPP_ACCESS_TOKEN;
+    else process.env.WHATSAPP_ACCESS_TOKEN = prevToken;
   }
-
-  // Case C: Duplicate DELIVERED callback after CAPTURED is an idempotent no-op
-  const txCaptured = {
-    select() {
-      return {
-        from() {
-          const chain = {
-            where() { return chain; },
-            for() { return chain; },
-            limit: async () => [{ ...existingReserved, status: 'CAPTURED' }],
-          };
-          return chain;
-        },
-      };
-    },
-    update() {
-      throw new Error('Already CAPTURED reservation must not re-debit on replay');
-    },
-  };
-  const capturedRes = await captureReservation(txCaptured as never, outboxItem, now);
-  assert.equal(capturedRes?.status, 'CAPTURED');
 });
 
-test('M1 HTTP GET /api/account/notification-commerce reports OWNER_WABA direct billing breakdown without wallet fees', async () => {
+test('Central HTTP GET /api/account/notification-commerce reports 150 free messages used/remaining and rechargeRequired status', async () => {
+  const prevPhoneId = process.env.WHATSAPP_PHONE_NUMBER_ID;
+  const prevToken = process.env.WHATSAPP_ACCESS_TOKEN;
+  process.env.WHATSAPP_PHONE_NUMBER_ID = '1234567890';
+  process.env.WHATSAPP_ACCESS_TOKEN = 'central-test-token';
+
   const fakeDb = {
     select() {
       return {
@@ -905,22 +838,15 @@ test('M1 HTTP GET /api/account/notification-commerce reports OWNER_WABA direct b
             orderBy() { return chain; },
             limit() { return chain; },
             then(resolve: (rows: unknown[]) => void) {
-              if (tableName === 'organization_whatsapp_configs') {
-                resolve([
-                  {
-                    status: 'CONNECTED',
-                    usePlatformFallback: true,
-                    displayPhoneNumber: '+91 98765 43210',
-                    verifiedName: 'Sri Sai PG',
-                  },
-                ]);
+              if (tableName === 'notification_usage_ledger') {
+                resolve([{ quantity: 150 }]);
                 return;
               }
               if (tableName === 'owner_wallets') {
                 resolve([
                   {
                     id: 1,
-                    balancePaise: 10000n,
+                    balancePaise: 0n,
                     reservedBalancePaise: 0n,
                     lowBalanceThresholdPaise: 10000n,
                     status: 'ACTIVE',
@@ -938,8 +864,9 @@ test('M1 HTTP GET /api/account/notification-commerce reports OWNER_WABA direct b
     },
   };
 
-  const router = createAccountRouter({
+    const router = createAccountRouter({
     database: fakeDb as never,
+    now: () => new Date('2026-12-17T10:00:00.000Z'),
     authMiddleware: (req, _res, next) => {
       (req as AuthRequest).user = {
         id: 1,
@@ -961,20 +888,102 @@ test('M1 HTTP GET /api/account/notification-commerce reports OWNER_WABA direct b
     const res = await fetch(`${baseUrl}/api/account/notification-commerce`);
     assert.equal(res.status, 200);
     const body = (await res.json()) as {
+      free_messages_total: number;
+      free_messages_used: number;
+      free_messages_remaining: number;
+      free_quota_period: string;
+      free_quota_timezone: string;
+      free_quota_resets_at: string;
+      freeQuotaExhausted: boolean;
+      rechargeRequired: boolean;
       whatsappBilling: {
         sendingRoute: string;
         metaBillingOwner: string;
-        breakdown: { totalWalletChargePaise: string; serviceMarginPaise: string };
+        centralSender: boolean;
       };
       emailPolicy: { monthlyCap: number; dailyCapUtc: number };
     };
-    assert.equal(body.whatsappBilling.sendingRoute, 'OWNER_WABA');
-    assert.equal(body.whatsappBilling.metaBillingOwner, 'HOSTEL_WABA');
-    assert.equal(body.whatsappBilling.breakdown.totalWalletChargePaise, '0');
-    assert.equal(body.whatsappBilling.breakdown.serviceMarginPaise, '0');
+    assert.equal(body.whatsappBilling.sendingRoute, 'PLATFORM_FALLBACK');
+    assert.equal(body.whatsappBilling.metaBillingOwner, 'PGMANTRA_PLATFORM');
+    assert.equal(body.whatsappBilling.centralSender, true);
+    assert.equal(body.free_messages_total, 150);
+    assert.equal(body.free_messages_used, 150);
+    assert.equal(body.free_messages_remaining, 0);
+    assert.equal(body.free_quota_period, '2026-12');
+    assert.equal(body.free_quota_timezone, 'Asia/Kolkata');
+    assert.equal(body.free_quota_resets_at, '2026-12-31T18:30:00.000Z');
+    assert.equal(body.freeQuotaExhausted, true);
+    assert.equal(body.rechargeRequired, true);
     assert.equal(body.emailPolicy.monthlyCap, 3000);
     assert.equal(body.emailPolicy.dailyCapUtc, 100);
   } finally {
     await closeServer(server);
+    if (prevPhoneId === undefined) delete process.env.WHATSAPP_PHONE_NUMBER_ID;
+    else process.env.WHATSAPP_PHONE_NUMBER_ID = prevPhoneId;
+    if (prevToken === undefined) delete process.env.WHATSAPP_ACCESS_TOKEN;
+    else process.env.WHATSAPP_ACCESS_TOKEN = prevToken;
   }
+});
+
+test('countOrgWhatsAppMonthlyUsage scopes SQL queries to IST calendar month bounds and excludes SUBSCRIPTION_ALERT, AUTH_OTP, and WAIVED rows', async () => {
+  const dialect = new PgDialect();
+  const capturedQueries: Array<{ table: string; sqlText: string; params: unknown[] }> = [];
+  const captureRunner = {
+    select() {
+      return {
+        from(table: unknown) {
+          const tableName = String((table as Record<symbol, unknown>)?.[Symbol.for('drizzle:Name')] ?? '');
+          const chain = {
+            innerJoin() { return chain; },
+            leftJoin() { return chain; },
+            where(predicate: unknown) {
+              const built = dialect.sqlToQuery(predicate as never);
+              capturedQueries.push({ table: tableName, sqlText: built.sql, params: built.params });
+              return chain;
+            },
+            then(resolve: (rows: unknown[]) => void) {
+              resolve([{ quantity: 3 }]);
+            },
+          };
+          return chain;
+        },
+      };
+    },
+  };
+
+  const decUsed = await countOrgWhatsAppMonthlyUsage(
+    captureRunner as never,
+    42,
+    new Date('2026-12-17T10:00:00.000Z')
+  );
+  assert.equal(decUsed, 6);
+
+  const hasTimestampParam = (params: unknown[], iso: string) =>
+    params.some((p) => (p instanceof Date ? p.toISOString() : String(p)) === iso);
+
+  const ledgerQuery = capturedQueries.find((q) => q.table === 'notification_usage_ledger');
+  assert.ok(ledgerQuery);
+  assert.ok(ledgerQuery.sqlText.includes('SUBSCRIPTION_ALERT') || ledgerQuery.params.includes('SUBSCRIPTION_ALERT'));
+  assert.ok(ledgerQuery.params.includes('AUTH_OTP'));
+  assert.ok(ledgerQuery.sqlText.includes('"billing_status"') && ledgerQuery.sqlText.includes("'WAIVED'"));
+  assert.ok(hasTimestampParam(ledgerQuery.params, '2026-11-30T18:30:00.000Z'));
+  assert.ok(hasTimestampParam(ledgerQuery.params, '2026-12-31T18:30:00.000Z'));
+
+  const reservationQuery = capturedQueries.find((q) => q.table === 'notification_delivery_reservations');
+  assert.ok(reservationQuery);
+  assert.ok(reservationQuery.params.includes('SUBSCRIPTION_ALERT'));
+  assert.ok(reservationQuery.params.includes('AUTH_OTP'));
+  assert.ok(hasTimestampParam(reservationQuery.params, '2026-11-30T18:30:00.000Z'));
+  assert.ok(hasTimestampParam(reservationQuery.params, '2026-12-31T18:30:00.000Z'));
+
+  capturedQueries.length = 0;
+  await countOrgWhatsAppMonthlyUsage(
+    captureRunner as never,
+    42,
+    new Date('2026-12-31T18:30:00.000Z') // Exact Jan 1 00:00:00 IST rollover
+  );
+  const janLedgerQuery = capturedQueries.find((q) => q.table === 'notification_usage_ledger');
+  assert.ok(janLedgerQuery);
+  assert.ok(hasTimestampParam(janLedgerQuery.params, '2026-12-31T18:30:00.000Z'));
+  assert.ok(hasTimestampParam(janLedgerQuery.params, '2027-01-31T18:30:00.000Z'));
 });

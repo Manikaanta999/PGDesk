@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
-import crypto from 'node:crypto';
 import type { Server } from 'node:http';
 import test, { afterEach } from 'node:test';
 import express, { type RequestHandler } from 'express';
-import type { OrganizationWhatsAppSenderRecord, SendTemplateMessageParams } from '../whatsappCloudApi.ts';
-import type { WhatsAppManagementRepository, WhatsAppRouterDeps } from './whatsapp.ts';
+import type { SendTemplateMessageParams } from '../whatsappCloudApi.ts';
+import type { WhatsAppRouterDeps } from './whatsapp.ts';
 
 delete process.env.DATABASE_URL;
 process.env.SQL_HOST = '127.0.0.1';
@@ -13,10 +12,7 @@ process.env.SQL_DB_NAME = 'whatsapp_http_test_unused';
 process.env.SQL_USER = 'whatsapp_http_test_unused';
 process.env.SQL_PASSWORD = 'whatsapp_http_test_unused';
 
-const [{ createWhatsAppRouter, WhatsAppConfigConflictError }, { decryptToken }] = await Promise.all([
-  import('./whatsapp.ts'),
-  import('../utils/tokenCrypto.ts'),
-]);
+const [{ createWhatsAppRouter }] = await Promise.all([import('./whatsapp.ts')]);
 
 let activeServer: Server | null = null;
 
@@ -31,10 +27,12 @@ afterEach(async () => {
 });
 
 async function startWhatsAppApp(options: {
-  repository: WhatsAppManagementRepository;
   fetchImpl?: typeof fetch;
   env?: NodeJS.ProcessEnv;
   sendTemplate?: WhatsAppRouterDeps['sendTemplate'];
+  getQuotaSnapshot?: WhatsAppRouterDeps['getQuotaSnapshot'];
+  consumeTestMessageQuota?: WhatsAppRouterDeps['consumeTestMessageQuota'];
+  now?: WhatsAppRouterDeps['now'];
 }) {
   if (activeServer) {
     const prev = activeServer;
@@ -66,10 +64,12 @@ async function startWhatsAppApp(options: {
     '/api/whatsapp',
     createWhatsAppRouter({
       authenticate,
-      repository: options.repository,
       fetchImplementation: options.fetchImpl,
       sendTemplate: options.sendTemplate,
       environment: options.env,
+      now: options.now,
+      getQuotaSnapshot: options.getQuotaSnapshot,
+      consumeTestMessageQuota: options.consumeTestMessageQuota,
     })
   );
 
@@ -81,102 +81,104 @@ async function startWhatsAppApp(options: {
   return `http://127.0.0.1:${address.port}`;
 }
 
-test('Embedded Signup handles Cloud API vs Coexistence registration, encrypts tokens at rest, prevents cross-org phone theft, and supports test messages & disconnect', async () => {
-  const keyHex = crypto.randomBytes(32).toString('hex');
+test('Central WhatsApp router retires Embedded Signup, reports 150 free allowance status, and enforces wallet recharge gate on exhaustion', async () => {
   const env: NodeJS.ProcessEnv = {
-    META_APP_ID: '1482118213291777',
-    META_APP_SECRET: 'super-secret-meta-app-secret',
-    META_EMBEDDED_SIGNUP_CONFIG_ID: '1892909165080970',
     META_GRAPH_API_VERSION: 'v22.0',
-    WHATSAPP_TOKEN_ENCRYPTION_KEY: keyHex,
+    WHATSAPP_PHONE_NUMBER_ID: '1234567890',
+    WHATSAPP_ACCESS_TOKEN: 'central-platform-secret-token',
+    WHATSAPP_DEFAULT_COUNTRY_CODE: '91',
   };
 
-  const rows = new Map<number, OrganizationWhatsAppSenderRecord>();
-  const graphCalls: string[] = [];
+  let nowRef = new Date('2026-12-31T18:00:00.000Z'); // Dec 31 23:30 IST (month 2026-12)
+  const monthlyUsageByPeriod: Record<string, number> = {
+    '2026-12': 149,
+  };
+  const periodKeyFor = (d: Date) => {
+    const ist = new Date(d.getTime() + (5 * 60 + 30) * 60 * 1000);
+    return `${ist.getUTCFullYear()}-${String(ist.getUTCMonth() + 1).padStart(2, '0')}`;
+  };
+  let walletPaise = 0n;
+  let providerCalls = 0;
 
-  const repository: WhatsAppManagementRepository = {
-    getByOrganizationId: async (orgId) => rows.get(orgId) ?? null,
-    upsertConnectedConfig: async (input) => {
-      for (const existing of rows.values()) {
-        if (existing.phoneNumberId === input.phoneNumberId && existing.organizationId !== input.organizationId) {
-          throw new WhatsAppConfigConflictError();
-        }
-      }
-      const saved: OrganizationWhatsAppSenderRecord = {
-        organizationId: input.organizationId,
-        wabaId: input.wabaId,
-        phoneNumberId: input.phoneNumberId,
-        displayPhoneNumber: input.displayPhoneNumber,
-        verifiedName: input.verifiedName,
-        encryptedAccessToken: input.encryptedAccessToken,
-        isCoexistence: input.isCoexistence,
-        usePlatformFallback: true,
-        status: 'CONNECTED',
-        qualityRating: input.qualityRating,
+  const baseUrl = await startWhatsAppApp({
+    env,
+    now: () => nowRef,
+    getQuotaSnapshot: async (_orgId, _env, at = nowRef) => {
+      const used = monthlyUsageByPeriod[periodKeyFor(at)] ?? 0;
+      return {
+        freeMessagesTotal: 150,
+        freeMessagesUsed: Math.min(150, used),
+        freeMessagesRemaining: Math.max(0, 150 - used),
+        walletAvailablePaise: walletPaise,
+        perMessageCostPaise: 14n,
       };
-      rows.set(input.organizationId, saved);
-      return saved;
     },
-    disconnectOrganization: async ({ organizationId }) => rows.delete(organizationId),
-  };
+    consumeTestMessageQuota: async (_orgId, _env, at = nowRef) => {
+      const key = periodKeyFor(at);
+      const usedCount = monthlyUsageByPeriod[key] ?? 0;
+      const rem = Math.max(0, 150 - usedCount);
+      if (rem > 0) {
+        monthlyUsageByPeriod[key] = usedCount + 1;
+        return {
+          allowed: true,
+          billingMode: 'FREE_QUOTA',
+          chargedPaise: 0n,
+          snapshot: {
+            freeMessagesTotal: 150,
+            freeMessagesUsed: usedCount + 1,
+            freeMessagesRemaining: 150 - (usedCount + 1),
+            walletAvailablePaise: walletPaise,
+            perMessageCostPaise: 14n,
+          },
+          rollbackOnFailure: async () => {
+            monthlyUsageByPeriod[key] = usedCount;
+          },
+        };
+      }
+      if (walletPaise < 14n) {
+        return {
+          allowed: false,
+          reason: 'FREE_QUOTA_EXHAUSTED_RECHARGE_REQUIRED',
+          snapshot: {
+            freeMessagesTotal: 150,
+            freeMessagesUsed: 150,
+            freeMessagesRemaining: 0,
+            walletAvailablePaise: walletPaise,
+            perMessageCostPaise: 14n,
+          },
+        };
+      }
+      walletPaise -= 14n;
+      return {
+        allowed: true,
+        billingMode: 'WALLET_DEBIT',
+        chargedPaise: 14n,
+        snapshot: {
+          freeMessagesTotal: 150,
+          freeMessagesUsed: 150,
+          freeMessagesRemaining: 0,
+          walletAvailablePaise: walletPaise,
+          perMessageCostPaise: 14n,
+        },
+        rollbackOnFailure: async () => {
+          walletPaise += 14n;
+        },
+      };
+    },
+    sendTemplate: async (params: SendTemplateMessageParams) => {
+      providerCalls += 1;
+      const { sendTemplateMessage } = await import('../whatsappCloudApi.ts');
+      return sendTemplateMessage(params, {
+        environment: env,
+        fetchImplementation: async () =>
+          new Response(JSON.stringify({ messages: [{ id: `wamid.central-${providerCalls}` }] }), {
+            status: 200,
+          }),
+      });
+    },
+  });
 
-  const fetchImpl: typeof fetch = async (url) => {
-    const urlStr = String(url);
-    graphCalls.push(urlStr);
-    if (urlStr.includes('/oauth/access_token')) {
-      return new Response(JSON.stringify({ access_token: 'EAA_plain_org_token' }), { status: 200 });
-    }
-    if (urlStr.includes('/subscribed_apps')) {
-      return new Response(JSON.stringify({ success: true }), { status: 200 });
-    }
-    if (urlStr.includes('/999000111?fields=')) {
-      return new Response(
-        JSON.stringify({
-          display_phone_number: '+91 98480 12345',
-          verified_name: 'Sri Sai Boys Hostel',
-          quality_rating: 'GREEN',
-          platform_type: 'CLOUD_API',
-        }),
-        { status: 200 }
-      );
-    }
-    if (urlStr.includes('/999000222?fields=')) {
-      return new Response(
-        JSON.stringify({
-          display_phone_number: '+91 98480 99999',
-          verified_name: 'Coexistence Hostel',
-          quality_rating: 'YELLOW',
-          platform_type: 'WHATSAPP_BUSINESS_APP',
-        }),
-        { status: 200 }
-      );
-    }
-    if (urlStr.includes('/999000333?fields=')) {
-      return new Response(
-        JSON.stringify({
-          display_phone_number: '+91 98480 33333',
-          verified_name: 'Fresh Cloud Number',
-          quality_rating: 'GREEN',
-          platform_type: 'NOT_APPLICABLE',
-        }),
-        { status: 200 }
-      );
-    }
-    if (urlStr.includes('/register')) {
-      return new Response(JSON.stringify({ success: true }), { status: 200 });
-    }
-    if (urlStr.includes('/messages')) {
-      return new Response(JSON.stringify({ messages: [{ id: 'wamid.test-msg-1' }] }), { status: 200 });
-    }
-    if (urlStr.includes('/message_templates')) {
-      return new Response(JSON.stringify({ error: { message: 'Already exists' } }), { status: 400 });
-    }
-    return new Response('{}', { status: 404 });
-  };
-
-  const baseUrl = await startWhatsAppApp({ repository, fetchImpl, env });
-
-  // 1. Auth & Role Enforcement
+  // 1. Auth & role checks
   const unauthCfg = await fetch(`${baseUrl}/api/whatsapp/config`);
   assert.equal(unauthCfg.status, 401);
 
@@ -185,114 +187,110 @@ test('Embedded Signup handles Cloud API vs Coexistence registration, encrypts to
   });
   assert.equal(mgrStatus.status, 403);
 
-  // 2. Public config endpoint never exposes META_APP_SECRET or encryption keys
+  // 2. Public config endpoint never exposes tokens and marks Embedded Signup retired
   const cfgRes = await fetch(`${baseUrl}/api/whatsapp/config`, {
     headers: { 'x-test-role': 'OWNER' },
   });
   assert.equal(cfgRes.status, 200);
   const cfgText = await cfgRes.text();
-  assert.equal(cfgText.includes('super-secret-meta-app-secret'), false);
-  assert.equal(cfgText.includes(keyHex), false);
+  assert.equal(cfgText.includes('central-platform-secret-token'), false);
   const cfgJson = JSON.parse(cfgText);
-  assert.equal(cfgJson.appId, '1482118213291777');
-  assert.equal(cfgJson.embeddedSignupConfigId, '1892909165080970');
+  assert.equal(cfgJson.centralSenderActive, true);
+  assert.equal(cfgJson.embeddedSignupDisabled, true);
+  assert.equal(cfgJson.freeMessagesTotal, 150);
+  assert.equal(cfgJson.freeQuotaCadence, 'MONTHLY');
+  assert.equal(cfgJson.freeQuotaPeriod, '2026-12');
+  assert.equal(cfgJson.freeQuotaTimezone, 'Asia/Kolkata');
+  assert.equal(cfgJson.freeQuotaResetsAt, '2026-12-31T18:30:00.000Z');
 
-  // 3. Coexistence signup skips /register completely and stores encrypted token
-  const coexistRes = await fetch(`${baseUrl}/api/whatsapp/embedded-signup/callback`, {
+  // 3. Retired Embedded Signup callback fails cleanly with 410 Gone
+  const retiredRes = await fetch(`${baseUrl}/api/whatsapp/embedded-signup/callback`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-test-role': 'OWNER', 'x-test-org': '10' },
-    body: JSON.stringify({
-      code: 'oauth-code-coex',
-      wabaId: '111222333444',
-      phoneNumberId: '999000222',
-      isCoexistence: true,
-    }),
+    headers: { 'Content-Type': 'application/json', 'x-test-role': 'OWNER' },
+    body: JSON.stringify({ code: 'x', wabaId: '11111', phoneNumberId: '22222' }),
   });
-  assert.equal(coexistRes.status, 200);
-  assert.equal(graphCalls.some((u) => u.includes('/999000222/register')), false);
+  assert.equal(retiredRes.status, 410);
 
-  const org10Row = rows.get(10);
-  assert.ok(org10Row);
-  assert.equal(org10Row.isCoexistence, true);
-  assert.ok(org10Row.encryptedAccessToken.startsWith('v1:'));
-  assert.equal(org10Row.encryptedAccessToken.includes('EAA_plain_org_token'), false);
-  assert.equal(decryptToken(org10Row.encryptedAccessToken, env), 'EAA_plain_org_token');
+  // 4. Status shows 149 / 150 free used and 1 remaining
+  const status1 = await (
+    await fetch(`${baseUrl}/api/whatsapp/status`, {
+      headers: { 'x-test-role': 'OWNER', 'x-test-org': '10' },
+    })
+  ).json();
+  assert.equal(status1.connected, true);
+  assert.equal(status1.centralSender, true);
+  assert.equal(status1.freeQuotaCadence, 'MONTHLY');
+  assert.equal(status1.free_quota_period, '2026-12');
+  assert.equal(status1.free_quota_timezone, 'Asia/Kolkata');
+  assert.equal(status1.free_quota_resets_at, '2026-12-31T18:30:00.000Z');
+  assert.equal(status1.free_messages_used, 149);
+  assert.equal(status1.free_messages_remaining, 1);
+  assert.equal(status1.rechargeRequired, false);
 
-  // 4. Non-coexistence un-registered number calls /register
-  const freshRes = await fetch(`${baseUrl}/api/whatsapp/embedded-signup/callback`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-test-role': 'OWNER', 'x-test-org': '11' },
-    body: JSON.stringify({
-      code: 'oauth-code-cloud',
-      wabaId: '222333444555',
-      phoneNumberId: '999000333',
-      isCoexistence: false,
-    }),
-  });
-  assert.equal(freshRes.status, 200);
-  assert.equal(graphCalls.some((u) => u.includes('/999000333/register')), true);
-
-  // 5. Cross-organization duplicate phoneNumberId fails with 409 Conflict
-  const conflictRes = await fetch(`${baseUrl}/api/whatsapp/embedded-signup/callback`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-test-role': 'OWNER', 'x-test-org': '12' },
-    body: JSON.stringify({
-      code: 'oauth-code-dup',
-      wabaId: '111222333444',
-      phoneNumberId: '999000222',
-      isCoexistence: true,
-    }),
-  });
-  assert.equal(conflictRes.status, 409);
-
-  // 6. Status returns metadata without encryptedAccessToken
-  const statusRes = await fetch(`${baseUrl}/api/whatsapp/status`, {
-    headers: { 'x-test-role': 'OWNER', 'x-test-org': '10' },
-  });
-  assert.equal(statusRes.status, 200);
-  const statusJson = await statusRes.json();
-  assert.equal(statusJson.connected, true);
-  assert.equal(statusJson.isCoexistence, true);
-  assert.equal('encryptedAccessToken' in statusJson, false);
-
-  // 7. Test message endpoint works end-to-end (injecting org lookup via custom sendTemplate wrapper)
-  const appWithSend = await startWhatsAppApp({
-    repository,
-    fetchImpl,
-    env,
-    sendTemplate: async (params: SendTemplateMessageParams) => {
-      const { sendTemplateMessage } = await import('../whatsappCloudApi.ts');
-      return sendTemplateMessage(params, {
-        environment: env,
-        fetchImplementation: fetchImpl,
-        resolveOrgConfig: async (id) => rows.get(id) ?? null,
-      });
-    },
-  });
-
-  const testMsgRes = await fetch(`${appWithSend}/api/whatsapp/test-message`, {
+  // 5. Message #150 uses final free quota and sends via central platform
+  const send150 = await fetch(`${baseUrl}/api/whatsapp/test-message`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-test-role': 'OWNER', 'x-test-org': '10' },
     body: JSON.stringify({ to: '9848012345', templateName: 'hello_world' }),
   });
-  assert.equal(testMsgRes.status, 200);
-  const testMsgJson = await testMsgRes.json();
-  assert.equal(testMsgJson.ok, true);
-  assert.equal(testMsgJson.source, 'ORGANIZATION');
-  assert.equal(testMsgJson.providerMessageId, 'wamid.test-msg-1');
+  assert.equal(send150.status, 200);
+  const json150 = await send150.json();
+  assert.equal(json150.source, 'PLATFORM');
+  assert.equal(json150.billingMode, 'FREE_QUOTA');
+  assert.equal(json150.free_messages_used, 150);
+  assert.equal(json150.free_messages_remaining, 0);
+  assert.equal(providerCalls, 1);
 
-  // 8. Disconnect clears org config cleanly and test message without fallback returns 409 skipped
-  const discRes = await fetch(`${appWithSend}/api/whatsapp/disconnect`, {
-    method: 'POST',
-    headers: { 'x-test-role': 'OWNER', 'x-test-org': '10' },
-  });
-  assert.equal(discRes.status, 200);
-  assert.equal(rows.has(10), false);
-
-  const afterDiscMsg = await fetch(`${appWithSend}/api/whatsapp/test-message`, {
+  // 6. Message #151 with 0 wallet balance is blocked with 402 without calling WhatsApp API
+  const send151Blocked = await fetch(`${baseUrl}/api/whatsapp/test-message`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-test-role': 'OWNER', 'x-test-org': '10' },
-    body: JSON.stringify({ to: '9848012345', templateName: 'hello_world', usePlatformFallback: false }),
+    body: JSON.stringify({ to: '9848012345', templateName: 'hello_world' }),
   });
-  assert.equal(afterDiscMsg.status, 409);
+  assert.equal(send151Blocked.status, 402);
+  const json151Blocked = await send151Blocked.json();
+  assert.equal(json151Blocked.code, 'FREE_QUOTA_EXHAUSTED_RECHARGE_REQUIRED');
+  assert.equal(json151Blocked.rechargeRequired, true);
+  assert.equal(providerCalls, 1, 'Meta API must not be called when quota & wallet are exhausted');
+
+  // 7. After recharging wallet (₹1.00 = 100 paise), message #151 debits 14 paise and sends centrally
+  walletPaise = 100n;
+  const send151Paid = await fetch(`${baseUrl}/api/whatsapp/test-message`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-test-role': 'OWNER', 'x-test-org': '10' },
+    body: JSON.stringify({ to: '9848012345', templateName: 'hello_world' }),
+  });
+  assert.equal(send151Paid.status, 200);
+  const json151Paid = await send151Paid.json();
+  assert.equal(json151Paid.billingMode, 'WALLET_DEBIT');
+  assert.equal(json151Paid.chargedPaise, '14');
+  assert.equal(walletPaise, 86n);
+  assert.equal(providerCalls, 2);
+
+  // 8. Clock crosses midnight IST into Jan 1 2027 (2026-12-31T18:30:01Z) -> monthly quota resets to 0 / 150
+  nowRef = new Date('2026-12-31T18:30:01.000Z');
+  walletPaise = 0n;
+  const statusJan = await (
+    await fetch(`${baseUrl}/api/whatsapp/status`, {
+      headers: { 'x-test-role': 'OWNER', 'x-test-org': '10' },
+    })
+  ).json();
+  assert.equal(statusJan.free_quota_period, '2027-01');
+  assert.equal(statusJan.free_messages_used, 0);
+  assert.equal(statusJan.free_messages_remaining, 150);
+  assert.equal(statusJan.rechargeRequired, false);
+
+  const sendJanFirst = await fetch(`${baseUrl}/api/whatsapp/test-message`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-test-role': 'OWNER', 'x-test-org': '10' },
+    body: JSON.stringify({ to: '9848012345', templateName: 'hello_world' }),
+  });
+  assert.equal(sendJanFirst.status, 200);
+  const jsonJanFirst = await sendJanFirst.json();
+  assert.equal(jsonJanFirst.billingMode, 'FREE_QUOTA');
+  assert.equal(jsonJanFirst.chargedPaise, '0');
+  assert.equal(jsonJanFirst.free_quota_period, '2027-01');
+  assert.equal(jsonJanFirst.free_messages_used, 1);
+  assert.equal(jsonJanFirst.free_messages_remaining, 149);
+  assert.equal(providerCalls, 3);
 });

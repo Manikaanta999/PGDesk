@@ -1,5 +1,5 @@
 import { type Request, type RequestHandler, type Response, Router } from 'express';
-import { and, count, desc, eq, gte, inArray, isNull, lte, ne, or, sql } from 'drizzle-orm';
+import { and, count, desc, eq, gte, inArray, isNull, lt, lte, ne, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, schema } from '../../db/index.ts';
 import {
@@ -46,9 +46,10 @@ import { emailTemplates } from '../emailTemplates.ts';
 import { validateEmailForAccountFlow } from '../emailValidation.ts';
 import { enqueueOutboxNotificationSafe, formatIstTimestamp } from '../transactionalOutbox.ts';
 import { logServerError } from '../safeLogger.ts';
+import { countOrgWhatsAppMonthlyUsage } from '../notificationCommerce.ts';
 import { estimateNotificationCampaign, getCandidatePricingCategories, isChargeableHostelCategory, resolveNotificationPricing, subscriptionAllowsPaidNotificationCharge, type NotificationPricingCandidate } from '../notificationCommercePolicy.ts';
 import { isEmailChannelAllowedForCategory } from '../notificationPolicy.ts';
-import { calculateWhatsAppBillingBreakdown, META_WHATSAPP_ALLOWANCE_FACT, RESEND_FREE_TIER_LIMITS, resolveWhatsAppBillingConfig, resolveWhatsAppSendingRoute } from '../whatsappBillingConfig.ts';
+import { buildFreeMessagesStatus, calculateWhatsAppBillingBreakdown, getMonthlyQuotaWindow, META_WHATSAPP_ALLOWANCE_FACT, RESEND_FREE_TIER_LIMITS, resolveWhatsAppBillingConfig, resolveWhatsAppSendingRoute } from '../whatsappBillingConfig.ts';
 import { createDbOtpGuardStore, formatLockoutResponse, type OtpGuardStore } from '../otpGuard.ts';
 import {
   canAttachUploadedFileReference,
@@ -1177,10 +1178,9 @@ export function createAccountRouter(deps: AccountRouterDeps = {}) {
         .where(eq(schema.ownerWallets.organizationId, authUser.organizationId))
         .limit(1);
       const now = getNow();
-      const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
       const whatsappRuntime = resolveWhatsAppBillingConfig();
       const whatsappCategories = ['RENT_DUE_REMINDER', 'RENT_OVERDUE_REMINDER', 'RENT_REMINDER'];
-      const [usage, transactions, recentDeliveries, orgWhatsappRows, waPricingRules, waUsageRows, waReservationRows, bedRows] = await Promise.all([
+      const [usage, transactions, recentDeliveries, waPricingRules, waUsed, bedRows] = await Promise.all([
         database
           .select({
             id: schema.notificationUsageLedger.id,
@@ -1256,16 +1256,6 @@ export function createAccountRouter(deps: AccountRouterDeps = {}) {
           .orderBy(desc(schema.notificationOutbox.updatedAt))
           .limit(50),
         database
-          .select({
-            status: schema.organizationWhatsappConfigs.status,
-            usePlatformFallback: schema.organizationWhatsappConfigs.usePlatformFallback,
-            displayPhoneNumber: schema.organizationWhatsappConfigs.displayPhoneNumber,
-            verifiedName: schema.organizationWhatsappConfigs.verifiedName,
-          })
-          .from(schema.organizationWhatsappConfigs)
-          .where(eq(schema.organizationWhatsappConfigs.organizationId, authUser.organizationId))
-          .limit(1),
-        database
           .select()
           .from(schema.notificationPricingRules)
           .where(
@@ -1281,48 +1271,13 @@ export function createAccountRouter(deps: AccountRouterDeps = {}) {
               )
             )
           ),
-        database
-          .select({ quantity: sql<number>`coalesce(sum(${schema.notificationUsageLedger.unitQuantity}),0)::int` })
-          .from(schema.notificationUsageLedger)
-          .where(
-            and(
-              eq(schema.notificationUsageLedger.organizationId, authUser.organizationId),
-              eq(schema.notificationUsageLedger.channel, 'WHATSAPP'),
-              inArray(schema.notificationUsageLedger.messageCategory, whatsappCategories),
-              gte(schema.notificationUsageLedger.recordedAt, monthStart),
-              sql`${schema.notificationUsageLedger.billingStatus} <> 'WAIVED'`,
-              sql`${schema.notificationUsageLedger.fundingSource} <> 'FREE'`
-            )
-          ),
-        database
-          .select({ quantity: count() })
-          .from(schema.notificationDeliveryReservations)
-          .innerJoin(
-            schema.notificationOutbox,
-            eq(schema.notificationDeliveryReservations.outboxId, schema.notificationOutbox.id)
-          )
-          .leftJoin(
-            schema.notificationUsageLedger,
-            eq(schema.notificationDeliveryReservations.outboxId, schema.notificationUsageLedger.outboxId)
-          )
-          .where(
-            and(
-              eq(schema.notificationDeliveryReservations.organizationId, authUser.organizationId),
-              eq(schema.notificationOutbox.channel, 'WHATSAPP'),
-              inArray(schema.notificationDeliveryReservations.status, ['RESERVED', 'UNKNOWN']),
-              sql`${schema.notificationDeliveryReservations.fundingSource} <> 'FREE'`,
-              gte(schema.notificationDeliveryReservations.createdAt, monthStart),
-              isNull(schema.notificationUsageLedger.id)
-            )
-          ),
+        countOrgWhatsAppMonthlyUsage(database, authUser.organizationId, now),
         database
           .select({ quantity: count() })
           .from(schema.beds)
           .where(eq(schema.beds.organizationId, authUser.organizationId)),
       ]);
-      const orgWa = orgWhatsappRows[0] ?? null;
       const whatsappRoute = resolveWhatsAppSendingRoute({
-        orgConfig: orgWa,
         platformFallbackAvailable: whatsappRuntime.platformFallbackAvailable,
       });
       const waResolution = resolveNotificationPricing({
@@ -1333,7 +1288,7 @@ export function createAccountRouter(deps: AccountRouterDeps = {}) {
         messageCategory: 'RENT_DUE_REMINDER',
         at: now,
       });
-      const waUsed = Number(waUsageRows[0]?.quantity ?? 0) + Number(waReservationRows[0]?.quantity ?? 0);
+      const freeStatus = buildFreeMessagesStatus(waUsed, whatsappRuntime.freeMessagesTotal, now);
       const waBreakdown = calculateWhatsAppBillingBreakdown({
         route: whatsappRoute,
         chargeableCategory: true,
@@ -1347,6 +1302,8 @@ export function createAccountRouter(deps: AccountRouterDeps = {}) {
       const reserved = wallet?.reservedBalancePaise ?? 0n;
       const available = balance - reserved;
       const threshold = wallet?.lowBalanceThresholdPaise ?? 10000n;
+      const unitChargePaise = BigInt(waBreakdown.customerUnitChargePaise || String(whatsappRuntime.metaUtilityCostPaise + whatsappRuntime.platformServiceMarginPaise));
+      const rechargeRequired = freeStatus.freeQuotaExhausted && (available < unitChargePaise || available <= 0n || (wallet?.status ?? 'ACTIVE') !== 'ACTIVE');
       return res.json({
         wallet: {
           currency: wallet?.currency ?? 'INR',
@@ -1356,16 +1313,23 @@ export function createAccountRouter(deps: AccountRouterDeps = {}) {
           lowBalanceThresholdPaise: String(threshold),
           isLowBalance: available <= threshold,
           status: wallet?.status ?? 'ACTIVE',
+          ...freeStatus,
+          rechargeRequired,
         },
+        ...freeStatus,
+        rechargeRequired,
         whatsappBilling: {
           sendingRoute: whatsappRoute,
           metaBillingOwner: waBreakdown.metaBillingOwner,
-          whatsappStatus: orgWa?.status ?? null,
-          connectedPhoneNumber: orgWa?.displayPhoneNumber ?? null,
-          verifiedName: orgWa?.verifiedName ?? null,
-          usePlatformFallback: orgWa?.usePlatformFallback ?? true,
+          centralSender: true,
+          whatsappStatus: whatsappRuntime.platformFallbackAvailable ? 'CONNECTED' : 'DISCONNECTED',
+          connectedPhoneNumber: whatsappRuntime.platformFallbackAvailable ? 'PGMantra Official WhatsApp' : null,
+          verifiedName: 'PGMantra',
+          usePlatformFallback: true,
           breakdown: waBreakdown,
           metaAllowanceFact: META_WHATSAPP_ALLOWANCE_FACT,
+          ...freeStatus,
+          rechargeRequired,
         },
         emailPolicy: {
           monthlyCap: RESEND_FREE_TIER_LIMITS.monthlyCap,
@@ -1447,7 +1411,7 @@ export function createAccountRouter(deps: AccountRouterDeps = {}) {
     }
     const at = getNow();
     const provider = parsed.data.channel === 'EMAIL' ? 'RESEND' : 'META_WHATSAPP';
-    const monthStart = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), 1));
+    const { monthStart, nextResetAt } = getMonthlyQuotaWindow(at);
     const candidateCategories = getCandidatePricingCategories(parsed.data.messageCategory);
     const usageCategories =
       parsed.data.messageCategory === 'RENT_REMINDER' ||
@@ -1457,10 +1421,10 @@ export function createAccountRouter(deps: AccountRouterDeps = {}) {
         : candidateCategories;
     try {
       const whatsappRuntime = resolveWhatsAppBillingConfig();
-      const [walletRows, rules, usageRows, reservationRows, bedRows, organizationRows, orgWhatsappRows] = await Promise.all([
-        db.select({ balancePaise: schema.ownerWallets.balancePaise, reservedBalancePaise: schema.ownerWallets.reservedBalancePaise, status: schema.ownerWallets.status })
+      const [walletRows, rules, usedThisMonth, bedRows, organizationRows] = await Promise.all([
+        database.select({ balancePaise: schema.ownerWallets.balancePaise, reservedBalancePaise: schema.ownerWallets.reservedBalancePaise, status: schema.ownerWallets.status })
           .from(schema.ownerWallets).where(eq(schema.ownerWallets.organizationId, owner.organizationId)).limit(1),
-        db.select().from(schema.notificationPricingRules).where(and(
+        database.select().from(schema.notificationPricingRules).where(and(
           eq(schema.notificationPricingRules.provider, provider),
           eq(schema.notificationPricingRules.channel, parsed.data.channel),
           inArray(schema.notificationPricingRules.messageCategory, candidateCategories),
@@ -1468,31 +1432,34 @@ export function createAccountRouter(deps: AccountRouterDeps = {}) {
           lte(schema.notificationPricingRules.effectiveFrom, at),
           or(eq(schema.notificationPricingRules.organizationId, owner.organizationId), isNull(schema.notificationPricingRules.organizationId))
         )),
-        db.select({ quantity: sql<number>`coalesce(sum(${schema.notificationUsageLedger.unitQuantity}),0)::int` })
-          .from(schema.notificationUsageLedger).where(and(
-            eq(schema.notificationUsageLedger.organizationId, owner.organizationId),
-            eq(schema.notificationUsageLedger.channel, parsed.data.channel),
-            inArray(schema.notificationUsageLedger.messageCategory, usageCategories),
-            gte(schema.notificationUsageLedger.recordedAt, monthStart),
-            sql`${schema.notificationUsageLedger.billingStatus} <> 'WAIVED'`,
-            sql`${schema.notificationUsageLedger.fundingSource} <> 'FREE'`
-          )),
-        db.select({ quantity: count() }).from(schema.notificationDeliveryReservations)
-          .innerJoin(schema.notificationOutbox, eq(schema.notificationDeliveryReservations.outboxId, schema.notificationOutbox.id))
-          .leftJoin(schema.notificationUsageLedger, eq(schema.notificationDeliveryReservations.outboxId, schema.notificationUsageLedger.outboxId))
-          .where(and(
-            eq(schema.notificationDeliveryReservations.organizationId, owner.organizationId),
-            eq(schema.notificationOutbox.channel, parsed.data.channel),
-            inArray(schema.notificationDeliveryReservations.status, ['RESERVED', 'UNKNOWN']),
-            sql`${schema.notificationDeliveryReservations.fundingSource} <> 'FREE'`,
-            gte(schema.notificationDeliveryReservations.createdAt, monthStart),
-            isNull(schema.notificationUsageLedger.id)
-          )),
-        db.select({ quantity: count() }).from(schema.beds).where(eq(schema.beds.organizationId, owner.organizationId)),
-        db.select({subscriptionStatus:schema.organizations.subscriptionStatus,trialStartedAt:schema.organizations.trialStartedAt,trialEndsAt:schema.organizations.trialEndsAt,pilotEntitlement:schema.organizations.pilotEntitlement,graceEndsAt:schema.organizations.graceEndsAt}).from(schema.organizations).where(eq(schema.organizations.id,owner.organizationId)).limit(1),
         parsed.data.channel === 'WHATSAPP'
-          ? db.select({ status: schema.organizationWhatsappConfigs.status, usePlatformFallback: schema.organizationWhatsappConfigs.usePlatformFallback }).from(schema.organizationWhatsappConfigs).where(eq(schema.organizationWhatsappConfigs.organizationId, owner.organizationId)).limit(1)
-          : Promise.resolve([]),
+          ? countOrgWhatsAppMonthlyUsage(database, owner.organizationId, at)
+          : Promise.all([
+              database.select({ quantity: sql<number>`coalesce(sum(${schema.notificationUsageLedger.unitQuantity}),0)::int` })
+                .from(schema.notificationUsageLedger).where(and(
+                  eq(schema.notificationUsageLedger.organizationId, owner.organizationId),
+                  eq(schema.notificationUsageLedger.channel, parsed.data.channel),
+                  inArray(schema.notificationUsageLedger.messageCategory, usageCategories),
+                  gte(schema.notificationUsageLedger.recordedAt, monthStart),
+                  lt(schema.notificationUsageLedger.recordedAt, nextResetAt),
+                  sql`${schema.notificationUsageLedger.billingStatus} <> 'WAIVED'`,
+                  sql`${schema.notificationUsageLedger.fundingSource} <> 'FREE'`
+                )),
+              database.select({ quantity: count() }).from(schema.notificationDeliveryReservations)
+                .innerJoin(schema.notificationOutbox, eq(schema.notificationDeliveryReservations.outboxId, schema.notificationOutbox.id))
+                .leftJoin(schema.notificationUsageLedger, eq(schema.notificationDeliveryReservations.outboxId, schema.notificationUsageLedger.outboxId))
+                .where(and(
+                  eq(schema.notificationDeliveryReservations.organizationId, owner.organizationId),
+                  eq(schema.notificationOutbox.channel, parsed.data.channel),
+                  inArray(schema.notificationDeliveryReservations.status, ['RESERVED', 'UNKNOWN']),
+                  sql`${schema.notificationDeliveryReservations.fundingSource} <> 'FREE'`,
+                  gte(schema.notificationDeliveryReservations.createdAt, monthStart),
+                  lt(schema.notificationDeliveryReservations.createdAt, nextResetAt),
+                  isNull(schema.notificationUsageLedger.id)
+                )),
+            ]).then(([uRows, rRows]) => Number(uRows[0]?.quantity ?? 0) + Number(rRows[0]?.quantity ?? 0)),
+        database.select({ quantity: count() }).from(schema.beds).where(eq(schema.beds.organizationId, owner.organizationId)),
+        database.select({subscriptionStatus:schema.organizations.subscriptionStatus,trialStartedAt:schema.organizations.trialStartedAt,trialEndsAt:schema.organizations.trialEndsAt,pilotEntitlement:schema.organizations.pilotEntitlement,graceEndsAt:schema.organizations.graceEndsAt}).from(schema.organizations).where(eq(schema.organizations.id,owner.organizationId)).limit(1),
       ]);
       const resolution = resolveNotificationPricing({
         rules: rules as NotificationPricingCandidate[],
@@ -1504,13 +1471,9 @@ export function createAccountRouter(deps: AccountRouterDeps = {}) {
       });
       const whatsappRoute = parsed.data.channel === 'WHATSAPP'
         ? resolveWhatsAppSendingRoute({
-            orgConfig: orgWhatsappRows[0] ?? null,
             platformFallbackAvailable: whatsappRuntime.platformFallbackAvailable,
           })
         : undefined;
-      const usedThisMonth = whatsappRoute === 'OWNER_WABA'
-        ? 0
-        : Number(usageRows[0]?.quantity ?? 0) + Number(reservationRows[0]?.quantity ?? 0);
       const bedCount = Number(bedRows[0]?.quantity ?? 0);
       const breakdown = parsed.data.channel === 'WHATSAPP'
         ? calculateWhatsAppBillingBreakdown({

@@ -322,13 +322,17 @@ function createProviderInput(
     if (!recipient && !(normalizedType === 'SUBSCRIPTION_ALERT' && channel === 'WHATSAPP')) {
       throw new Error('Cannot create a provider request without a recipient.');
     }
+    const payloadPropertyName =
+      typeof claimed.payloadJson?.propertyName === 'string' && claimed.payloadJson.propertyName.trim()
+        ? claimed.payloadJson.propertyName.trim()
+        : null;
     return {
       outboxId: claimed.id,
       organizationId: claimed.organizationId,
       notificationType: normalizedType,
       idempotencyKey: claimed.idempotencyKey,
       recipient,
-      propertyName: property?.name ?? 'PGMantra Hostel',
+      propertyName: property?.name ?? payloadPropertyName ?? 'PGMantra Hostel',
       invoiceNumber: invoice?.invoiceNumber ?? String(claimed.payloadJson?.receiptNumber ?? ''),
       amountDue: invoice
         ? reconcileInvoiceWithPayments(

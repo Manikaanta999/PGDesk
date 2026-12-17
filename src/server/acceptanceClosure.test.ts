@@ -155,12 +155,12 @@ test('checkResendDomainHealth rejects null sender domains instead of matching do
   assert.equal(result.domainStatus, 'NOT_FOUND');
 });
 
-test('WhatsApp closure fixes: international STOP candidates, decrypt failure guard, and WHATSAPP_VERIFY_TOKEN', async () => {
+test('WhatsApp closure fixes: international STOP candidates, central sender fallback, and WHATSAPP_VERIFY_TOKEN', async () => {
   const intl = normalizeWhatsAppPhoneCandidates('+1 415 555 0199');
   assert.equal(intl.includes('14155550199'), true);
   assert.equal(intl.includes('+14155550199'), true);
 
-  const decryptResult = await sendTemplateMessage(
+  const unconfiguredCentralResult = await sendTemplateMessage(
     {
       organizationId: 1,
       to: '9876543210',
@@ -169,22 +169,11 @@ test('WhatsApp closure fixes: international STOP candidates, decrypt failure gua
     },
     {
       environment: { NODE_ENV: 'production' } as NodeJS.ProcessEnv,
-      resolveOrgConfig: async () => ({
-        organizationId: 1,
-        wabaId: 'waba_1',
-        phoneNumberId: '12345',
-        displayPhoneNumber: '+91 98765 43210',
-        verifiedName: 'Test Hostel',
-        encryptedAccessToken: 'v1:invalid:ciphertext:tag',
-        isCoexistence: false,
-        usePlatformFallback: false,
-        status: 'CONNECTED',
-        qualityRating: 'GREEN',
-      }),
     }
   );
-  assert.equal(decryptResult.ok, false);
-  assert.equal(decryptResult.reason, 'DECRYPT_FAILED');
+  assert.equal(unconfiguredCentralResult.ok, false);
+  assert.equal(unconfiguredCentralResult.skipped, true);
+  assert.equal(unconfiguredCentralResult.reason, 'WHATSAPP_UNAVAILABLE');
 
   const app = express();
   app.use(
@@ -206,7 +195,7 @@ test('WhatsApp closure fixes: international STOP candidates, decrypt failure gua
   }
 });
 
-test('Integrations health validates 32-byte encryption key and full embedded signup flags honestly', async () => {
+test('Integrations health reports retired embedded signup and central sender mode cleanly', async () => {
   const app = express();
   app.use((req, _res, next) => {
     (req as { user?: unknown }).user = {
@@ -240,16 +229,20 @@ test('Integrations health validates 32-byte encryption key and full embedded sig
     assert.equal(res.status, 200);
     const json = (await res.json()) as {
       whatsapp: {
+        centralSenderMode: boolean;
+        embeddedSignupDisabled: boolean;
         metaAppSecretConfigured: boolean;
         embeddedSignupConfigured: boolean;
         embeddedSignupPartial: boolean;
         tokenEncryptionConfigured: boolean;
       };
     };
+    assert.equal(json.whatsapp.centralSenderMode, true);
+    assert.equal(json.whatsapp.embeddedSignupDisabled, true);
     assert.equal(json.whatsapp.metaAppSecretConfigured, false);
     assert.equal(json.whatsapp.embeddedSignupConfigured, false);
-    assert.equal(json.whatsapp.embeddedSignupPartial, true);
-    assert.equal(json.whatsapp.tokenEncryptionConfigured, false);
+    assert.equal(json.whatsapp.embeddedSignupPartial, false);
+    assert.equal(json.whatsapp.tokenEncryptionConfigured, true);
   } finally {
     await closeServer(server);
   }

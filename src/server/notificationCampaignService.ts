@@ -1,12 +1,13 @@
-import { and, count, eq, gte, inArray, isNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
 import { db, schema } from '../db/index.ts';
 import { addDaysYmd, reconcileInvoiceWithPayments } from '../lib/billing.ts';
 import { sanitizeNotificationPrefs } from '../lib/studentPortalHelpers.ts';
 import { createReminderIdempotencyKey, getRentReminderKind, isEmailChannelAllowedForCategory, isReminderConsentAllowed } from './notificationPolicy.ts';
 import { isLogbookAutomationActive } from './logbookSetupPolicy.ts';
+import { countOrgWhatsAppMonthlyUsage } from './notificationCommerce.ts';
 import { decideNotificationDispatch, paidNotificationSubscriptionAllowed, resolveNotificationPricing, type NotificationPricingCandidate } from './notificationCommercePolicy.ts';
-import { resolveWhatsAppBillingConfig, resolveWhatsAppSendingRoute } from './whatsappBillingConfig.ts';
+import { FREE_QUOTA_EXHAUSTED_MESSAGE, resolveWhatsAppBillingConfig, resolveWhatsAppSendingRoute } from './whatsappBillingConfig.ts';
 
 export class NotificationCampaignError extends Error {
   constructor(readonly statusCode:number,readonly code:string,message:string){super(message);}
@@ -24,24 +25,20 @@ export async function previewRentReminderCampaign(params:{organizationId:number;
   const now=params.now??new Date();const key=params.idempotencyKey.trim();
   if(key.length<8||key.length>128)throw new NotificationCampaignError(400,'INVALID_IDEMPOTENCY_KEY','A stable 8–128 character idempotency key is required.');
   const whatsappRuntime = resolveWhatsAppBillingConfig();
-  const monthStart=new Date(Date.UTC(now.getUTCFullYear(),now.getUTCMonth(),1));
-  const [properties,tenants,org,wallet,rules,usage,reservations,beds,orgWhatsappRows]=await Promise.all([
+  const [properties,tenants,org,wallet,rules,used,beds]=await Promise.all([
     db.select().from(schema.properties).where(and(eq(schema.properties.organizationId,params.organizationId),isNull(schema.properties.deletedAt),eq(schema.properties.recordStatus,'ACTIVE'))),
     db.select().from(schema.tenants).where(and(eq(schema.tenants.organizationId,params.organizationId),isNull(schema.tenants.deletedAt),eq(schema.tenants.recordSource,'LIVE'),inArray(schema.tenants.status,['ACTIVE','NOTICE']))),
     db.select().from(schema.organizations).where(eq(schema.organizations.id,params.organizationId)).limit(1),
     db.select().from(schema.ownerWallets).where(eq(schema.ownerWallets.organizationId,params.organizationId)).limit(1),
     db.select().from(schema.notificationPricingRules).where(and(eq(schema.notificationPricingRules.provider,params.channel==='EMAIL'?'RESEND':'META_WHATSAPP'),eq(schema.notificationPricingRules.channel,params.channel),inArray(schema.notificationPricingRules.messageCategory,['RENT_DUE_REMINDER','RENT_OVERDUE_REMINDER','RENT_REMINDER']),eq(schema.notificationPricingRules.isActive,true))),
-    db.select({count:sql<number>`coalesce(sum(${schema.notificationUsageLedger.unitQuantity}),0)::int`}).from(schema.notificationUsageLedger).where(and(eq(schema.notificationUsageLedger.organizationId,params.organizationId),eq(schema.notificationUsageLedger.channel,params.channel),inArray(schema.notificationUsageLedger.messageCategory,['RENT_DUE_REMINDER','RENT_OVERDUE_REMINDER','RENT_REMINDER']),gte(schema.notificationUsageLedger.recordedAt,monthStart),sql`${schema.notificationUsageLedger.billingStatus} <> 'WAIVED'`,sql`${schema.notificationUsageLedger.fundingSource} <> 'FREE'`)),
-    db.select({quantity:count()}).from(schema.notificationDeliveryReservations).innerJoin(schema.notificationOutbox,eq(schema.notificationDeliveryReservations.outboxId,schema.notificationOutbox.id)).leftJoin(schema.notificationUsageLedger,eq(schema.notificationDeliveryReservations.outboxId,schema.notificationUsageLedger.outboxId)).where(and(eq(schema.notificationDeliveryReservations.organizationId,params.organizationId),eq(schema.notificationOutbox.channel,params.channel),eq(schema.notificationOutbox.notificationType,'RENT_REMINDER'),inArray(schema.notificationDeliveryReservations.status,['RESERVED','UNKNOWN']),sql`${schema.notificationDeliveryReservations.fundingSource} <> 'FREE'`,gte(schema.notificationDeliveryReservations.createdAt,monthStart),isNull(schema.notificationUsageLedger.id))),
+    countOrgWhatsAppMonthlyUsage(db,params.organizationId,now),
     db.select({count:sql<number>`count(*)::int`}).from(schema.beds).innerJoin(schema.properties,eq(schema.beds.propertyId,schema.properties.id)).where(and(eq(schema.beds.organizationId,params.organizationId),isNull(schema.properties.deletedAt),eq(schema.properties.recordStatus,'ACTIVE'))),
-    db.select({status:schema.organizationWhatsappConfigs.status,usePlatformFallback:schema.organizationWhatsappConfigs.usePlatformFallback}).from(schema.organizationWhatsappConfigs).where(eq(schema.organizationWhatsappConfigs.organizationId,params.organizationId)).limit(1),
   ]);
   const whatsappRoute = resolveWhatsAppSendingRoute({
-    orgConfig: orgWhatsappRows[0] ?? null,
     platformFallbackAvailable: whatsappRuntime.platformFallbackAvailable,
   });
   if (whatsappRoute === 'UNAVAILABLE') {
-    throw new NotificationCampaignError(409, 'WHATSAPP_NOT_CONNECTED', 'Connect your WhatsApp Business account or enable PGMantra platform fallback before previewing rent reminders.');
+    throw new NotificationCampaignError(409, 'WHATSAPP_NOT_CONNECTED', 'Central PGMantra WhatsApp sender is not configured on the server.');
   }
   if(!org[0])throw new NotificationCampaignError(404,'ORGANIZATION_NOT_FOUND','Organization not found.');
   const activeProperties=properties.filter(isLogbookAutomationActive);if(!activeProperties.length)throw new NotificationCampaignError(409,'NO_ELIGIBLE_RECIPIENTS','No logbook-enabled properties have eligible rent reminders.');
@@ -57,7 +54,7 @@ export async function previewRentReminderCampaign(params:{organizationId:number;
   const propertyById=new Map(activeProperties.map(p=>[p.id,p]));const tenantById=new Map(tenants.map(t=>[t.id,t]));const prefs=new Map(users.map(u=>[u.id,u.notificationPrefs]));
   const paymentsByInvoice=new Map<number,typeof payments>();for(const payment of payments){const list=paymentsByInvoice.get(payment.invoiceId)??[];list.push(payment);paymentsByInvoice.set(payment.invoiceId,list);}
   const walletAvailable=wallet[0]?wallet[0].balancePaise-wallet[0].reservedBalancePaise:0n;
-  const used=Number(usage[0]?.count??0)+Number(reservations[0]?.quantity??0);const bedCount=Number(beds[0]?.count??0);let chargeTotal=0n;let providerTotal=0n;let included=0;const previewRows:Array<{tenantId:number;invoiceId:number;channel:string;balanceDueRupees:string;ruleId:number|null;fundingSource:string;providerCostPaise:string;customerChargePaise:string;displayName:string;invoiceNumber:string;balanceDue:number;reminderKind:string;userId:number|null;propertyId:number}> = [];
+  const bedCount=Number(beds[0]?.count??0);let chargeTotal=0n;let providerTotal=0n;let included=0;const previewRows:Array<{tenantId:number;invoiceId:number;channel:string;balanceDueRupees:string;ruleId:number|null;fundingSource:string;providerCostPaise:string;customerChargePaise:string;displayName:string;invoiceNumber:string;balanceDue:number;reminderKind:string;userId:number|null;propertyId:number}> = [];
   for(const invoice of invoices){const tenant=tenantById.get(invoice.tenantId);const property=propertyById.get(invoice.propertyId);if(!tenant||!property||tenant.status==='LEFT'||tenant.organizationId!==params.organizationId)continue;
     const reconciled=reconcileInvoiceWithPayments(invoice,paymentsByInvoice.get(invoice.id)??[],now.toISOString().slice(0,10));
     const kind=getRentReminderKind({dueDate:invoice.dueDate,asOfDate:now.toISOString().slice(0,10),balanceDue:reconciled.balanceDue,invoiceCreatedAt:invoice.createdAt,activatedAt:property.logbookActivatedAt!,automationActive:isLogbookAutomationActive(property)});if(!kind)continue;
@@ -66,19 +63,19 @@ export async function previewRentReminderCampaign(params:{organizationId:number;
     const prefsRow=tenant.userId?prefs.get(tenant.userId):null;const allowed=isReminderConsentAllowed({channel:params.channel,emailConsent:tenant.emailNotificationConsent,emailConsentAt:tenant.emailNotificationConsentAt,emailOptOutAt:tenant.emailNotificationOptOutAt,whatsappConsent:tenant.whatsappNotificationConsent,whatsappConsentAt:tenant.whatsappNotificationConsentAt,whatsappOptOutAt:tenant.whatsappNotificationOptOutAt,rentRemindersEnabled:sanitizeNotificationPrefs(prefsRow).rentReminders});if(!allowed)continue;
     const reminderCategory=kind==='OVERDUE'?'RENT_OVERDUE_REMINDER':'RENT_DUE_REMINDER';
     const resolution=resolveNotificationPricing({rules:rules as NotificationPricingCandidate[],organizationId:params.organizationId,provider:params.channel==='EMAIL'?'RESEND':'META_WHATSAPP',channel:params.channel,messageCategory:reminderCategory,at:now});
-    const decision=decideNotificationDispatch({resolution,channel:params.channel,messageCategory:reminderCategory,usedThisMonth:whatsappRoute==='OWNER_WABA'?0:used+previewRows.length,bedCount,availablePaise:MAX_PAise,whatsappRoute,envVerifiedAllowancePerMonth:whatsappRuntime.verifiedFreeAllowancePerMonth});if(!decision.allowed)throw new NotificationCampaignError(409,decision.reason,`Campaign pricing is blocked: ${decision.reason}.`);
+    const decision=decideNotificationDispatch({resolution,channel:params.channel,messageCategory:reminderCategory,usedThisMonth:used+previewRows.length,bedCount,availablePaise:MAX_PAise,whatsappRoute,envVerifiedAllowancePerMonth:whatsappRuntime.verifiedFreeAllowancePerMonth});if(!decision.allowed)throw new NotificationCampaignError(409,decision.reason,`Campaign pricing is blocked: ${decision.reason}.`);
     if(decision.customerChargePaise>0n&&!paidNotificationSubscriptionAllowed(decision,org[0],now))throw new NotificationCampaignError(409,'SUBSCRIPTION_REQUIRED','A paid subscription or active grace period is required for chargeable reminders.');
     chargeTotal+=decision.customerChargePaise;providerTotal+=decision.providerCostPaise;if(decision.customerChargePaise===0n)included++;
     previewRows.push({tenantId:tenant.id,invoiceId:invoice.id,channel:params.channel,balanceDueRupees:String(reconciled.balanceDue),ruleId:decision.pricingRuleId||null,fundingSource:decision.fundingSource,providerCostPaise:String(decision.providerCostPaise),customerChargePaise:String(decision.customerChargePaise),displayName:tenant.name,invoiceNumber:invoice.invoiceNumber,balanceDue:reconciled.balanceDue,reminderKind:kind,userId:tenant.userId,propertyId:property.id});
   }
   if(!previewRows.length)throw new NotificationCampaignError(409,'NO_ELIGIBLE_RECIPIENTS','No opted-in tenants have eligible reminders.');
-  if(chargeTotal>(wallet[0]?.balancePaise??0n)-(wallet[0]?.reservedBalancePaise??0n))throw new NotificationCampaignError(409,'INSUFFICIENT_WALLET_BALANCE','Available wallet balance cannot cover this campaign estimate.');
+  if(chargeTotal>(wallet[0]?.balancePaise??0n)-(wallet[0]?.reservedBalancePaise??0n))throw new NotificationCampaignError(409,'INSUFFICIENT_WALLET_BALANCE',FREE_QUOTA_EXHAUSTED_MESSAGE);
   const hashRows=previewRows.map(({tenantId,invoiceId,channel,balanceDueRupees,ruleId,fundingSource,providerCostPaise,customerChargePaise})=>({tenantId,invoiceId,channel,amountPaise:balanceDueRupees,ruleId,fundingSource,providerCostPaise,customerChargePaise}));
   const snapshotHash=hashSnapshot(hashRows);const quoteExpiresAt=new Date(now.getTime()+10*60_000);
   const result=await db.transaction(async tx=>{
     const [existing]=await tx.select().from(schema.notificationCampaigns).where(and(eq(schema.notificationCampaigns.organizationId,params.organizationId),eq(schema.notificationCampaigns.idempotencyKey,key))).for('update').limit(1);
     if(existing){if(existing.recipientSnapshotHash!==snapshotHash)throw new NotificationCampaignError(409,'CAMPAIGN_IDEMPOTENCY_CONFLICT','Idempotency key is already used for a different recipient snapshot.');return existing;}
-    const [campaign]=await tx.insert(schema.notificationCampaigns).values({organizationId:params.organizationId,createdByUserId:params.actorUserId,messageCategory:'RENT_REMINDER',channel:params.channel,status:'PREVIEWED',idempotencyKey:key,recipientSnapshotHash:snapshotHash,quoteExpiresAt,pricingSnapshotJson:{provider:params.channel==='EMAIL'?'RESEND':'META_WHATSAPP',channel:params.channel,messageCategory:'RENT_REMINDER',whatsappRoute,usageBaseline:whatsappRoute==='OWNER_WABA'?0:used,bedCount,rules:rules.map(r=>({id:r.id,organizationId:r.organizationId,unitCostPaise:String(r.unitCostPaise),customerChargePaise:String(r.customerChargePaise),includedAllowancePerMonth:r.includedAllowancePerMonth,freeQuotaPerBedPerMonth:r.freeQuotaPerBedPerMonth,overagePricingConfirmed:r.overagePricingConfirmed,effectiveFrom:r.effectiveFrom.toISOString()})),recipients:hashRows},recipientCount:previewRows.length,includedCount:included,customerChargePaise:chargeTotal,providerCostPaise:providerTotal,createdAt:now,updatedAt:now}).returning();
+    const [campaign]=await tx.insert(schema.notificationCampaigns).values({organizationId:params.organizationId,createdByUserId:params.actorUserId,messageCategory:'RENT_REMINDER',channel:params.channel,status:'PREVIEWED',idempotencyKey:key,recipientSnapshotHash:snapshotHash,quoteExpiresAt,pricingSnapshotJson:{provider:params.channel==='EMAIL'?'RESEND':'META_WHATSAPP',channel:params.channel,messageCategory:'RENT_REMINDER',whatsappRoute,usageBaseline:used,bedCount,rules:rules.map(r=>({id:r.id,organizationId:r.organizationId,unitCostPaise:String(r.unitCostPaise),customerChargePaise:String(r.customerChargePaise),includedAllowancePerMonth:r.includedAllowancePerMonth,freeQuotaPerBedPerMonth:r.freeQuotaPerBedPerMonth,overagePricingConfirmed:r.overagePricingConfirmed,effectiveFrom:r.effectiveFrom.toISOString()})),recipients:hashRows},recipientCount:previewRows.length,includedCount:included,customerChargePaise:chargeTotal,providerCostPaise:providerTotal,createdAt:now,updatedAt:now}).returning();
     if(!campaign)throw new Error('Campaign preview could not be saved.');
     if(previewRows.length)await tx.insert(schema.notificationCampaignRecipients).values(previewRows.map((r,i)=>({campaignId:campaign.id,tenantId:r.tenantId,invoiceId:r.invoiceId,channel:r.channel,pricingRuleId:r.ruleId,fundingSource:r.fundingSource,providerCostPaise:BigInt(r.providerCostPaise),customerChargePaise:BigInt(r.customerChargePaise),idempotencyKey:`campaign:${campaign.id}:${r.tenantId}:${r.invoiceId}:${r.channel.toLowerCase()}`,status:'PREVIEWED',createdAt:now,updatedAt:now})));
     return campaign;
@@ -107,19 +104,15 @@ export async function confirmRentReminderCampaign(params:{organizationId:number;
     const invoiceRows=await tx.select().from(schema.invoices).where(and(eq(schema.invoices.organizationId,params.organizationId),inArray(schema.invoices.id,recipients.map(r=>r.invoiceId))));
     const expectedRows=(campaign.pricingSnapshotJson.recipients as Array<{tenantId:number;invoiceId:number;channel:string;amountPaise:string;ruleId:number|null;fundingSource:string;providerCostPaise:string;customerChargePaise:string}>|undefined)??[];
     const whatsappRuntime = resolveWhatsAppBillingConfig();
-    const [orgWhatsappNow] = await tx.select({status:schema.organizationWhatsappConfigs.status,usePlatformFallback:schema.organizationWhatsappConfigs.usePlatformFallback}).from(schema.organizationWhatsappConfigs).where(eq(schema.organizationWhatsappConfigs.organizationId,params.organizationId)).limit(1);
-    const currentRoute = resolveWhatsAppSendingRoute({ orgConfig: orgWhatsappNow ?? null, platformFallbackAvailable: whatsappRuntime.platformFallbackAvailable });
-    if (currentRoute === 'UNAVAILABLE') throw new NotificationCampaignError(409, 'WHATSAPP_NOT_CONNECTED', 'WhatsApp is no longer connected for this organization.');
+    const currentRoute = resolveWhatsAppSendingRoute({ platformFallbackAvailable: whatsappRuntime.platformFallbackAvailable });
+    if (currentRoute === 'UNAVAILABLE') throw new NotificationCampaignError(409, 'WHATSAPP_NOT_CONNECTED', 'Central PGMantra WhatsApp sender is unavailable.');
     const snapshotRoute = campaign.pricingSnapshotJson?.whatsappRoute;
     if (typeof snapshotRoute === 'string' && snapshotRoute !== currentRoute) {
       throw new NotificationCampaignError(409, 'CAMPAIGN_PRICE_CHANGED', 'WhatsApp sending route changed after preview. Request a new preview.');
     }
-    const baselineUsage=Number(campaign.pricingSnapshotJson.usageBaseline??-1);const monthStart=new Date(Date.UTC(now.getUTCFullYear(),now.getUTCMonth(),1));
-    if (currentRoute !== 'OWNER_WABA') {
-      const usageNow=await tx.select({count:sql<number>`coalesce(sum(${schema.notificationUsageLedger.unitQuantity}),0)::int`}).from(schema.notificationUsageLedger).where(and(eq(schema.notificationUsageLedger.organizationId,params.organizationId),eq(schema.notificationUsageLedger.channel,campaign.channel),inArray(schema.notificationUsageLedger.messageCategory,['RENT_DUE_REMINDER','RENT_OVERDUE_REMINDER','RENT_REMINDER']),gte(schema.notificationUsageLedger.recordedAt,monthStart),sql`${schema.notificationUsageLedger.billingStatus} <> 'WAIVED'`,sql`${schema.notificationUsageLedger.fundingSource} <> 'FREE'`));
-      const reservationsNow=await tx.select({quantity:count()}).from(schema.notificationDeliveryReservations).innerJoin(schema.notificationOutbox,eq(schema.notificationDeliveryReservations.outboxId,schema.notificationOutbox.id)).leftJoin(schema.notificationUsageLedger,eq(schema.notificationDeliveryReservations.outboxId,schema.notificationUsageLedger.outboxId)).where(and(eq(schema.notificationDeliveryReservations.organizationId,params.organizationId),eq(schema.notificationOutbox.channel,campaign.channel),eq(schema.notificationOutbox.notificationType,'RENT_REMINDER'),inArray(schema.notificationDeliveryReservations.status,['RESERVED','UNKNOWN']),sql`${schema.notificationDeliveryReservations.fundingSource} <> 'FREE'`,gte(schema.notificationDeliveryReservations.createdAt,monthStart),isNull(schema.notificationUsageLedger.id)));
-      if(Number(usageNow[0]?.count??0)+Number(reservationsNow[0]?.quantity??0)!==baselineUsage)throw new NotificationCampaignError(409,'CAMPAIGN_ALLOWANCE_CHANGED','Notification usage changed after preview. Request a new estimate.');
-    }
+    const baselineUsage=Number(campaign.pricingSnapshotJson.usageBaseline??-1);
+    const currentUsage = await countOrgWhatsAppMonthlyUsage(tx, params.organizationId, now);
+    if(currentUsage!==baselineUsage)throw new NotificationCampaignError(409,'CAMPAIGN_ALLOWANCE_CHANGED','Notification usage changed after preview. Request a new estimate.');
     const expectedBalance=new Map(expectedRows.map(r=>[r.invoiceId,r.amountPaise]));
     const currentBalance=new Map(invoiceRows.map(invoice=>[invoice.id,String(reconcileInvoiceWithPayments(invoice,paymentsByInvoice.get(invoice.id)??[],now.toISOString().slice(0,10)).balanceDue)]));
     const confirmedHash=hashSnapshot(recipients.map(r=>({tenantId:r.tenantId,invoiceId:r.invoiceId,channel:r.channel,amountPaise:currentBalance.get(r.invoiceId)??'0',ruleId:r.pricingRuleId,fundingSource:r.fundingSource,providerCostPaise:String(r.providerCostPaise),customerChargePaise:String(r.customerChargePaise)})));
@@ -132,7 +125,7 @@ export async function confirmRentReminderCampaign(params:{organizationId:number;
       if(recipient.pricingRuleId!==null){const rule=ruleById.get(recipient.pricingRuleId);if(!rule||rule.organizationId!==null&&rule.organizationId!==params.organizationId||rule.channel!==campaign.channel||!['RENT_DUE_REMINDER','RENT_OVERDUE_REMINDER','RENT_REMINDER'].includes(rule.messageCategory)||rule.effectiveFrom>now||rule.customerChargePaise!==recipient.customerChargePaise||rule.unitCostPaise!==recipient.providerCostPaise)throw new NotificationCampaignError(409,'CAMPAIGN_PRICE_CHANGED','Notification pricing changed after preview. Request a new estimate.');}
     }
     const [wallet]=await tx.select().from(schema.ownerWallets).where(eq(schema.ownerWallets.organizationId,params.organizationId)).for('update').limit(1);
-    if(ownerCharge>0n&&(!wallet||wallet.status!=='ACTIVE'||wallet.balancePaise-wallet.reservedBalancePaise<ownerCharge))throw new NotificationCampaignError(409,'INSUFFICIENT_WALLET_BALANCE','Available wallet balance cannot cover this campaign.');
+    if(ownerCharge>0n&&(!wallet||wallet.status!=='ACTIVE'||wallet.balancePaise-wallet.reservedBalancePaise<ownerCharge))throw new NotificationCampaignError(409,'INSUFFICIENT_WALLET_BALANCE',FREE_QUOTA_EXHAUSTED_MESSAGE);
     const [org]=await tx.select().from(schema.organizations).where(eq(schema.organizations.id,params.organizationId)).limit(1);
     if(ownerCharge>0n&&!paidNotificationSubscriptionAllowed({allowed:true,fundingSource:'OWNER',pricingRuleId:0,providerCostPaise:0n,customerChargePaise:ownerCharge,billingStatus:'DEDUCTED'},org??null,now))throw new NotificationCampaignError(409,'SUBSCRIPTION_REQUIRED','A paid subscription or active grace period is required for chargeable reminders.');
     const walletId=ownerCharge>0n?wallet!.id:null;

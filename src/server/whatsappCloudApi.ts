@@ -1,6 +1,4 @@
-import { eq } from 'drizzle-orm';
 import { isLocalAuthTestMode } from '../lib/authTestMode.ts';
-import { decryptToken } from './utils/tokenCrypto.ts';
 
 export type WhatsAppNotificationInput =
   | {
@@ -362,25 +360,9 @@ export async function checkWhatsAppPlatformHealth(
 }
 
 export async function defaultResolveOrgWhatsAppConfig(
-  organizationId: number
+  _organizationId: number
 ): Promise<OrganizationWhatsAppSenderRecord | null> {
-  const hasDatabaseConfig = Boolean(
-    process.env.DATABASE_URL?.trim() ||
-      (process.env.SQL_HOST?.trim() &&
-        process.env.SQL_DB_NAME?.trim() &&
-        (process.env.SQL_USER?.trim() || process.env.SQL_ADMIN_USER?.trim()) &&
-        (process.env.SQL_PASSWORD || process.env.SQL_ADMIN_PASSWORD))
-  );
-  if (!hasDatabaseConfig) {
-    return null;
-  }
-  const { db, schema } = await import('../db/index.ts');
-  const [row] = await db
-    .select()
-    .from(schema.organizationWhatsappConfigs)
-    .where(eq(schema.organizationWhatsappConfigs.organizationId, organizationId))
-    .limit(1);
-  return row ?? null;
+  return null;
 }
 
 const REQUEST_TIMEOUT_MS = 10_000;
@@ -529,31 +511,6 @@ function resolveDetailedPaymentTemplateName(
     return null;
   }
   return detailed;
-}
-
-function getEffectiveTemplateName(
-  input: WhatsAppNotificationInput,
-  environment: WhatsAppEnvironment,
-  hasOrgConfig: boolean
-): { templateName?: string; error?: string } {
-  const detailed = resolveDetailedPaymentTemplateName(input, environment);
-  if (detailed) {
-    return { templateName: detailed };
-  }
-  const templateKey = TEMPLATE_ENVIRONMENT_KEYS[input.type];
-  const configured = environment[templateKey]?.trim();
-  if (configured) {
-    if (!/^[a-z0-9_]{1,512}$/.test(configured)) {
-      return { error: `Invalid WhatsApp template configuration: ${templateKey}.` };
-    }
-    return { templateName: configured };
-  }
-  if (hasOrgConfig) {
-    if (input.type === 'RENT_REMINDER') return { templateName: 'pgmantra_rent_reminder' };
-    if (input.type === 'PAYMENT_CONFIRMATION') return { templateName: 'pgmantra_payment_receipt' };
-    if (input.type === 'COMPLAINT_STATUS') return { templateName: 'pgmantra_complaint_update' };
-  }
-  return { error: `Missing WhatsApp template configuration: ${templateKey}.` };
 }
 
 function getPlatformConfiguration(
@@ -746,86 +703,35 @@ export async function sendWhatsAppCloudMessage(
     };
   }
 
-  const organizationId = options.organizationId ?? input.organizationId;
-  const forcePlatformOnly =
-    options.routePolicy === 'PLATFORM_ONLY' || input.type === 'SUBSCRIPTION_ALERT';
-  let token = '';
-  let phoneNumberId = '';
-  let apiVersion = resolveMetaWhatsAppPlatformConfig(environment).graphApiVersion;
+  const apiVersion = resolveMetaWhatsAppPlatformConfig(environment).graphApiVersion;
   let languageCode = environment.WHATSAPP_TEMPLATE_LANGUAGE_CODE?.trim() || 'en';
   let defaultCountryCode = environment.WHATSAPP_DEFAULT_COUNTRY_CODE?.trim() || '91';
-  let templateName = '';
 
-  if (forcePlatformOnly) {
-    if (!input.recipient || !input.recipient.trim()) {
-      return {
-        kind: 'rejected',
-        channel: 'whatsapp',
-        reason: 'Owner WhatsApp phone number is missing on the organization owner account.',
-      };
-    }
-    const config = getPlatformConfiguration(input, environment);
-    if ('error' in config) {
-      return {
-        kind: 'unavailable',
-        channel: 'none',
-        skipped: false,
-        reason: config.error,
-      };
-    }
-    ({ token, phoneNumberId, apiVersion, languageCode, defaultCountryCode, templateName } = config);
-  } else if (organizationId !== undefined) {
-    const resolveOrgConfig = options.resolveOrgConfig ?? defaultResolveOrgWhatsAppConfig;
-    const orgRow = await resolveOrgConfig(organizationId);
-    if (orgRow && orgRow.status === 'CONNECTED') {
-      try {
-        token = decryptToken(orgRow.encryptedAccessToken, environment);
-      } catch {
-        return {
-          kind: 'unavailable',
-          channel: 'none',
-          reason: 'Connected WhatsApp token could not be decrypted.',
-        };
-      }
-      phoneNumberId = orgRow.phoneNumberId.trim();
-      const tpl = getEffectiveTemplateName(input, environment, true);
-      if (tpl.error || !tpl.templateName) {
-        return {
-          kind: 'unavailable',
-          channel: 'none',
-          reason: tpl.error ?? 'Missing WhatsApp template configuration.',
-        };
-      }
-      templateName = tpl.templateName;
-    } else if (orgRow && orgRow.usePlatformFallback === false) {
-      return {
-        kind: 'unavailable',
-        channel: 'none',
-        skipped: true,
-        reason: 'WHATSAPP_NOT_CONNECTED',
-      };
-    } else {
-      const config = getPlatformConfiguration(input, environment);
-      if ('error' in config) {
-        return {
-          kind: 'unavailable',
-          channel: 'none',
-          skipped: true,
-          reason: 'WHATSAPP_NOT_CONNECTED',
-        };
-      }
-      ({ token, phoneNumberId, apiVersion, languageCode, defaultCountryCode, templateName } =
-        config);
-    }
-  } else {
-    const config = getPlatformConfiguration(input, environment);
-    if ('error' in config) {
-      return { kind: 'unavailable', channel: 'none', reason: config.error };
-    }
-    ({ token, phoneNumberId, apiVersion, languageCode, defaultCountryCode, templateName } = config);
+  if (input.type === 'SUBSCRIPTION_ALERT' && (!input.recipient || !input.recipient.trim())) {
+    return {
+      kind: 'rejected',
+      channel: 'whatsapp',
+      reason: 'Owner WhatsApp phone number is missing on the organization owner account.',
+    };
   }
 
-  if (!/^v\d+\.\d+$/.test(apiVersion) || !/^\d+$/.test(phoneNumberId)) {
+  const config = getPlatformConfiguration(input, environment);
+  if ('error' in config) {
+    return {
+      kind: 'unavailable',
+      channel: 'none',
+      skipped: input.type !== 'SUBSCRIPTION_ALERT',
+      reason: config.error,
+    };
+  }
+  const token = config.token;
+  const phoneNumberId = config.phoneNumberId;
+  const effectiveApiVersion = config.apiVersion || apiVersion;
+  languageCode = config.languageCode;
+  defaultCountryCode = config.defaultCountryCode;
+  const templateName = config.templateName;
+
+  if (!/^v\d+\.\d+$/.test(effectiveApiVersion) || !/^\d+$/.test(phoneNumberId)) {
     return { kind: 'unavailable', channel: 'none', reason: 'Invalid WhatsApp sender configuration.' };
   }
 
@@ -849,7 +755,7 @@ export async function sendWhatsAppCloudMessage(
   try {
     return await requestWithTimeout(async (signal) => {
       const response = await fetchImplementation(
-        `https://graph.facebook.com/${apiVersion}/${phoneNumberId}/messages`,
+        `https://graph.facebook.com/${effectiveApiVersion}/${phoneNumberId}/messages`,
         {
           method: 'POST',
           headers: {
@@ -945,53 +851,22 @@ export async function sendTemplateMessage(
     };
   }
 
-  let token = '';
-  let phoneNumberId = '';
-  let source: 'ORGANIZATION' | 'PLATFORM' = 'ORGANIZATION';
-
-  const resolveOrgConfig = options.resolveOrgConfig ?? defaultResolveOrgWhatsAppConfig;
-  const orgRow = params.forcePlatformFallback
-    ? null
-    : await resolveOrgConfig(params.organizationId);
-
-  if (orgRow && orgRow.status === 'CONNECTED') {
-    try {
-      token = decryptToken(orgRow.encryptedAccessToken, environment);
-    } catch {
-      return {
-        ok: false,
-        skipped: false,
-        source: 'ORGANIZATION',
-        providerMessageId: null,
-        phoneNumberId: orgRow.phoneNumberId,
-        reason: 'DECRYPT_FAILED',
-        errorCode: null,
-        errorMessage: 'Connected WhatsApp token could not be decrypted.',
-      };
-    }
-    phoneNumberId = orgRow.phoneNumberId.trim();
-    source = 'ORGANIZATION';
-  } else if (
-    (params.forcePlatformFallback ||
-      ((params.allowPlatformFallback ?? (orgRow ? orgRow.usePlatformFallback : true)) &&
-        platform.platformFallbackAvailable)) &&
-    platform.platformFallbackAvailable
-  ) {
-    token = platform.platformAccessToken;
-    phoneNumberId = platform.platformPhoneNumberId;
-    source = 'PLATFORM';
-  } else {
+  if (!platform.platformFallbackAvailable) {
     return {
       ok: false,
       skipped: true,
       source: 'NONE',
       providerMessageId: null,
       phoneNumberId: null,
-      reason: 'WHATSAPP_NOT_CONNECTED',
+      reason: 'WHATSAPP_UNAVAILABLE',
       errorCode: null,
-      errorMessage: 'WhatsApp is not connected for this organization.',
+      errorMessage: 'Central PGMantra WhatsApp sender is not configured on the server.',
     };
   }
+
+  const token = platform.platformAccessToken;
+  const phoneNumberId = platform.platformPhoneNumberId;
+  const source: 'PLATFORM' = 'PLATFORM';
 
   const languageCode =
     params.languageCode?.trim() ||

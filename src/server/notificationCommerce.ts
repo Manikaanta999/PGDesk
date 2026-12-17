@@ -1,9 +1,72 @@
-import { and, count, eq, gte, inArray, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, count, eq, gte, inArray, isNull, lt, lte, notInArray, or, sql } from 'drizzle-orm';
 import { db, schema } from '../db/index.ts';
-import { getActivePlatformSettingsTx, createDbPlatformSettingsTx } from './platformSettings.ts';
 import { classifyNotificationCategory, decideNotificationDispatch, getCandidatePricingCategories, isChargeableHostelCategory, paidNotificationSubscriptionAllowed, resolveNotificationPricing, type DispatchDecision, type NotificationPricingCandidate } from './notificationCommercePolicy.ts';
 import { isEmailChannelAllowedForCategory } from './notificationPolicy.ts';
-import { resolveWhatsAppBillingConfig, resolveWhatsAppSendingRoute } from './whatsappBillingConfig.ts';
+import { FREE_QUOTA_EXHAUSTED_MESSAGE, getMonthlyQuotaWindow, resolveWhatsAppBillingConfig, resolveWhatsAppSendingRoute } from './whatsappBillingConfig.ts';
+
+export const NON_FREE_QUOTA_WHATSAPP_CATEGORIES = ['SUBSCRIPTION_ALERT', 'AUTH_OTP'] as const;
+
+export type UsageQueryRunner = Pick<typeof db, 'select'>;
+
+/**
+ * Counts an organization's WhatsApp sends and active in-flight reservations
+ * within the current Asia/Kolkata calendar month [monthStart, nextResetAt),
+ * excluding platform-funded SUBSCRIPTION_ALERT, AUTH_OTP, and WAIVED rows.
+ */
+export async function countOrgWhatsAppMonthlyUsage(
+  runner: UsageQueryRunner,
+  organizationId: number,
+  at: Date = new Date(),
+  options: { excludeOutboxId?: number } = {}
+): Promise<number> {
+  const { monthStart, nextResetAt } = getMonthlyQuotaWindow(at);
+  const reservationConditions = [
+    eq(schema.notificationDeliveryReservations.organizationId, organizationId),
+    eq(schema.notificationOutbox.channel, 'WHATSAPP'),
+    notInArray(schema.notificationOutbox.notificationType, [...NON_FREE_QUOTA_WHATSAPP_CATEGORIES]),
+    inArray(schema.notificationDeliveryReservations.status, ['RESERVED', 'UNKNOWN']),
+    gte(schema.notificationDeliveryReservations.createdAt, monthStart),
+    lt(schema.notificationDeliveryReservations.createdAt, nextResetAt),
+    isNull(schema.notificationUsageLedger.id),
+  ];
+  if (options.excludeOutboxId !== undefined) {
+    reservationConditions.push(
+      sql`${schema.notificationDeliveryReservations.outboxId} <> ${options.excludeOutboxId}`
+    );
+  }
+
+  const [usageRows, reservationRows] = await Promise.all([
+    runner
+      .select({
+        quantity: sql<number>`coalesce(sum(${schema.notificationUsageLedger.unitQuantity}),0)::int`,
+      })
+      .from(schema.notificationUsageLedger)
+      .where(
+        and(
+          eq(schema.notificationUsageLedger.organizationId, organizationId),
+          eq(schema.notificationUsageLedger.channel, 'WHATSAPP'),
+          notInArray(schema.notificationUsageLedger.messageCategory, [...NON_FREE_QUOTA_WHATSAPP_CATEGORIES]),
+          gte(schema.notificationUsageLedger.recordedAt, monthStart),
+          lt(schema.notificationUsageLedger.recordedAt, nextResetAt),
+          sql`${schema.notificationUsageLedger.billingStatus} <> 'WAIVED'`
+        )
+      ),
+    runner
+      .select({ quantity: count() })
+      .from(schema.notificationDeliveryReservations)
+      .innerJoin(
+        schema.notificationOutbox,
+        eq(schema.notificationDeliveryReservations.outboxId, schema.notificationOutbox.id)
+      )
+      .leftJoin(
+        schema.notificationUsageLedger,
+        eq(schema.notificationDeliveryReservations.outboxId, schema.notificationUsageLedger.outboxId)
+      )
+      .where(and(...reservationConditions)),
+  ]);
+
+  return Number(usageRows[0]?.quantity ?? 0) + Number(reservationRows[0]?.quantity ?? 0);
+}
 
 export type CommerceTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 export type CommerceOutbox = { id:number;organizationId:number;channel:string;idempotencyKey:string;notificationType:string;payload:{reminderKind?:string}|null;attemptCount:number;status:string;updatedAt:Date };
@@ -32,7 +95,7 @@ async function lockWallet(tx:CommerceTx,organizationId:number,now:Date){
   return wallet??null;
 }
 
-async function createUsage(tx:CommerceTx,item:CommerceOutbox,decision:Extract<DispatchDecision,{allowed:true}>,deliveryState:string,now:Date,billingOverride?:'RECORDED'){
+async function createUsage(tx:CommerceTx,item:CommerceOutbox,decision:Extract<DispatchDecision,{allowed:true}>,deliveryState:string,now:Date,billingOverride?:'RECORDED'|'FREE_QUOTA'){
   const provider=providerOf(item.channel);if(!provider)throw new Error('Unsupported notification provider/channel.');
   const [existing]=await tx.select().from(schema.notificationUsageLedger).where(eq(schema.notificationUsageLedger.outboxId,item.id)).for('update').limit(1);
   if(existing){
@@ -139,27 +202,42 @@ export async function prepareNotificationDispatchTx(tx:CommerceTx,item:CommerceO
   let reason:string|undefined;
   const whatsappRuntime = resolveWhatsAppBillingConfig();
   const isSubscriptionAlert = category === 'SUBSCRIPTION_ALERT';
-  const [orgWhatsapp] = item.channel === 'WHATSAPP' && !isSubscriptionAlert
-    ? await tx.select({status:schema.organizationWhatsappConfigs.status,usePlatformFallback:schema.organizationWhatsappConfigs.usePlatformFallback}).from(schema.organizationWhatsappConfigs).where(eq(schema.organizationWhatsappConfigs.organizationId,item.organizationId)).limit(1)
-    : [];
   const whatsappRoute = item.channel === 'WHATSAPP'
     ? (isSubscriptionAlert
         ? 'PLATFORM_FALLBACK'
-        : resolveWhatsAppSendingRoute({ orgConfig: orgWhatsapp ?? null, platformFallbackAvailable: whatsappRuntime.platformFallbackAvailable }))
+        : resolveWhatsAppSendingRoute({ platformFallbackAvailable: whatsappRuntime.platformFallbackAvailable }))
     : undefined;
-  const rules=provider&&whatsappRoute!=='OWNER_WABA'&&whatsappRoute!=='UNAVAILABLE'?await tx.select().from(schema.notificationPricingRules).where(and(eq(schema.notificationPricingRules.provider,provider),eq(schema.notificationPricingRules.channel,item.channel),inArray(schema.notificationPricingRules.messageCategory,candidateCategories),eq(schema.notificationPricingRules.isActive,true),lte(schema.notificationPricingRules.effectiveFrom,at),or(eq(schema.notificationPricingRules.organizationId,item.organizationId),isNull(schema.notificationPricingRules.organizationId)))):[];
+  const rules=provider&&whatsappRoute!=='UNAVAILABLE'?await tx.select().from(schema.notificationPricingRules).where(and(eq(schema.notificationPricingRules.provider,provider),eq(schema.notificationPricingRules.channel,item.channel),inArray(schema.notificationPricingRules.messageCategory,candidateCategories),eq(schema.notificationPricingRules.isActive,true),lte(schema.notificationPricingRules.effectiveFrom,at),or(eq(schema.notificationPricingRules.organizationId,item.organizationId),isNull(schema.notificationPricingRules.organizationId)))):[];
   const resolution=resolveNotificationPricing({rules:rules as NotificationPricingCandidate[],organizationId:item.organizationId,provider:provider??'',channel:item.channel,messageCategory:category,at});
-  const monthStart=new Date(Date.UTC(at.getUTCFullYear(),at.getUTCMonth(),1));
-  const chargeable = isChargeableHostelCategory(item.channel, category) && whatsappRoute !== 'OWNER_WABA' && whatsappRoute !== 'UNAVAILABLE';
+  const { monthStart, nextResetAt } = getMonthlyQuotaWindow(at);
+  const chargeable = isChargeableHostelCategory(item.channel, category) && whatsappRoute !== 'UNAVAILABLE';
   let wallet=chargeable?await lockWallet(tx,item.organizationId,at):null;
   if(chargeable&&!wallet){reason='WALLET_UNAVAILABLE';}
-  const usageRows=chargeable?await tx.select({quantity:sql<number>`coalesce(sum(${schema.notificationUsageLedger.unitQuantity}),0)::int`}).from(schema.notificationUsageLedger).where(and(eq(schema.notificationUsageLedger.organizationId,item.organizationId),eq(schema.notificationUsageLedger.channel,item.channel),inArray(schema.notificationUsageLedger.messageCategory,usageCategories),gte(schema.notificationUsageLedger.recordedAt,monthStart),sql`${schema.notificationUsageLedger.billingStatus} <> 'WAIVED'`,sql`${schema.notificationUsageLedger.fundingSource} <> 'FREE'`)):[];
-  const reservationRows=chargeable?await tx.select({quantity:count()}).from(schema.notificationDeliveryReservations).innerJoin(schema.notificationOutbox,eq(schema.notificationDeliveryReservations.outboxId,schema.notificationOutbox.id)).leftJoin(schema.notificationUsageLedger,eq(schema.notificationDeliveryReservations.outboxId,schema.notificationUsageLedger.outboxId)).where(and(eq(schema.notificationDeliveryReservations.organizationId,item.organizationId),eq(schema.notificationOutbox.channel,item.channel),inArray(schema.notificationDeliveryReservations.status,['RESERVED','UNKNOWN']),sql`${schema.notificationDeliveryReservations.fundingSource} <> 'FREE'`,gte(schema.notificationDeliveryReservations.createdAt,monthStart),isNull(schema.notificationUsageLedger.id),sql`${schema.notificationDeliveryReservations.outboxId} <> ${item.id}`)):[];
+  let used = 0;
+  if (chargeable) {
+    if (item.channel === 'WHATSAPP') {
+      used = await countOrgWhatsAppMonthlyUsage(tx, item.organizationId, at, { excludeOutboxId: item.id });
+    } else {
+      const [usageRows, reservationRows] = await Promise.all([
+        tx.select({quantity:sql<number>`coalesce(sum(${schema.notificationUsageLedger.unitQuantity}),0)::int`}).from(schema.notificationUsageLedger).where(and(eq(schema.notificationUsageLedger.organizationId,item.organizationId),eq(schema.notificationUsageLedger.channel,item.channel),inArray(schema.notificationUsageLedger.messageCategory,usageCategories),gte(schema.notificationUsageLedger.recordedAt,monthStart),lt(schema.notificationUsageLedger.recordedAt,nextResetAt),sql`${schema.notificationUsageLedger.billingStatus} <> 'WAIVED'`,sql`${schema.notificationUsageLedger.fundingSource} <> 'FREE'`)),
+        tx.select({quantity:count()}).from(schema.notificationDeliveryReservations).innerJoin(schema.notificationOutbox,eq(schema.notificationDeliveryReservations.outboxId,schema.notificationOutbox.id)).leftJoin(schema.notificationUsageLedger,eq(schema.notificationDeliveryReservations.outboxId,schema.notificationUsageLedger.outboxId)).where(and(eq(schema.notificationDeliveryReservations.organizationId,item.organizationId),eq(schema.notificationOutbox.channel,item.channel),inArray(schema.notificationDeliveryReservations.status,['RESERVED','UNKNOWN']),sql`${schema.notificationDeliveryReservations.fundingSource} <> 'FREE'`,gte(schema.notificationDeliveryReservations.createdAt,monthStart),lt(schema.notificationDeliveryReservations.createdAt,nextResetAt),isNull(schema.notificationUsageLedger.id),sql`${schema.notificationDeliveryReservations.outboxId} <> ${item.id}`)),
+      ]);
+      used = (usageRows[0]?.quantity ?? 0) + (reservationRows[0]?.quantity ?? 0);
+    }
+  }
   const bedRows=chargeable?await tx.select({quantity:count()}).from(schema.beds).where(eq(schema.beds.organizationId,item.organizationId)):[];
-  const used=(usageRows[0]?.quantity??0)+(reservationRows[0]?.quantity??0);
   const available=wallet?wallet.balancePaise-wallet.reservedBalancePaise:0n;
   const decision=decideNotificationDispatch({resolution,channel:item.channel,messageCategory:category,usedThisMonth:used,bedCount:bedRows[0]?.quantity??0,availablePaise:available,whatsappRoute,envVerifiedAllowancePerMonth:whatsappRuntime.verifiedFreeAllowancePerMonth,platformOperatingCostPaise:isSubscriptionAlert?whatsappRuntime.metaUtilityCostPaise:0n});
-  if(!decision.allowed){reason=decision.reason;const [skipped]=await tx.update(schema.notificationOutbox).set({status:'SKIPPED',lastError:`Notification not dispatched: ${reason}.`,updatedAt:at}).where(and(eq(schema.notificationOutbox.id,item.id),eq(schema.notificationOutbox.organizationId,item.organizationId),eq(schema.notificationOutbox.status,'PROCESSING'),eq(schema.notificationOutbox.updatedAt,item.updatedAt))).returning({id:schema.notificationOutbox.id});if(skipped)await finalizeNotificationOutcomeTx(tx,item,'SKIPPED',undefined,at);return null;}
+  if(!decision.allowed){
+    reason=decision.reason;
+    const errorMessage =
+      item.channel === 'WHATSAPP' && reason === 'INSUFFICIENT_BALANCE'
+        ? FREE_QUOTA_EXHAUSTED_MESSAGE
+        : `Notification not dispatched: ${reason}.`;
+    const [skipped]=await tx.update(schema.notificationOutbox).set({status:'SKIPPED',lastError:errorMessage,updatedAt:at}).where(and(eq(schema.notificationOutbox.id,item.id),eq(schema.notificationOutbox.organizationId,item.organizationId),eq(schema.notificationOutbox.status,'PROCESSING'),eq(schema.notificationOutbox.updatedAt,item.updatedAt))).returning({id:schema.notificationOutbox.id});
+    if(skipped)await finalizeNotificationOutcomeTx(tx,item,'SKIPPED',undefined,at);
+    return null;
+  }
   if(decision.customerChargePaise>0n){
     const [organization]=await tx.select({subscriptionStatus:schema.organizations.subscriptionStatus,trialStartedAt:schema.organizations.trialStartedAt,trialEndsAt:schema.organizations.trialEndsAt,pilotEntitlement:schema.organizations.pilotEntitlement,graceEndsAt:schema.organizations.graceEndsAt}).from(schema.organizations).where(eq(schema.organizations.id,item.organizationId)).limit(1);
     if(!paidNotificationSubscriptionAllowed(decision,organization??null,at)){
@@ -184,7 +262,7 @@ export async function finalizeNotificationOutcomeTx(tx:CommerceTx,item:CommerceO
   if(status==='PENDING'){await tx.update(schema.notificationDeliveryReservations).set({status:'RESERVED',updatedAt:at,reason:'Retry scheduled; existing reservation retained.'}).where(and(eq(schema.notificationDeliveryReservations.outboxId,item.id),eq(schema.notificationDeliveryReservations.organizationId,item.organizationId),eq(schema.notificationDeliveryReservations.status,'RESERVED')));await syncCampaignOutcomeTx(tx,item,'QUEUED',at);return;}
   if(status==='FAILED'||status==='SKIPPED'){await releaseReservation(tx,item,'Provider confirmed failure or dispatch was skipped.',at);await syncCampaignOutcomeTx(tx,item,status,at);return;}
   if(status==='SENT'&&billing){
-    const usage=await createUsage(tx,item,billing,item.channel==='WHATSAPP'?'SENT':item.channel==='IN_APP'?'DELIVERED':'PROVIDER_ACCEPTED',at,item.channel==='WHATSAPP'?'RECORDED':undefined);
+    const usage=await createUsage(tx,item,billing,item.channel==='WHATSAPP'?'SENT':item.channel==='IN_APP'?'DELIVERED':'PROVIDER_ACCEPTED',at,item.channel==='WHATSAPP'?(billing.customerChargePaise===0n&&billing.fundingSource==='OWNER'?'FREE_QUOTA':'RECORDED'):undefined);
     if(item.channel==='WHATSAPP'){await syncCampaignOutcomeTx(tx,item,'QUEUED',at);return;}
     await captureReservation(tx,item,at);
     if(usage&&billing.fundingSource==='PLATFORM')await tx.update(schema.notificationUsageLedger).set({billingStatus:'PLATFORM_FUNDED'}).where(eq(schema.notificationUsageLedger.id,usage.id));

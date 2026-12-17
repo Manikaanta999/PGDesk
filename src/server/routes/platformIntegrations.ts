@@ -22,7 +22,6 @@ import { processNotificationOutbox } from '../notifications.ts';
 import { checkRazorpayApiHealth, type RazorpayHealthStatus } from '../paymentAdapter.ts';
 import { logServerError } from '../safeLogger.ts';
 import { formatIstTimestamp } from '../transactionalOutbox.ts';
-import { isWhatsAppTokenEncryptionConfigured } from '../utils/tokenCrypto.ts';
 import {
   checkWhatsAppPlatformHealth,
   inspectConfiguredSubscriptionTemplates,
@@ -341,8 +340,8 @@ function buildStaticWhatsAppStatus(env: NodeJS.ProcessEnv): WhatsAppPlatformHeal
     subscriptionTemplates: subscriptionTemplateInspect.templates,
     missingSubscriptionTemplateBlockers: subscriptionTemplateInspect.missingSubscriptionTemplateBlockers,
     message: cfg.platformFallbackAvailable
-      ? 'Meta WhatsApp platform credentials are configured. Click "Check Live Provider Connectivity" to query Graph API.'
-      : 'Platform WhatsApp fallback credentials are not configured.',
+      ? 'Central PGMantra WhatsApp sender is configured. Click "Check Live Provider Connectivity" to query Graph API.'
+      : 'Central PGMantra WhatsApp Cloud API credentials are not configured.',
   };
 }
 
@@ -403,25 +402,19 @@ export function createPlatformIntegrationsHandlers(deps: PlatformIntegrationsDep
           },
           whatsapp: {
             ...whatsapp,
+            centralSenderMode: true,
+            embeddedSignupDisabled: true,
             metaAppSecretConfigured: Boolean(
               env.META_APP_SECRET?.trim() || env.WHATSAPP_APP_SECRET?.trim()
             ),
-            embeddedSignupConfigured: Boolean(
-              (env.META_APP_ID?.trim() || env.WHATSAPP_APP_ID?.trim()) &&
-                (env.META_APP_SECRET?.trim() || env.WHATSAPP_APP_SECRET?.trim()) &&
-                env.META_EMBEDDED_SIGNUP_CONFIG_ID?.trim()
-            ),
-            embeddedSignupPartial: Boolean(
-              env.META_APP_ID?.trim() ||
-                env.WHATSAPP_APP_ID?.trim() ||
-                env.META_EMBEDDED_SIGNUP_CONFIG_ID?.trim()
-            ),
+            embeddedSignupConfigured: false,
+            embeddedSignupPartial: false,
             webhookVerifyConfigured: Boolean(
               env.META_WEBHOOK_VERIFY_TOKEN?.trim() ||
                 env.WHATSAPP_WEBHOOK_VERIFY_TOKEN?.trim() ||
                 env.WHATSAPP_VERIFY_TOKEN?.trim()
             ),
-            tokenEncryptionConfigured: isWhatsAppTokenEncryptionConfigured(env),
+            tokenEncryptionConfigured: true,
             metrics: metrics.whatsapp,
           },
           ...(metrics.subscriptionAlerts ? { subscriptionAlerts: metrics.subscriptionAlerts } : {}),

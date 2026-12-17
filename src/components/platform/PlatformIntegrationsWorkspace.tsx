@@ -428,18 +428,9 @@ export function PlatformIntegrationsWorkspace() {
                 </dd>
               </div>
               <div className="flex justify-between gap-2">
-                <dt className="text-slate-500">Connected customer orgs</dt>
-                <dd className="font-mono font-semibold">{health.whatsapp.metrics.connectedOrganizations}</dd>
-              </div>
-              <div className="flex justify-between gap-2">
-                <dt className="text-slate-500">Embedded Signup / Encryption</dt>
-                <dd>
-                  {health.whatsapp.embeddedSignupConfigured
-                    ? 'Ready'
-                    : health.whatsapp.embeddedSignupPartial
-                      ? 'Partial'
-                      : 'Unconfigured'}{' '}
-                  / {health.whatsapp.tokenEncryptionConfigured ? 'AES-GCM Ready' : 'Invalid / Missing Key'}
+                <dt className="text-slate-500">Sender architecture</dt>
+                <dd className="font-semibold text-emerald-700 dark:text-emerald-400">
+                  Central PGMantra Sender (150 free / month / org)
                 </dd>
               </div>
               <div className="flex justify-between gap-2">
