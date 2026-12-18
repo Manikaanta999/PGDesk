@@ -22,6 +22,7 @@ import {
 } from '../data/seoLocations';
 import { apiFetch } from '../lib/api';
 import { formatINR } from '../lib/format';
+import { resolveHostelPhotoSrc } from '../lib/hostelPhotos';
 
 interface PublicPropertyCard {
   id: number;
@@ -347,11 +348,11 @@ export function HostelDirectoryPage() {
 
           {listings.length > 0 && (
             <div className="mt-5 grid gap-6 md:grid-cols-2 lg:grid-cols-3">
-              {listings.map((pg) => (
+              {listings.map((pg, idx) => (
                 <article key={pg.id} className="pg-card flex flex-col overflow-hidden">
                   <div className="aspect-16/9 w-full overflow-hidden bg-slate-100 dark:bg-slate-800">
                     <ImageWithFallback
-                      src={pg.photos[0]}
+                      src={resolveHostelPhotoSrc(pg.photos[0], idx)}
                       alt={`${pg.name} in ${pg.locality}, ${pg.city}`}
                       className="h-full w-full object-cover"
                       fallbackTitle={pg.name}

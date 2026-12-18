@@ -849,6 +849,8 @@ billingRouter.post('/payments', requireAuth, requireRole('OWNER', 'MANAGER'), cr
 export function createReviewPaymentHandler(deps: BillingPaymentMutationDeps = {}) {
   const database = deps.database ?? db;
   const auditWriter = deps.auditWriter ?? recordAuditTx;
+  const enqueueOutbox = deps.enqueueOutbox ?? enqueueOutboxNotificationSafe;
+  const processOutboxFn = deps.processOutbox ?? processNotificationOutbox;
 
   return async (req: AuthRequest, res: Response) => {
     try {
@@ -1062,7 +1064,7 @@ export function createReviewPaymentHandler(deps: BillingPaymentMutationDeps = {}
           });
         }
         if (result.tenant.phone && result.tenant.whatsappNotificationConsent && !result.tenant.whatsappNotificationOptOutAt) {
-          await enqueueOutboxNotificationSafe({
+          const waOutboxId = await enqueueOutbox({
             organizationId: user.organizationId,
             propertyId: result.invoice.propertyId,
             tenantId: result.tenant.id,
@@ -1085,6 +1087,18 @@ export function createReviewPaymentHandler(deps: BillingPaymentMutationDeps = {}
               paymentMethod: summary.paymentMethod,
             },
           });
+          if (waOutboxId !== null) {
+            try {
+              await processOutboxFn(undefined, new Date(), 5);
+            } catch (dispatchErr) {
+              logServerError('billing.upi_approval_receipt_dispatch_failed', dispatchErr, {
+                req,
+                actorId: user.id,
+                organizationId: user.organizationId,
+                context: { paymentId: result.payment.id, outboxId: waOutboxId },
+              });
+            }
+          }
         }
       } else if (!deps.database && result.newApprovalStatus === 'REJECTED') {
         const keyBase = `payment-rejected:${result.payment.id}:${Date.now()}`;

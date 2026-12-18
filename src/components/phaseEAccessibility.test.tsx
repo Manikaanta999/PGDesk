@@ -46,7 +46,9 @@ import { SettingsPage } from '../pages/dashboard/SettingsPage.tsx';
 import { SubscriptionBillingPage } from '../pages/dashboard/SubscriptionBillingPage.tsx';
 import { NotificationBillingPage } from '../pages/dashboard/NotificationBillingPage.tsx';
 import { TenantsPage } from '../pages/dashboard/TenantsPage.tsx';
+import { createTenantSchema } from '../lib/validation.ts';
 import { WhatsAppIntegrationCard } from './settings/WhatsAppIntegrationCard.tsx';
+import { SendManualWhatsappModal } from './whatsapp/SendManualWhatsappModal.tsx';
 
 type Listener = (event: ShimEvent) => void;
 
@@ -1608,6 +1610,196 @@ test('Redesigned LandingPage supports audience switcher, 6-tab FeatureShowcaseSe
       assert.ok(bedSizeBtn);
       await clickEl(bedSizeBtn);
       assert.equal(bedSizeBtn.getAttribute('aria-pressed'), 'true');
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('SendManualWhatsappModal previews monthly quota, sends manual WhatsApp message, and renders recharge CTA on 402', async () => {
+  const originalFetch = globalThis.fetch;
+  let sendCalls = 0;
+  let failWith402 = false;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    if (url.includes('/api/whatsapp/status')) {
+      return new Response(
+        JSON.stringify({
+          free_messages_used: 8,
+          free_messages_remaining: 142,
+          free_messages_total: 150,
+          rechargeRequired: false,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.includes('/api/whatsapp/send-tenant-message')) {
+      sendCalls += 1;
+      if (failWith402) {
+        return new Response(
+          JSON.stringify({
+            ok: false,
+            status: 'BLOCKED',
+            rechargeRequired: true,
+            error: 'Monthly free limit reached. Recharge wallet to continue.',
+            free_messages_used: 150,
+            free_messages_remaining: 0,
+            free_messages_total: 150,
+          }),
+          { status: 402, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      const body = JSON.parse(String(init?.body || '{}'));
+      assert.equal(body.tenantId, 42);
+      assert.equal(body.messageType, 'RENT_REMINDER');
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          status: 'SENT',
+          providerMessageId: 'wamid.test',
+          free_messages_used: 9,
+          free_messages_remaining: 141,
+          free_messages_total: 150,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }) as typeof fetch;
+
+  try {
+    await withMountedDom(async ({ container, clickEl, createTrackedRoot }) => {
+      const root = createTrackedRoot(container);
+      await act(async () => {
+        root.render(
+          <MemoryRouter>
+            <ToastProvider>
+              <LanguageProvider>
+                <AuthContext.Provider value={makeAuthValue()}>
+                  <SendManualWhatsappModal
+                    target={{
+                      tenantId: 42,
+                      tenantName: 'Karthik Rao',
+                      phone: '9848012345',
+                      invoiceId: 101,
+                      invoiceNumber: 'INV-101',
+                      balanceDue: 6500,
+                    }}
+                    onClose={() => undefined}
+                  />
+                </AuthContext.Provider>
+              </LanguageProvider>
+            </ToastProvider>
+          </MemoryRouter>
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      assert.ok(container.textContent.includes('142 / 150 free left this month'));
+      assert.ok(container.textContent.includes('Rent Due / Overdue Reminder'));
+      assert.ok(container.textContent.includes('Welcome & Joining Confirmation'));
+      assert.ok(container.textContent.includes('Latest Payment Receipt'));
+
+      const formEl = container.getElementsByTagName('form')[0];
+      assert.ok(formEl);
+      await act(async () => {
+        formEl.dispatchEvent(new ShimEvent('submit', { bubbles: true, cancelable: true }));
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      assert.equal(sendCalls, 1);
+      assert.ok(container.textContent.includes('WhatsApp message delivered to Karthik Rao.'));
+
+      failWith402 = true;
+      await act(async () => {
+        formEl.dispatchEvent(new ShimEvent('submit', { bubbles: true, cancelable: true }));
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      assert.equal(sendCalls, 2);
+      assert.ok(container.textContent.includes('Recharge Notification Wallet'));
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('createTenantSchema defaults sendWhatsappWelcome=true and BillingPage exposes Bulk WhatsApp action for OWNER', async () => {
+  const defaultParsed = createTenantSchema.parse({
+    name: 'Suresh Babu',
+    phone: '9848012345',
+    propertyId: 1,
+    bedId: 2,
+    monthlyRent: 6500,
+    securityDeposit: 0,
+    idempotencyKey: 'adm-test-default-1',
+    joinDate: '2026-12-01',
+  });
+  assert.equal(defaultParsed.sendWhatsappWelcome, true);
+
+  const optedOutParsed = createTenantSchema.parse({
+    name: 'Suresh Babu',
+    phone: '9848012345',
+    propertyId: 1,
+    bedId: 2,
+    monthlyRent: 6500,
+    securityDeposit: 0,
+    idempotencyKey: 'adm-test-optout-1',
+    joinDate: '2026-12-01',
+    sendWhatsappWelcome: false,
+  });
+  assert.equal(optedOutParsed.sendWhatsappWelcome, false);
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    if (url.includes('/api/billing/invoices')) {
+      return new Response(
+        JSON.stringify({
+          invoices: [],
+          pendingApprovals: [],
+          availableMonths: [],
+          summary: { totalBilled: 0, totalCollected: 0, totalPending: 0, overdueCount: 0 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(JSON.stringify({ properties: [{ id: 1, name: 'Sri Sai PG' }] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  try {
+    await withMountedDom(async ({ container, createTrackedRoot }) => {
+      const root = createTrackedRoot(container);
+      await act(async () => {
+        root.render(
+          <MemoryRouter initialEntries={['/dashboard/billing']}>
+            <ToastProvider>
+              <LanguageProvider>
+                <AuthContext.Provider value={makeAuthValue('OWNER')}>
+                  <BillingPage />
+                </AuthContext.Provider>
+              </LanguageProvider>
+            </ToastProvider>
+          </MemoryRouter>
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const bulkLink = container
+        .getElementsByTagName('a')
+        .find((a) => a.textContent.includes('Bulk WhatsApp'));
+      assert.ok(bulkLink, 'Expected Bulk WhatsApp link button in BillingPage actions');
+      assert.equal(
+        bulkLink.getAttribute('href'),
+        '/dashboard/notification-billing#campaign-preview-title'
+      );
     });
   } finally {
     globalThis.fetch = originalFetch;

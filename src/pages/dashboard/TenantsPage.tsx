@@ -2,8 +2,9 @@ import { Select } from '../../components/ui/Select';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { ColumnDef } from '@tanstack/react-table';
-import { Check, Copy, Download, History, Link2, Pencil, Plus, Search, Upload, X } from 'lucide-react';
+import { Check, Copy, Download, History, Link2, MessageCircle, Pencil, Plus, Search, Upload, X } from 'lucide-react';
 import { AddHistoricalStayModal, type HistoricalPropertyOption } from '../../components/tenants/AddHistoricalStayModal';
+import { SendManualWhatsappModal, type ManualWhatsappTarget } from '../../components/whatsapp/SendManualWhatsappModal';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { AccessibleModal } from '../../components/ui/AccessibleModal';
 import { DataTable } from '../../components/ui/DataTable';
@@ -50,6 +51,7 @@ interface TenantRow {
   paidTotal?: number;
   invoiceCount?: number;
   rentStatus?: string;
+  whatsappNotificationOptOutAt?: string | null;
   occupation: string;
   companyOrCollege: string;
 }
@@ -155,7 +157,9 @@ export function TenantsPage() {
     monthlyRent: Number(searchParams.get('rent') || 6000),
     securityDeposit: 0,
     generateJoiningInvoice: true,
+    sendWhatsappWelcome: true,
   });
+  const [whatsappTarget, setWhatsappTarget] = useState<ManualWhatsappTarget | null>(null);
 
   useEffect(() => {
     const isNew = searchParams.get('new') === '1';
@@ -386,7 +390,9 @@ export function TenantsPage() {
     try {
       const onboardedName = form.name;
       const { enquiryId, ...rest } = form;
-      await apiFetch('/api/tenants', {
+      const admitted = await apiFetch<{
+        whatsappWelcome?: { status?: string; reason?: string; error?: string };
+      }>('/api/tenants', {
         method: 'POST',
         body: JSON.stringify({
           ...rest,
@@ -395,7 +401,18 @@ export function TenantsPage() {
           ...(enquiryId ? { enquiryId } : {}),
         }),
       });
-      showToast(`${onboardedName} admitted! Rent invoice created as Unpaid.`);
+      const waStatus = admitted?.whatsappWelcome?.status;
+      const waSuffix =
+        waStatus === 'SENT'
+          ? ' WhatsApp welcome message sent.'
+          : waStatus === 'QUEUED'
+            ? ' WhatsApp welcome message queued.'
+            : waStatus === 'FAILED'
+              ? ' WhatsApp welcome delivery failed (can retry from profile).'
+              : form.sendWhatsappWelcome && admitted?.whatsappWelcome?.reason
+                ? ` WhatsApp welcome skipped (${admitted.whatsappWelcome.reason}).`
+                : '';
+      showToast(`${onboardedName} admitted! Rent invoice created as Unpaid.${waSuffix}`);
       setWizardOpen(false);
       setStep(1);
       setSearch('');
@@ -426,6 +443,7 @@ export function TenantsPage() {
         monthlyRent: 6000,
         securityDeposit: 0,
         generateJoiningInvoice: true,
+        sendWhatsappWelcome: true,
       });
       const fresh = await apiFetch<{ tenants: TenantRow[] }>('/api/tenants?pageSize=100');
       setTenants(fresh.tenants);
@@ -645,6 +663,28 @@ export function TenantsPage() {
                   <span>{inviteBusyId === t.id ? 'Creating...' : 'Invite Link'}</span>
                 </button>
               )}
+              {row.original.recordSource !== 'HISTORICAL_IMPORT' &&
+                (isOwner || user?.role === 'MANAGER') &&
+                t.status !== 'LEFT' && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setWhatsappTarget({
+                        tenantId: t.id,
+                        tenantName: t.name,
+                        phone: t.phone,
+                        balanceDue: t.balanceDue,
+                        paidAmount: t.paidTotal,
+                        whatsappOptedOut: Boolean(t.whatsappNotificationOptOutAt),
+                        defaultType: t.balanceDue > 0 ? 'RENT_REMINDER' : 'TENANT_ADMISSION',
+                      })
+                    }
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                  >
+                    <MessageCircle className="h-3 w-3 text-[#065F46] dark:text-emerald-400" />
+                    <span>WhatsApp</span>
+                  </button>
+                )}
             </div>
           );
         },
@@ -719,6 +759,25 @@ export function TenantsPage() {
           <div className="space-y-3">
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
+                {(isOwner || user?.role === 'MANAGER') && t.recordSource !== 'HISTORICAL_IMPORT' && t.status !== 'LEFT' && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setWhatsappTarget({
+                        tenantId: t.id,
+                        tenantName: t.name,
+                        phone: t.phone,
+                        balanceDue: t.balanceDue,
+                        paidAmount: t.paidTotal,
+                        whatsappOptedOut: Boolean(t.whatsappNotificationOptOutAt),
+                        defaultType: t.balanceDue > 0 ? 'RENT_REMINDER' : 'TENANT_ADMISSION',
+                      })
+                    }
+                    className="font-medium text-[#065F46] hover:underline whitespace-nowrap dark:text-emerald-400"
+                  >
+                    WhatsApp
+                  </button>
+                )}
                 <Link
                   to={`/dashboard/tenants/${t.id}`}
                   className="font-semibold text-slate-900 hover:text-[#065F46] dark:text-white dark:hover:text-teal-400"
@@ -796,6 +855,25 @@ export function TenantsPage() {
                     className="font-semibold text-emerald-700 hover:underline whitespace-nowrap disabled:opacity-50 dark:text-emerald-400"
                   >
                     {inviteBusyId === t.id ? 'Inviting...' : 'Invite Link'}
+                  </button>
+                )}
+                {(isOwner || user?.role === 'MANAGER') && t.recordSource !== 'HISTORICAL_IMPORT' && t.status !== 'LEFT' && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setWhatsappTarget({
+                        tenantId: t.id,
+                        tenantName: t.name,
+                        phone: t.phone,
+                        balanceDue: t.balanceDue,
+                        paidAmount: t.paidTotal,
+                        whatsappOptedOut: Boolean(t.whatsappNotificationOptOutAt),
+                        defaultType: t.balanceDue > 0 ? 'RENT_REMINDER' : 'TENANT_ADMISSION',
+                      })
+                    }
+                    className="font-medium text-[#065F46] hover:underline whitespace-nowrap dark:text-emerald-400"
+                  >
+                    WhatsApp
                   </button>
                 )}
                 <Link
@@ -1256,6 +1334,23 @@ export function TenantsPage() {
                   <p className="mt-3 rounded-md bg-amber-50 p-3 text-amber-900 dark:bg-amber-950/30 dark:text-amber-100">Admission creates an unpaid invoice. Record rent separately after admission so the payment can be reviewed and approved.</p>
                   <div className="mt-3 flex items-center justify-between border-t border-slate-200 pt-3 dark:border-slate-800"><span className="text-slate-600 dark:text-slate-300">Amount paid at admission</span><span className="font-mono font-semibold text-slate-900 dark:text-white">{formatINR(0)} · Unpaid</span></div>
                 </div>
+
+                <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-emerald-200 bg-emerald-50/60 p-3 text-xs dark:border-emerald-900/50 dark:bg-emerald-950/20">
+                  <input
+                    type="checkbox"
+                    checked={form.sendWhatsappWelcome}
+                    onChange={(e) => setForm({ ...form, sendWhatsappWelcome: e.target.checked })}
+                    className="mt-0.5 h-4 w-4 accent-[#065F46]"
+                  />
+                  <span>
+                    <span className="block font-semibold text-slate-900 dark:text-white">
+                      Send WhatsApp welcome message &amp; enable rent alerts
+                    </span>
+                    <span className="mt-0.5 block text-[11px] text-slate-600 dark:text-slate-300">
+                      Automatically sends the official joining confirmation message on admission and enables rent reminders &amp; payment receipts.
+                    </span>
+                  </span>
+                </label>
               </div>
             )}
 
@@ -1405,6 +1500,13 @@ export function TenantsPage() {
             showToast(msg);
             await loadTenants();
           }}
+        />
+      )}
+
+      {whatsappTarget && (
+        <SendManualWhatsappModal
+          target={whatsappTarget}
+          onClose={() => setWhatsappTarget(null)}
         />
       )}
     </DashboardLayout>

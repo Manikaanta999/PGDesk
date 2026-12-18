@@ -17,6 +17,7 @@ import {
 import { Link } from 'react-router-dom';
 import { useLanguage } from '../../context/LanguageContext';
 import { useRevealOnScroll } from '../../lib/useRevealOnScroll';
+import { ImageWithFallback } from '../ui/ImageWithFallback';
 
 export type ShowcaseTabId =
   | 'bed-map'
@@ -31,6 +32,9 @@ interface ShowcaseMeta {
   shortLabel: string;
   label: string;
   icon: typeof BedDouble;
+  photoSrc: string;
+  photoAlt: string;
+  photoCaption: string;
   ownerOutcome: string;
   residentBenefit: string;
 }
@@ -38,9 +42,12 @@ interface ShowcaseMeta {
 const SHOWCASE_TABS: ShowcaseMeta[] = [
   {
     id: 'bed-map',
-    shortLabel: 'Beds',
+    shortLabel: 'Bed Map',
     label: 'Floor & Bed Map',
     icon: BedDouble,
+    photoSrc: '/images/hostels/pg-twin-room.jpg',
+    photoAlt: 'Clean two-sharing student hostel room with desks and wardrobes',
+    photoCaption: 'Twin-sharing floor room synced live with Bed 101-A & 101-B',
     ownerOutcome: 'Spot vacant and on-notice beds across every floor in 3 seconds — zero paper register flipping.',
     residentBenefit: 'Verified room allocation and accurate bed tariffs before you move in.',
   },
@@ -49,6 +56,9 @@ const SHOWCASE_TABS: ShowcaseMeta[] = [
     shortLabel: 'UPI Check',
     label: 'UPI Screenshot Queue',
     icon: IndianRupee,
+    photoSrc: '/images/hostels/hostel-desk.jpg',
+    photoAlt: 'Hostel manager desk verifying monthly rent payments on laptop and mobile',
+    photoCaption: 'Desk check: match UTR numbers before issuing numbered receipts',
     ownerOutcome: 'Match PhonePe/GPay screenshots with UTR numbers in one queue and trigger WhatsApp receipts automatically.',
     residentBenefit: 'Upload any UPI screenshot from your phone and get instant verified confirmation.',
   },
@@ -57,22 +67,31 @@ const SHOWCASE_TABS: ShowcaseMeta[] = [
     shortLabel: 'WhatsApp Alerts',
     label: 'WhatsApp Rent Alerts',
     icon: MessageCircle,
+    photoSrc: '/images/hostels/hostel-coliving.jpg',
+    photoAlt: 'Modern Indian student PG building managed via PGMantra WhatsApp alerts',
+    photoCaption: 'Automated monthly due & receipt messages from PGMantra official sender',
     ownerOutcome: 'Includes 150 free monthly alerts with delivery & read ticks — no awkward 5th-of-month reminder calls.',
     residentBenefit: 'Polite due-date reminders and direct portal links with automatic STOP opt-out respect.',
   },
   {
     id: 'food-staff',
-    shortLabel: 'Food Menu & Staff',
+    shortLabel: 'Food & Staff',
     label: 'Mess/Food & Staff Register',
     icon: Utensils,
+    photoSrc: '/images/hostels/pg-common-dining.jpg',
+    photoAlt: 'Bright hostel dining area where students share daily mess meals',
+    photoCaption: 'Common dining & kitchen register tracked beside rent collections',
     ownerOutcome: 'Log kitchen groceries, staff salaries, and daily expenses alongside rent collected for real net profit.',
     residentBenefit: 'Clear daily meal timings & weekly hostel menu visible right inside the portal.',
   },
   {
     id: 'kyc-receipts',
-    shortLabel: 'Receipts & KYC',
+    shortLabel: 'KYC & Receipts',
     label: 'KYC & Receipts',
     icon: ShieldCheck,
+    photoSrc: '/images/hostels/pg-single-room.jpg',
+    photoAlt: 'Private student room with verified KYC and rent receipt history',
+    photoCaption: 'Private AES-256 resident ID vault paired with GST-ready PDF receipts',
     ownerOutcome: 'AES-256 encrypted Aadhaar/ID vault plus sequential GST-ready PDF receipts ready for tax & police verification.',
     residentBenefit: 'Personal ID copies stay private and every paid month has a downloadable PDF receipt.',
   },
@@ -81,6 +100,9 @@ const SHOWCASE_TABS: ShowcaseMeta[] = [
     shortLabel: 'Resident Portal',
     label: 'Resident Portal',
     icon: Smartphone,
+    photoSrc: '/images/hostels/hostel-coliving.jpg',
+    photoAlt: 'Student hostel exterior welcoming residents with mobile self-service portal',
+    photoCaption: 'Students check rent, receipts, food timings & repair tickets on mobile',
     ownerOutcome: 'Cut repetitive warden phone calls by letting residents view bills, receipts, and repairs themselves.',
     residentBenefit: 'One mobile web app for rent ledger, PDF receipts, hostel notices, and photo repair tickets.',
   },
@@ -152,7 +174,7 @@ export function FeatureShowcaseSection() {
           <div
             role="tablist"
             aria-label="PGMantra feature workflows"
-            className="relative grid grid-cols-2 gap-1.5 rounded-2xl border border-slate-200/90 bg-[#FAFCFB] p-1.5 sm:grid-cols-3 lg:grid-cols-6 dark:border-slate-800 dark:bg-slate-950"
+            className="relative grid grid-cols-2 gap-1.5 rounded-2xl border border-slate-200/90 bg-[#FAFCFB] p-1.5 sm:grid-cols-3 lg:flex lg:items-center lg:gap-1 dark:border-slate-800 dark:bg-slate-950"
           >
             {SHOWCASE_TABS.map((tab) => {
               const Icon = tab.icon;
@@ -163,15 +185,17 @@ export function FeatureShowcaseSection() {
                   type="button"
                   role="tab"
                   aria-selected={isSelected}
+                  aria-label={tab.label}
                   onClick={() => setActiveTab(tab.id)}
-                  className={`relative z-10 flex min-h-[46px] items-center justify-center gap-2 rounded-xl px-3 py-2 text-xs font-semibold transition-all duration-200 ${
+                  className={`relative z-10 flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-semibold whitespace-nowrap transition-all duration-200 ${
                     isSelected
                       ? 'bg-[#065F46] text-white shadow-sm'
                       : 'text-slate-600 hover:bg-white hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-900 dark:hover:text-white'
                   }`}
                 >
                   <Icon className={`h-4 w-4 shrink-0 ${isSelected ? 'text-emerald-300' : 'text-[#065F46] dark:text-emerald-400'}`} />
-                  <span className="truncate">{tab.label}</span>
+                  <span>{tab.shortLabel}</span>
+                  {tab.shortLabel !== tab.label && <span className="sr-only"> ({tab.label})</span>}
                 </button>
               );
             })}
@@ -521,6 +545,35 @@ export function FeatureShowcaseSection() {
                 </div>
               </div>
             )}
+          </div>
+
+          {/* Compact Real-Photo Strip + Outcome Footer */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200/70 bg-white/60 px-5 py-3 sm:px-8 dark:border-slate-800 dark:bg-slate-900/50">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="h-11 w-16 shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-slate-100 dark:border-slate-700 dark:bg-slate-800">
+                <ImageWithFallback
+                  src={activeMeta.photoSrc}
+                  alt={activeMeta.photoAlt}
+                  className="h-full w-full object-cover"
+                  fallbackTitle={activeMeta.shortLabel}
+                />
+              </div>
+              <div className="min-w-0">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-[#065F46] dark:text-emerald-400">
+                  Real Hostel Context
+                </p>
+                <p className="truncate text-xs font-medium text-slate-700 dark:text-slate-200">
+                  {activeMeta.photoCaption}
+                </p>
+              </div>
+            </div>
+            <Link
+              to="/hostels"
+              className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-[#065F46] hover:underline dark:text-emerald-400"
+            >
+              <span>Browse Live Hostels</span>
+              <ArrowUpRight className="h-3.5 w-3.5" />
+            </Link>
           </div>
 
           {/* Outcome + Resident Benefit Footer Strip */}

@@ -1,16 +1,21 @@
 import crypto from 'node:crypto';
 import { type RequestHandler, Router } from 'express';
-import { and, eq, inArray, isNull, lte, or } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, lte, or } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, schema } from '../../db/index.ts';
-import { AuthRequest, requireAuth, requireRole } from '../../middleware/auth.ts';
+import { reconcileInvoiceWithPayments } from '../../lib/billing.ts';
+import { AuthRequest, canAccessProperty, requireAuth, requireRole } from '../../middleware/auth.ts';
 import { recordAuditTx } from '../audit.ts';
+import { isActiveHostelProperty, isHistoricalTenantRecord } from '../historicalLogbookPolicy.ts';
 import { countOrgWhatsAppMonthlyUsage } from '../notificationCommerce.ts';
 import {
   resolveNotificationPricing,
   type NotificationPricingCandidate,
 } from '../notificationCommercePolicy.ts';
+import { processNotificationOutbox } from '../notifications.ts';
+import { buildPaymentReceiptBreakdown, getIstTodayYmd } from '../paymentReceiptHelpers.ts';
 import { logServerError } from '../safeLogger.ts';
+import { enqueueOutboxNotificationSafe } from '../transactionalOutbox.ts';
 import {
   buildFreeMessagesStatus,
   DEFAULT_META_UTILITY_COST_PAISE,
@@ -82,6 +87,43 @@ export type WhatsAppTestConsumeResult =
       snapshot: WhatsAppQuotaSnapshot;
     };
 
+const manualTenantMessageSchema = z.object({
+  tenantId: z.coerce.number().int().positive('Select a resident.'),
+  messageType: z.enum(['RENT_REMINDER', 'TENANT_ADMISSION', 'PAYMENT_RECEIPT']),
+  invoiceId: z.coerce.number().int().positive().optional(),
+  paymentId: z.coerce.number().int().positive().optional(),
+});
+
+export interface ManualTenantMessageParams {
+  organizationId: number;
+  actorUser: NonNullable<AuthRequest['user']>;
+  tenantId: number;
+  messageType: 'RENT_REMINDER' | 'TENANT_ADMISSION' | 'PAYMENT_RECEIPT';
+  invoiceId?: number;
+  paymentId?: number;
+  env: NodeJS.ProcessEnv;
+  now: Date;
+}
+
+export interface ManualTenantMessageResult {
+  httpStatus: number;
+  ok: boolean;
+  status: 'SENT' | 'QUEUED' | 'FAILED' | 'SKIPPED' | 'BLOCKED';
+  code?: string;
+  reason?: string | null;
+  error?: string;
+  providerMessageId?: string | null;
+  outboxId?: number | null;
+  rechargeRequired?: boolean;
+  free_messages_total?: number;
+  free_messages_used?: number;
+  free_messages_remaining?: number;
+  free_quota_period?: string;
+  free_quota_timezone?: string;
+  free_quota_resets_at?: string;
+  walletAvailablePaise?: string;
+}
+
 export interface WhatsAppRouterDeps {
   authenticate?: RequestHandler;
   repository?: WhatsAppManagementRepository;
@@ -99,6 +141,9 @@ export interface WhatsAppRouterDeps {
     env: NodeJS.ProcessEnv,
     at?: Date
   ) => Promise<WhatsAppTestConsumeResult>;
+  sendManualTenantMessage?: (
+    params: ManualTenantMessageParams
+  ) => Promise<ManualTenantMessageResult>;
 }
 
 function hasDatabaseEnv(): boolean {
@@ -406,6 +451,340 @@ export async function defaultConsumeTestMessageQuota(
   });
 }
 
+async function defaultSendManualTenantMessage(
+  params: ManualTenantMessageParams
+): Promise<ManualTenantMessageResult> {
+  if (!hasDatabaseEnv()) {
+    return {
+      httpStatus: 503,
+      ok: false,
+      status: 'FAILED',
+      error: 'Database is not configured for manual WhatsApp delivery.',
+    };
+  }
+  const { organizationId, actorUser, tenantId, messageType, env, now } = params;
+  const [tenant] = await db
+    .select()
+    .from(schema.tenants)
+    .where(and(eq(schema.tenants.id, tenantId), eq(schema.tenants.organizationId, organizationId)))
+    .limit(1);
+
+  if (!tenant || tenant.deletedAt) {
+    return { httpStatus: 404, ok: false, status: 'FAILED', error: 'Resident not found.' };
+  }
+  if (!canAccessProperty(actorUser, tenant.propertyId)) {
+    return { httpStatus: 403, ok: false, status: 'FAILED', error: 'Access denied to this hostel.' };
+  }
+  if (isHistoricalTenantRecord(tenant) || tenant.status === 'LEFT') {
+    return {
+      httpStatus: 409,
+      ok: false,
+      status: 'SKIPPED',
+      error: 'Moved-out and historical stays cannot receive WhatsApp messages.',
+    };
+  }
+  const [property] = await db
+    .select()
+    .from(schema.properties)
+    .where(and(eq(schema.properties.id, tenant.propertyId), eq(schema.properties.organizationId, organizationId)))
+    .limit(1);
+  if (!property || property.deletedAt || !isActiveHostelProperty(property)) {
+    return {
+      httpStatus: 409,
+      ok: false,
+      status: 'SKIPPED',
+      error: 'Archived or deleted hostels cannot send WhatsApp messages.',
+    };
+  }
+  if (!tenant.phone?.trim()) {
+    return { httpStatus: 400, ok: false, status: 'SKIPPED', error: 'Resident mobile number is missing.' };
+  }
+  if (tenant.whatsappNotificationOptOutAt) {
+    return {
+      httpStatus: 409,
+      ok: false,
+      status: 'SKIPPED',
+      error: 'Resident opted out of WhatsApp messages (STOP).',
+    };
+  }
+
+  // Allow explicit manual owner send to activate consent for existing pre-update residents who have not opted out.
+  if (!tenant.whatsappNotificationConsent) {
+    await db
+      .update(schema.tenants)
+      .set({ whatsappNotificationConsent: true, whatsappNotificationConsentAt: now })
+      .where(and(eq(schema.tenants.id, tenant.id), eq(schema.tenants.organizationId, organizationId)));
+  }
+
+  const todayIst = getIstTodayYmd(now);
+  let outboxId: number | null = null;
+  const idempotencyKey = `manual-wa:${messageType.toLowerCase()}:${tenant.id}:${crypto.randomUUID()}`;
+
+  if (messageType === 'TENANT_ADMISSION') {
+    let roomLabel = 'Assigned bed';
+    if (tenant.bedId) {
+      const [bedRow] = await db
+        .select({ bedLabel: schema.beds.bedLabel, roomId: schema.beds.roomId })
+        .from(schema.beds)
+        .where(eq(schema.beds.id, tenant.bedId))
+        .limit(1);
+      if (bedRow) {
+        const [roomRow] = await db
+          .select({ roomNumber: schema.rooms.roomNumber })
+          .from(schema.rooms)
+          .where(eq(schema.rooms.id, bedRow.roomId))
+          .limit(1);
+        roomLabel = roomRow?.roomNumber ? `Room ${roomRow.roomNumber} · ${bedRow.bedLabel}` : bedRow.bedLabel;
+      }
+    }
+    outboxId = await enqueueOutboxNotificationSafe({
+      organizationId,
+      propertyId: property.id,
+      tenantId: tenant.id,
+      userId: tenant.userId,
+      channel: 'WHATSAPP',
+      notificationType: 'TENANT_ADMISSION',
+      idempotencyKey,
+      payloadJson: {
+        recipient: tenant.phone.trim(),
+        propertyName: property.name,
+        tenantName: tenant.name,
+        roomLabel,
+        joinDate: tenant.joinDate,
+      },
+      now,
+    });
+  } else if (messageType === 'RENT_REMINDER') {
+    const invoiceRows = await db
+      .select()
+      .from(schema.invoices)
+      .where(
+        and(
+          eq(schema.invoices.organizationId, organizationId),
+          eq(schema.invoices.tenantId, tenant.id),
+          eq(schema.invoices.source, 'NORMAL'),
+          ...(params.invoiceId ? [eq(schema.invoices.id, params.invoiceId)] : [])
+        )
+      )
+      .orderBy(desc(schema.invoices.dueDate), desc(schema.invoices.id));
+    if (!invoiceRows.length) {
+      return { httpStatus: 404, ok: false, status: 'SKIPPED', error: 'No active rent invoice found for this resident.' };
+    }
+    const payments = await db
+      .select()
+      .from(schema.payments)
+      .where(
+        and(
+          eq(schema.payments.organizationId, organizationId),
+          inArray(schema.payments.invoiceId, invoiceRows.map((i) => i.id)),
+          eq(schema.payments.approvalStatus, 'APPROVED')
+        )
+      );
+    const paymentsByInv = new Map<number, typeof payments>();
+    for (const p of payments) {
+      const list = paymentsByInv.get(p.invoiceId) ?? [];
+      list.push(p);
+      paymentsByInv.set(p.invoiceId, list);
+    }
+    const targetInvoice = invoiceRows.find(
+      (inv) => reconcileInvoiceWithPayments(inv, paymentsByInv.get(inv.id) ?? [], todayIst).balanceDue > 0
+    );
+    if (!targetInvoice) {
+      return { httpStatus: 409, ok: false, status: 'SKIPPED', error: 'No pending rent balance is due for this resident.' };
+    }
+    const reminderKind = targetInvoice.dueDate < todayIst ? 'OVERDUE' : 'BEFORE_DUE';
+    const [inserted] = await db
+      .insert(schema.notificationOutbox)
+      .values({
+        organizationId,
+        propertyId: property.id,
+        tenantId: tenant.id,
+        userId: tenant.userId,
+        invoiceId: targetInvoice.id,
+        channel: 'WHATSAPP',
+        notificationType: 'RENT_REMINDER',
+        idempotencyKey,
+        payload: { invoiceId: targetInvoice.id, reminderKind },
+        payloadJson: { recipient: tenant.phone.trim(), propertyName: property.name },
+        status: 'PENDING',
+        attemptCount: 0,
+        nextAttemptAt: now,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .returning({ id: schema.notificationOutbox.id });
+    outboxId = inserted?.id ?? null;
+  } else {
+    const approvedPayments = await db
+      .select()
+      .from(schema.payments)
+      .where(
+        and(
+          eq(schema.payments.organizationId, organizationId),
+          eq(schema.payments.tenantId, tenant.id),
+          eq(schema.payments.approvalStatus, 'APPROVED'),
+          eq(schema.payments.source, 'NORMAL'),
+          ...(params.paymentId ? [eq(schema.payments.id, params.paymentId)] : []),
+          ...(params.invoiceId ? [eq(schema.payments.invoiceId, params.invoiceId)] : [])
+        )
+      )
+      .orderBy(desc(schema.payments.id));
+    const positivePayments = approvedPayments.filter((p) => p.amount > 0);
+    const reversedRows =
+      positivePayments.length > 0
+        ? await db
+            .select({ originalPaymentId: schema.paymentReversals.originalPaymentId })
+            .from(schema.paymentReversals)
+            .where(
+              and(
+                eq(schema.paymentReversals.organizationId, organizationId),
+                inArray(
+                  schema.paymentReversals.originalPaymentId,
+                  positivePayments.map((p) => p.id)
+                )
+              )
+            )
+        : [];
+    const reversedIds = new Set(reversedRows.map((r) => r.originalPaymentId));
+    const payment = positivePayments.find((p) => !reversedIds.has(p.id));
+    if (!payment) {
+      return {
+        httpStatus: 404,
+        ok: false,
+        status: 'SKIPPED',
+        error: positivePayments.length
+          ? 'This payment has been reversed and cannot receive a receipt.'
+          : 'No approved payment found to send a receipt for.',
+      };
+    }
+    const [[invoice], invoicePayments] = await Promise.all([
+      db.select().from(schema.invoices).where(eq(schema.invoices.id, payment.invoiceId)).limit(1),
+      db
+        .select()
+        .from(schema.payments)
+        .where(
+          and(
+            eq(schema.payments.invoiceId, payment.invoiceId),
+            eq(schema.payments.organizationId, organizationId),
+            eq(schema.payments.approvalStatus, 'APPROVED')
+          )
+        ),
+    ]);
+    if (!invoice) {
+      return { httpStatus: 404, ok: false, status: 'SKIPPED', error: 'Invoice not found for payment.' };
+    }
+    const previouslyPaid = invoicePayments
+      .filter((p) => p.id !== payment.id)
+      .reduce((sum, p) => sum + p.amount, 0);
+    const summary = buildPaymentReceiptBreakdown({
+      paymentId: payment.id,
+      invoiceAmount: invoice.amount,
+      previouslyPaid,
+      amountReceived: payment.amount,
+      paidDate: payment.paidAt || todayIst,
+      paymentMethod: payment.method,
+      tenantName: tenant.name,
+      propertyName: property.name,
+      invoiceNumber: invoice.invoiceNumber,
+    });
+    outboxId = await enqueueOutboxNotificationSafe({
+      organizationId,
+      propertyId: property.id,
+      tenantId: tenant.id,
+      userId: tenant.userId,
+      invoiceId: invoice.id,
+      channel: 'WHATSAPP',
+      notificationType: 'PAYMENT_RECEIPT',
+      idempotencyKey,
+      payloadJson: {
+        recipient: tenant.phone.trim(),
+        tenantName: summary.tenantName,
+        propertyName: summary.propertyName,
+        invoiceNumber: summary.invoiceNumber,
+        receiptNumber: summary.receiptNumber,
+        amountPaid: summary.amountReceived,
+        totalRent: summary.totalRent,
+        previouslyPaid: summary.previouslyPaid,
+        remainingBalance: summary.remainingBalance,
+        paidDate: summary.paidDate,
+        paymentMethod: summary.paymentMethod,
+      },
+      now,
+    });
+  }
+
+  if (outboxId !== null) {
+    await processNotificationOutbox(undefined, now, 5);
+  }
+
+  const [outboxRow, quota] = await Promise.all([
+    outboxId !== null
+      ? db
+          .select()
+          .from(schema.notificationOutbox)
+          .where(eq(schema.notificationOutbox.id, outboxId))
+          .limit(1)
+          .then((rows) => rows[0] ?? null)
+      : Promise.resolve(null),
+    defaultGetQuotaSnapshot(organizationId, env, now),
+  ]);
+
+  const freeStatus = buildFreeMessagesStatus(quota.freeMessagesUsed, quota.freeMessagesTotal, now);
+  const rechargeRequired =
+    freeStatus.freeQuotaExhausted &&
+    (quota.walletAvailablePaise < quota.perMessageCostPaise || quota.walletAvailablePaise <= 0n);
+
+  const rawStatus = (outboxRow?.status ?? 'PENDING').toUpperCase();
+  if (rawStatus === 'SKIPPED' && outboxRow?.lastError === FREE_QUOTA_EXHAUSTED_MESSAGE) {
+    return {
+      httpStatus: 402,
+      ok: false,
+      status: 'BLOCKED',
+      code: 'FREE_QUOTA_EXHAUSTED_RECHARGE_REQUIRED',
+      error: FREE_QUOTA_EXHAUSTED_MESSAGE,
+      outboxId,
+      rechargeRequired: true,
+      ...freeStatus,
+      walletAvailablePaise: String(quota.walletAvailablePaise),
+    };
+  }
+  if (rawStatus === 'SKIPPED') {
+    return {
+      httpStatus: 409,
+      ok: false,
+      status: 'SKIPPED',
+      reason: outboxRow?.lastError ?? null,
+      error: outboxRow?.lastError ?? 'WhatsApp message was skipped before dispatch.',
+      outboxId,
+      rechargeRequired,
+      ...freeStatus,
+    };
+  }
+  if (rawStatus === 'FAILED') {
+    return {
+      httpStatus: 422,
+      ok: false,
+      status: 'FAILED',
+      reason: outboxRow?.lastError ?? null,
+      error: outboxRow?.lastError ?? 'WhatsApp delivery failed.',
+      outboxId,
+      rechargeRequired,
+      ...freeStatus,
+    };
+  }
+
+  return {
+    httpStatus: 200,
+    ok: true,
+    status: rawStatus === 'SENT' || rawStatus === 'DELIVERED' || rawStatus === 'READ' ? 'SENT' : 'QUEUED',
+    providerMessageId: outboxRow?.providerMessageId ?? null,
+    outboxId,
+    rechargeRequired,
+    ...freeStatus,
+    walletAvailablePaise: String(quota.walletAvailablePaise),
+  };
+}
+
 export function createDatabaseWhatsAppManagementRepository(): WhatsAppManagementRepository {
   return {
     getByOrganizationId: async () => null,
@@ -425,6 +804,7 @@ export function createWhatsAppRouter(deps: WhatsAppRouterDeps = {}): Router {
   const getNow = deps.now ?? (() => new Date());
   const getQuotaSnapshot = deps.getQuotaSnapshot ?? defaultGetQuotaSnapshot;
   const consumeTestMessageQuota = deps.consumeTestMessageQuota ?? defaultConsumeTestMessageQuota;
+  const sendManualTenantMessage = deps.sendManualTenantMessage ?? defaultSendManualTenantMessage;
 
   router.get('/config', authenticate, async (_req: AuthRequest, res) => {
     const platform = resolveMetaWhatsAppPlatformConfig(env);
@@ -593,6 +973,41 @@ export function createWhatsAppRouter(deps: WhatsAppRouterDeps = {}): Router {
       return res.status(500).json({ error: 'Failed to send test WhatsApp message.' });
     }
   });
+
+  router.post(
+    '/send-tenant-message',
+    authenticate,
+    requireRole('OWNER', 'MANAGER'),
+    async (req: AuthRequest, res) => {
+      const parsed = manualTenantMessageSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({
+          error: parsed.error.issues[0]?.message || 'Invalid WhatsApp message request.',
+        });
+      }
+      try {
+        const result = await sendManualTenantMessage({
+          organizationId: req.user!.organizationId,
+          actorUser: req.user!,
+          tenantId: parsed.data.tenantId,
+          messageType: parsed.data.messageType,
+          ...(parsed.data.invoiceId !== undefined ? { invoiceId: parsed.data.invoiceId } : {}),
+          ...(parsed.data.paymentId !== undefined ? { paymentId: parsed.data.paymentId } : {}),
+          env,
+          now: getNow(),
+        });
+        return res.status(result.httpStatus).json(result);
+      } catch (err) {
+        logServerError('whatsapp.manual_tenant_message_failed', err, {
+          req,
+          res,
+          actorId: req.user?.id,
+          organizationId: req.user?.organizationId,
+        });
+        return res.status(500).json({ error: 'Failed to send manual WhatsApp message.' });
+      }
+    }
+  );
 
   return router;
 }

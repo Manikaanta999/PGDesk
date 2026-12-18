@@ -132,6 +132,7 @@ export const createTenantSchema = z
     monthlyRent: z.coerce.number().int().min(1000).max(200000),
     securityDeposit: z.coerce.number().int().min(0).max(500000),
     generateJoiningInvoice: z.boolean().default(true),
+    sendWhatsappWelcome: z.boolean().default(true),
     enquiryId: z.coerce.number().int().positive().optional().nullable(),
     idempotencyKey: z.string().trim().min(8).max(120),
   })

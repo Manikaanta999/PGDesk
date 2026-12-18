@@ -9,6 +9,7 @@ import {
   IndianRupee,
   Link2,
   LogOut,
+  MessageCircle,
   MoveRight,
   Pencil,
   ShieldCheck,
@@ -18,6 +19,7 @@ import {
 import { AddHistoricalStayModal } from '../../components/tenants/AddHistoricalStayModal';
 import { RecordPaymentModal, type RecordPaymentSubmitPayload } from '../../components/billing/RecordPaymentModal';
 import { WhatsappReceiptBadge, type WhatsappReceiptInfo } from '../../components/billing/WhatsappReceiptBadge';
+import { SendManualWhatsappModal, type ManualWhatsappTarget } from '../../components/whatsapp/SendManualWhatsappModal';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { AccessibleModal } from '../../components/ui/AccessibleModal';
 import { useAuth } from '../../context/AuthContext';
@@ -159,6 +161,7 @@ export function TenantDetailPage() {
   } | null>(null);
   const [savingPayment, setSavingPayment] = useState(false);
   const [retryingReceiptId, setRetryingReceiptId] = useState<number | null>(null);
+  const [whatsappTarget, setWhatsappTarget] = useState<ManualWhatsappTarget | null>(null);
   const [editForm, setEditForm] = useState({
     name: '',
     phone: '',
@@ -603,6 +606,24 @@ export function TenantDetailPage() {
             <Pencil className="h-3.5 w-3.5" />
             <span>Edit Student</span>
           </button>
+          {tenant.status !== 'LEFT' && tenant.recordSource !== 'HISTORICAL_IMPORT' && (
+            <button
+              type="button"
+              onClick={() =>
+                setWhatsappTarget({
+                  tenantId: tenant.id,
+                  tenantName: tenant.name,
+                  phone: tenant.phone,
+                  whatsappOptedOut: Boolean(tenant.whatsappNotificationOptOutAt),
+                  defaultType: 'RENT_REMINDER',
+                })
+              }
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              <MessageCircle className="h-3.5 w-3.5 text-[#065F46] dark:text-emerald-400" />
+              <span>Send WhatsApp</span>
+            </button>
+          )}
           {tenant.status !== 'LEFT' && tenant.recordSource !== 'HISTORICAL_IMPORT' && (
             <button
               type="button"
@@ -1623,6 +1644,13 @@ export function TenantDetailPage() {
             showToast(msg);
             await loadDetail();
           }}
+        />
+      )}
+      {whatsappTarget && (
+        <SendManualWhatsappModal
+          target={whatsappTarget}
+          onClose={() => setWhatsappTarget(null)}
+          onSent={() => void loadDetail()}
         />
       )}
     </DashboardLayout>

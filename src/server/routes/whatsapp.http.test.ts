@@ -32,6 +32,7 @@ async function startWhatsAppApp(options: {
   sendTemplate?: WhatsAppRouterDeps['sendTemplate'];
   getQuotaSnapshot?: WhatsAppRouterDeps['getQuotaSnapshot'];
   consumeTestMessageQuota?: WhatsAppRouterDeps['consumeTestMessageQuota'];
+  sendManualTenantMessage?: WhatsAppRouterDeps['sendManualTenantMessage'];
   now?: WhatsAppRouterDeps['now'];
 }) {
   if (activeServer) {
@@ -70,6 +71,7 @@ async function startWhatsAppApp(options: {
       now: options.now,
       getQuotaSnapshot: options.getQuotaSnapshot,
       consumeTestMessageQuota: options.consumeTestMessageQuota,
+      sendManualTenantMessage: options.sendManualTenantMessage,
     })
   );
 
@@ -293,4 +295,100 @@ test('Central WhatsApp router retires Embedded Signup, reports 150 free allowanc
   assert.equal(jsonJanFirst.free_messages_used, 1);
   assert.equal(jsonJanFirst.free_messages_remaining, 149);
   assert.equal(providerCalls, 3);
+});
+
+test('POST /api/whatsapp/send-tenant-message enforces auth, roles, validation, and returns manual send & recharge-gate status', async () => {
+  const calls: Array<{ organizationId: number; role: string; tenantId: number; messageType: string; invoiceId?: number }> = [];
+  let mode: 'SENT' | 'BLOCKED' = 'SENT';
+
+  const baseUrl = await startWhatsAppApp({
+    sendManualTenantMessage: async (params) => {
+      calls.push({
+        organizationId: params.organizationId,
+        role: params.actorUser.role,
+        tenantId: params.tenantId,
+        messageType: params.messageType,
+        invoiceId: params.invoiceId,
+      });
+      if (mode === 'BLOCKED') {
+        return {
+          httpStatus: 402,
+          ok: false,
+          status: 'BLOCKED',
+          code: 'FREE_QUOTA_EXHAUSTED_RECHARGE_REQUIRED',
+          error: 'Free monthly quota exhausted. Please recharge your wallet.',
+          rechargeRequired: true,
+          free_messages_total: 150,
+          free_messages_used: 150,
+          free_messages_remaining: 0,
+        };
+      }
+      return {
+        httpStatus: 200,
+        ok: true,
+        status: 'SENT',
+        providerMessageId: 'wamid.manual.123',
+        outboxId: 88,
+        rechargeRequired: false,
+        free_messages_total: 150,
+        free_messages_used: 3,
+        free_messages_remaining: 147,
+      };
+    },
+  });
+
+  // Unauthenticated -> 401
+  const unauth = await fetch(`${baseUrl}/api/whatsapp/send-tenant-message`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ tenantId: 12, messageType: 'RENT_REMINDER' }),
+  });
+  assert.equal(unauth.status, 401);
+
+  // TENANT -> 403
+  const forbidden = await fetch(`${baseUrl}/api/whatsapp/send-tenant-message`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-test-role': 'TENANT', 'x-test-org': '10' },
+    body: JSON.stringify({ tenantId: 12, messageType: 'RENT_REMINDER' }),
+  });
+  assert.equal(forbidden.status, 403);
+
+  // Invalid messageType -> 400
+  const invalid = await fetch(`${baseUrl}/api/whatsapp/send-tenant-message`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-test-role': 'OWNER', 'x-test-org': '10' },
+    body: JSON.stringify({ tenantId: 12, messageType: 'INVALID_TYPE' }),
+  });
+  assert.equal(invalid.status, 400);
+
+  // MANAGER sends manual RENT_REMINDER -> 200 SENT
+  const sentRes = await fetch(`${baseUrl}/api/whatsapp/send-tenant-message`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-test-role': 'MANAGER', 'x-test-org': '22' },
+    body: JSON.stringify({ tenantId: 45, messageType: 'RENT_REMINDER', invoiceId: 901 }),
+  });
+  assert.equal(sentRes.status, 200);
+  const sentJson = await sentRes.json();
+  assert.equal(sentJson.ok, true);
+  assert.equal(sentJson.status, 'SENT');
+  assert.equal(sentJson.free_messages_remaining, 147);
+  assert.deepEqual(calls[0], {
+    organizationId: 22,
+    role: 'MANAGER',
+    tenantId: 45,
+    messageType: 'RENT_REMINDER',
+    invoiceId: 901,
+  });
+
+  // Exhausted quota -> 402 rechargeRequired
+  mode = 'BLOCKED';
+  const blockedRes = await fetch(`${baseUrl}/api/whatsapp/send-tenant-message`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-test-role': 'OWNER', 'x-test-org': '22' },
+    body: JSON.stringify({ tenantId: 45, messageType: 'PAYMENT_RECEIPT' }),
+  });
+  assert.equal(blockedRes.status, 402);
+  const blockedJson = await blockedRes.json();
+  assert.equal(blockedJson.rechargeRequired, true);
+  assert.equal(blockedJson.code, 'FREE_QUOTA_EXHAUSTED_RECHARGE_REQUIRED');
 });

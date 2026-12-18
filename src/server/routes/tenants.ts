@@ -43,6 +43,7 @@ import {
   updateHistoricalStaySchema,
 } from '../historicalLogbookPolicy.ts';
 import { enqueueOutboxNotificationSafe } from '../transactionalOutbox.ts';
+import { processNotificationOutbox } from '../notifications.ts';
 import { logServerError } from '../safeLogger.ts';
 
 class AdmissionHttpError extends Error {
@@ -250,6 +251,8 @@ tenantsRouter.get('/', requireAuth, requireRole('OWNER', 'MANAGER'), async (req:
 export function createAdmitTenantHandler(deps: HistoricalStayHandlersDeps = {}) {
   const database = deps.database ?? db;
   const auditWriter = deps.auditWriter ?? recordAuditTx;
+  const enqueueOutbox = deps.enqueueOutbox ?? enqueueOutboxNotificationSafe;
+  const processOutboxFn = deps.processOutbox ?? processNotificationOutbox;
 
   return async (req: AuthRequest, res: any) => {
   try {
@@ -460,6 +463,8 @@ export function createAdmitTenantHandler(deps: HistoricalStayHandlersDeps = {}) 
         );
       }
 
+      const now = new Date();
+      const enableWhatsapp = data.sendWhatsappWelcome !== false;
       const [tenant] = await tx
         .insert(schema.tenants)
         .values({
@@ -483,6 +488,9 @@ export function createAdmitTenantHandler(deps: HistoricalStayHandlersDeps = {}) 
           monthlyRent: data.monthlyRent,
           securityDeposit: data.securityDeposit,
           depositStatus: 'HELD',
+          whatsappNotificationConsent: enableWhatsapp,
+          whatsappNotificationConsentAt: enableWhatsapp ? now : null,
+          whatsappNotificationOptOutAt: null,
         })
         .returning();
 
@@ -591,30 +599,120 @@ export function createAdmitTenantHandler(deps: HistoricalStayHandlersDeps = {}) 
       return { tenant, bed, invoice: createdInvoice, payment: null, idempotentReplay: false };
     });
 
-    if (!result.idempotentReplay && !deps.database) {
-      const [propRow] = await db
-        .select({ name: schema.properties.name })
-        .from(schema.properties)
-        .where(eq(schema.properties.id, result.tenant.propertyId))
-        .limit(1);
-      const propName = propRow?.name || 'Your Hostel';
-      const roomLabel = result.bed.bedLabel;
+    let whatsappWelcome: {
+      enabled: boolean;
+      status: 'SENT' | 'QUEUED' | 'FAILED' | 'SKIPPED' | 'NOT_SENT';
+      outboxId: number | null;
+      reason: string | null;
+      canRetry: boolean;
+    } = {
+      enabled: data.sendWhatsappWelcome !== false,
+      status: 'NOT_SENT',
+      outboxId: null,
+      reason:
+        data.sendWhatsappWelcome === false
+          ? 'WhatsApp welcome message was unchecked during admission.'
+          : null,
+      canRetry: Boolean(result.tenant.phone && !result.tenant.whatsappNotificationOptOutAt),
+    };
+
+    if (!result.idempotentReplay && (!deps.database || deps.enqueueOutbox || deps.processOutbox)) {
       const baseKey = `tenant-admit:${result.tenant.id}`;
-      if (result.tenant.phone && result.tenant.whatsappNotificationConsent && !result.tenant.whatsappNotificationOptOutAt) {
-        await enqueueOutboxNotificationSafe({
+      const waIdempotencyKey = `${baseKey}:wa`;
+      if (data.sendWhatsappWelcome !== false && result.tenant.phone && result.tenant.whatsappNotificationConsent && !result.tenant.whatsappNotificationOptOutAt) {
+        let propName = 'Your Hostel';
+        let roomLabel = result.bed.bedLabel;
+        if (!deps.database) {
+          const [[propRow], [roomRow]] = await Promise.all([
+            db
+              .select({ name: schema.properties.name })
+              .from(schema.properties)
+              .where(eq(schema.properties.id, result.tenant.propertyId))
+              .limit(1),
+            db
+              .select({ roomNumber: schema.rooms.roomNumber })
+              .from(schema.rooms)
+              .where(eq(schema.rooms.id, result.bed.roomId))
+              .limit(1),
+          ]);
+          if (propRow?.name) propName = propRow.name;
+          if (roomRow?.roomNumber) roomLabel = `Room ${roomRow.roomNumber} · ${result.bed.bedLabel}`;
+        }
+
+        const outboxId = await enqueueOutbox({
           organizationId: user.organizationId,
           propertyId: result.tenant.propertyId,
           tenantId: result.tenant.id,
           channel: 'WHATSAPP',
           notificationType: 'TENANT_ADMISSION',
-          idempotencyKey: `${baseKey}:wa`,
+          idempotencyKey: waIdempotencyKey,
           payloadJson: {
             recipient: result.tenant.phone,
+            propertyName: propName,
             tenantName: result.tenant.name,
             roomLabel,
             joinDate: result.tenant.joinDate,
           },
         });
+
+        if (outboxId !== null) {
+          try {
+            await processOutboxFn(undefined, new Date(), 5);
+          } catch (dispatchErr) {
+            logServerError('tenants.admission_whatsapp_dispatch_failed', dispatchErr, {
+              req,
+              actorId: user.id,
+              organizationId: user.organizationId,
+              context: { tenantId: result.tenant.id, outboxId },
+            });
+          }
+
+          let outboxRow: {
+            id: number;
+            idempotencyKey: string;
+            status: string;
+            lastError: string | null;
+          } | null = null;
+          if (deps.outboxRowLoader) {
+            outboxRow = await deps.outboxRowLoader({
+              organizationId: user.organizationId,
+              idempotencyKey: waIdempotencyKey,
+            });
+          } else if (!deps.database) {
+            const [row] = await db
+              .select({
+                id: schema.notificationOutbox.id,
+                idempotencyKey: schema.notificationOutbox.idempotencyKey,
+                status: schema.notificationOutbox.status,
+                lastError: schema.notificationOutbox.lastError,
+              })
+              .from(schema.notificationOutbox)
+              .where(
+                and(
+                  eq(schema.notificationOutbox.organizationId, user.organizationId),
+                  eq(schema.notificationOutbox.idempotencyKey, waIdempotencyKey)
+                )
+              )
+              .limit(1);
+            outboxRow = row ?? null;
+          }
+
+          const rawStatus = (outboxRow?.status ?? 'PENDING').toUpperCase();
+          whatsappWelcome = {
+            enabled: true,
+            status:
+              rawStatus === 'SENT' || rawStatus === 'DELIVERED' || rawStatus === 'READ'
+                ? 'SENT'
+                : rawStatus === 'FAILED'
+                  ? 'FAILED'
+                  : rawStatus === 'SKIPPED'
+                    ? 'SKIPPED'
+                    : 'QUEUED',
+            outboxId: outboxRow?.id ?? outboxId,
+            reason: outboxRow?.lastError ?? null,
+            canRetry: rawStatus !== 'SENT' && rawStatus !== 'DELIVERED' && rawStatus !== 'READ',
+          };
+        }
       }
     }
 
@@ -622,6 +720,7 @@ export function createAdmitTenantHandler(deps: HistoricalStayHandlersDeps = {}) 
       tenant: result.tenant,
       invoice: result.invoice,
       payment: result.payment,
+      whatsappWelcome,
       idempotentReplay: result.idempotentReplay,
     });
   } catch (err: any) {
@@ -642,6 +741,12 @@ tenantsRouter.post('/', requireAuth, requireRole('OWNER', 'MANAGER'), createAdmi
 export interface HistoricalStayHandlersDeps {
   database?: typeof db;
   auditWriter?: typeof recordAuditTx;
+  enqueueOutbox?: typeof enqueueOutboxNotificationSafe;
+  processOutbox?: typeof processNotificationOutbox;
+  outboxRowLoader?: (params: {
+    organizationId: number;
+    idempotencyKey: string;
+  }) => Promise<{ id: number; idempotencyKey: string; status: string; lastError: string | null } | null>;
 }
 
 export function createHistoricalStayHandlers(deps: HistoricalStayHandlersDeps = {}) {

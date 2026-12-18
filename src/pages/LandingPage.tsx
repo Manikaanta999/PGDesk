@@ -40,6 +40,7 @@ import {
 } from '../data/seoSchemas';
 import { apiFetch } from '../lib/api';
 import { formatINR } from '../lib/format';
+import { resolveHostelPhotoSrc } from '../lib/hostelPhotos';
 import { useRevealOnScroll } from '../lib/useRevealOnScroll';
 import { parseDemoVideoSource } from '../lib/videoConfig';
 
@@ -369,7 +370,7 @@ export function LandingPage() {
               </div>
 
               {/* Primary & Secondary CTAs */}
-              <div className="mt-7 flex flex-wrap items-center gap-3">
+              <div className="mt-7 flex flex-wrap items-center gap-2.5">
                 {user ? (
                   <>
                     <button
@@ -383,10 +384,10 @@ export function LandingPage() {
                               : '/dashboard'
                         )
                       }
-                      className="pg-btn-primary min-h-[48px] px-6 py-3 text-sm sm:text-base"
+                      className="pg-btn-primary min-h-[46px] px-5 py-2.5 text-sm whitespace-nowrap"
                     >
                       <span>Open Dashboard</span>
-                      <ArrowRight className="h-4 w-4" />
+                      <ArrowRight className="h-4 w-4 shrink-0" />
                     </button>
                     <button
                       type="button"
@@ -394,19 +395,19 @@ export function LandingPage() {
                         await logout();
                         showToast('Logged out successfully');
                       }}
-                      className="pg-btn-secondary min-h-[48px] px-5 py-3 text-sm"
+                      className="pg-btn-secondary min-h-[46px] max-w-[220px] px-4 py-2.5 text-sm whitespace-nowrap"
                     >
-                      Logout ({user.name})
+                      <span className="truncate">Logout ({user.name.trim()})</span>
                     </button>
                   </>
                 ) : audience === 'RESIDENT' ? (
                   <>
-                    <Link to="/login" className="pg-btn-primary min-h-[48px] px-6 py-3 text-sm sm:text-base">
+                    <Link to="/login" className="pg-btn-primary min-h-[46px] px-5 py-2.5 text-sm whitespace-nowrap">
                       <span>Open Student Portal</span>
-                      <ArrowRight className="h-4 w-4" />
+                      <ArrowRight className="h-4 w-4 shrink-0" />
                     </Link>
-                    <Link to="/hostels" className="pg-btn-secondary min-h-[48px] px-5 py-3 text-sm">
-                      <Search className="h-4 w-4 text-[#10B981]" />
+                    <Link to="/hostels" className="pg-btn-secondary min-h-[46px] px-4 py-2.5 text-sm whitespace-nowrap">
+                      <Search className="h-4 w-4 shrink-0 text-[#10B981]" />
                       <span>Browse Verified Hostels</span>
                     </Link>
                   </>
@@ -414,17 +415,17 @@ export function LandingPage() {
                   <>
                     <a
                       href="#request-demo"
-                      className="pg-btn-primary min-h-[48px] px-6 py-3 text-sm sm:text-base"
+                      className="pg-btn-primary min-h-[46px] px-5 py-2.5 text-sm whitespace-nowrap"
                     >
                       <span>Request Free Demo</span>
-                      <ArrowRight className="h-4 w-4" />
+                      <ArrowRight className="h-4 w-4 shrink-0" />
                     </a>
                     <button
                       type="button"
                       onClick={handleLaunchTour}
-                      className="pg-btn-secondary min-h-[48px] px-5 py-3 text-sm"
+                      className="pg-btn-secondary min-h-[46px] px-4 py-2.5 text-sm whitespace-nowrap"
                     >
-                      <Play className="h-4 w-4 text-[#10B981]" />
+                      <Play className="h-4 w-4 shrink-0 text-[#10B981]" />
                       <span>Interactive Tour</span>
                     </button>
                   </>
@@ -432,21 +433,21 @@ export function LandingPage() {
               </div>
 
               {/* Trust Micro-Pills */}
-              <div className="mt-6 flex flex-wrap items-center gap-2 text-xs font-semibold">
+              <div className="mt-5 flex flex-wrap items-center gap-2 text-[11px] font-semibold sm:text-xs">
                 <Link
                   to="/pilot"
-                  className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50/90 px-3 py-1 text-[#065F46] hover:bg-emerald-100 dark:border-emerald-900/60 dark:bg-emerald-950/60 dark:text-emerald-300"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50/90 px-2.5 py-1 text-[#065F46] whitespace-nowrap hover:bg-emerald-100 dark:border-emerald-900/60 dark:bg-emerald-950/60 dark:text-emerald-300"
                 >
-                  <span className="h-1.5 w-1.5 rounded-full bg-[#10B981]" />
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#10B981]" />
                   <span>30-Day Free Trial</span>
                 </Link>
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1 text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">
-                  <Lock className="h-3.5 w-3.5 text-[#065F46] dark:text-emerald-400" />
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-slate-700 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">
+                  <Lock className="h-3.5 w-3.5 shrink-0 text-[#065F46] dark:text-emerald-400" />
                   <span>Zero Paper Registers</span>
                 </span>
                 <Link
                   to="/te"
-                  className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1 text-slate-700 hover:border-emerald-500/40 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-slate-700 whitespace-nowrap hover:border-emerald-500/40 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
                 >
                   <span>Telugu Ready · తెలుగు</span>
                 </Link>
@@ -455,14 +456,6 @@ export function LandingPage() {
 
             {/* Right Column (~55%): Live Hostel Snapshot */}
             <div className="relative lg:col-span-7">
-              <div className="pg-float-slow pointer-events-none absolute -top-3.5 left-4 z-10 hidden items-center gap-2 rounded-full border border-emerald-200/90 bg-white/95 px-3 py-1.5 text-[11px] font-semibold text-[#065F46] shadow-md backdrop-blur-md sm:inline-flex dark:border-emerald-800/70 dark:bg-slate-900/90 dark:text-emerald-300">
-                <BedDouble className="h-3.5 w-3.5 text-[#10B981]" />
-                <span>Live Bed Map &amp; UPI Check</span>
-              </div>
-              <div className="pg-float-reverse pointer-events-none absolute -bottom-3.5 right-4 z-10 hidden items-center gap-2 rounded-full border border-slate-200/90 bg-white/95 px-3 py-1.5 text-[11px] font-semibold text-slate-800 shadow-md backdrop-blur-md sm:inline-flex dark:border-slate-700 dark:bg-slate-900/90 dark:text-slate-100">
-                <Smartphone className="h-3.5 w-3.5 text-[#065F46] dark:text-emerald-400" />
-                <span>Owner + Warden + Resident Portal</span>
-              </div>
               <div className="pg-animate-fade-up">
                 <HeroProductPreview />
               </div>
@@ -1051,11 +1044,11 @@ export function LandingPage() {
             </div>
 
             <div className="mt-8 grid gap-6 md:grid-cols-2 lg:grid-cols-3">
-              {listings.slice(0, 6).map((pg) => (
+              {listings.slice(0, 6).map((pg, idx) => (
                 <div key={pg.id} className="pg-card overflow-hidden">
                   <div className="aspect-16/9 w-full overflow-hidden bg-slate-100 dark:bg-slate-800">
                     <ImageWithFallback
-                      src={pg.photos[0]}
+                      src={resolveHostelPhotoSrc(pg.photos[0], idx)}
                       alt={`${pg.name} in ${pg.locality}, ${pg.city}`}
                       className="h-full w-full object-cover"
                       fallbackTitle={pg.name}

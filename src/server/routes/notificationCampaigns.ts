@@ -3,17 +3,20 @@ import { and, asc, desc, eq } from 'drizzle-orm';
 import { db, schema } from '../../db/index.ts';
 import { AuthRequest, requireAuth, requireRole } from '../../middleware/auth.ts';
 import { confirmRentReminderCampaign, NotificationCampaignError, previewRentReminderCampaign } from '../notificationCampaignService.ts';
+import { processNotificationOutbox } from '../notifications.ts';
 import { logServerError } from '../safeLogger.ts';
 
 export interface NotificationCampaignRouterDeps {
   database?: typeof db;
   authenticate?: RequestHandler;
+  processOutbox?: typeof processNotificationOutbox;
 }
 
 export function createNotificationCampaignRouter(deps: NotificationCampaignRouterDeps = {}) {
   const router = Router();
   const database = deps.database ?? db;
   const authenticate = deps.authenticate ?? requireAuth;
+  const processOutbox = deps.processOutbox ?? processNotificationOutbox;
 
   router.use(authenticate, requireRole('OWNER'));
 
@@ -221,6 +224,25 @@ export function createNotificationCampaignRouter(deps: NotificationCampaignRoute
         campaignId,
         recipientSnapshotHash: hash,
       });
+      let dispatchSummary: {
+        processedCount: number;
+        sentCount: number;
+        failedCount: number;
+        skippedCount: number;
+      } | null = null;
+      if (!result.idempotentReplay && !deps.database) {
+        try {
+          const batchSize = Math.min(100, Math.max(10, result.campaign?.recipientCount ?? 50));
+          dispatchSummary = await processOutbox(undefined, new Date(), batchSize);
+        } catch (dispatchErr) {
+          logServerError('notification_campaigns.confirm_dispatch_failed', dispatchErr, {
+            req,
+            actorId: req.user?.id,
+            organizationId: req.user?.organizationId,
+            context: { campaignId },
+          });
+        }
+      }
       return res.status(result.idempotentReplay ? 200 : 202).json({
         campaign: {
           id: result.campaign?.id,
@@ -229,6 +251,7 @@ export function createNotificationCampaignRouter(deps: NotificationCampaignRoute
           customerChargePaise: String(result.campaign?.customerChargePaise ?? 0n),
           providerCostPaise: String(result.campaign?.providerCostPaise ?? 0n),
         },
+        dispatchSummary,
         idempotentReplay: result.idempotentReplay,
       });
     } catch (error) {
