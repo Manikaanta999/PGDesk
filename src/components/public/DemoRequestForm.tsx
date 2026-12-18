@@ -14,6 +14,13 @@ const CONTACT_OPTIONS = [
   { value: 'EMAIL', label: 'Email', icon: Mail },
 ] as const;
 
+const BED_SIZE_OPTIONS = [
+  { label: '1–30 Beds', value: '25' },
+  { label: '31–75 Beds', value: '60' },
+  { label: '76–150 Beds', value: '120' },
+  { label: '150+ Beds', value: '200' },
+] as const;
+
 export function DemoRequestForm({ embeddedInSplit = false }: DemoRequestFormProps) {
   const [form, setForm] = useState({
     hostelDetails: '',
@@ -164,9 +171,36 @@ export function DemoRequestForm({ embeddedInSplit = false }: DemoRequestFormProp
               className={input}
             />
             <span className="mt-1 block font-normal text-slate-500 dark:text-slate-400">
-              Enter the hostel name, then a comma, then the city.
+              Enter hostel name, comma, then city.
             </span>
           </label>
+          <div className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
+            <span>Hostel Size (Beds / Rooms)</span>
+            <div
+              role="group"
+              aria-label="Hostel beds size selector"
+              className="mt-1.5 grid grid-cols-2 gap-2"
+            >
+              {BED_SIZE_OPTIONS.map((opt) => {
+                const active = form.estimatedBedCount === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => update('estimatedBedCount', active ? '' : opt.value)}
+                    className={`min-h-[40px] rounded-xl border px-2.5 py-2 text-xs font-semibold transition-all ${
+                      active
+                        ? 'border-[#065F46] bg-[#065F46] text-white shadow-2xs'
+                        : 'border-slate-200 bg-[#FAFCFB] text-slate-700 hover:border-emerald-500/50 hover:text-[#065F46] dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
           <div className="sm:col-span-2">
             <button
               type="button"

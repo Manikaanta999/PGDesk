@@ -7,7 +7,7 @@ export function PricingCalculatorSection() {
   const [calcBilling, setCalcBilling] = useState<'MONTHLY' | 'ANNUAL'>('MONTHLY');
   const [calcHostels, setCalcHostels] = useState(1);
   const [calcBeds, setCalcBeds] = useState(50);
-  const [calcWhatsappMsgs, setCalcWhatsappMsgs] = useState(50);
+  const [calcWhatsappMsgs, setCalcWhatsappMsgs] = useState(150);
 
   const pricingEstimate = useMemo(() => {
     const propsCount = Math.max(1, Math.min(25, calcHostels));
@@ -25,20 +25,19 @@ export function PricingCalculatorSection() {
         ? Math.round(monthlySubtotal * (1 - annualDiscountPct / 100))
         : monthlySubtotal;
 
-    const emailWalletRupees = 0;
-    const whatsappWalletRupees = Number((Math.max(0, calcWhatsappMsgs) * 0.118).toFixed(2));
-    const totalNotificationsRupees = Number(whatsappWalletRupees.toFixed(2));
-    const combinedMonthlyRupees =
-      Math.round((effectiveMonthlySub + totalNotificationsRupees) * 100) / 100;
-    const perBedEffective = Number((effectiveMonthlySub / bedsCount).toFixed(2));
+    const freeMonthlyWhatsapp = 150;
+    const billableWhatsappMsgs = Math.max(0, calcWhatsappMsgs - freeMonthlyWhatsapp);
+    const whatsappWalletRupees = Math.round(billableWhatsappMsgs * 0.118);
+    const combinedMonthlyRupees = Math.round(effectiveMonthlySub + whatsappWalletRupees);
+    const perBedEffective = Math.max(1, Math.round(effectiveMonthlySub / bedsCount));
 
     return {
       monthlySubtotal,
       effectiveMonthlySub,
       annualDiscountPct,
-      emailWalletRupees,
+      freeMonthlyWhatsapp,
+      billableWhatsappMsgs,
       whatsappWalletRupees,
-      totalNotificationsRupees,
       combinedMonthlyRupees,
       perBedEffective,
       firstPropRupees,
@@ -183,10 +182,10 @@ export function PricingCalculatorSection() {
                   className="mt-3 w-full accent-[#065F46]"
                 />
                 <p className="mt-1 text-[11px] text-slate-500">
-                  Estimated ₹0.118/WhatsApp alert via wallet (In-app notifications free)
+                  150 free/mo included · then ₹0.118/WhatsApp alert via wallet
                 </p>
                 <p className="mt-1 text-[10px] leading-4 text-amber-700 dark:text-amber-300">
-                  This may vary according to Meta&apos;s current WhatsApp policies, pricing, and message category rules.
+                  Wallet debits apply only after your 150 monthly free alerts (IST reset). Meta rates &amp; rules may vary.
                 </p>
               </div>
 
@@ -228,17 +227,17 @@ export function PricingCalculatorSection() {
                 )}
                 <div className="flex items-center justify-between">
                   <span className="text-emerald-100/80">
-                    WhatsApp Wallet ({calcWhatsappMsgs} alerts)
+                    WhatsApp Wallet ({pricingEstimate.billableWhatsappMsgs > 0 ? `${pricingEstimate.billableWhatsappMsgs} paid after 150 free` : 'Covered by 150 free/mo'})
                   </span>
                   <span className="font-mono font-semibold text-white">
-                    ₹{pricingEstimate.whatsappWalletRupees.toFixed(2)}
+                    {formatINR(pricingEstimate.whatsappWalletRupees)}
                   </span>
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-emerald-100/80">
                     Account &amp; Security Emails (Resend)
                   </span>
-                  <span className="font-mono font-semibold text-white">₹0.00</span>
+                  <span className="font-mono font-semibold text-white">₹0</span>
                 </div>
               </div>
             </div>
@@ -249,13 +248,13 @@ export function PricingCalculatorSection() {
                   Estimated Total / Month
                 </span>
                 <span className="font-mono text-3xl font-extrabold text-white">
-                  ₹{pricingEstimate.combinedMonthlyRupees.toLocaleString('en-IN')}
+                  {formatINR(pricingEstimate.combinedMonthlyRupees)}
                 </span>
               </div>
               <p className="mt-1.5 text-xs text-emerald-200/80">
-                Effective software cost:{' '}
-                <strong className="text-white">₹{pricingEstimate.perBedEffective}/bed/month</strong> ·
-                In-App student alerts are always free.
+                30-Day Free Trial first · Effective{' '}
+                <strong className="text-white">~₹{pricingEstimate.perBedEffective}/bed/month</strong> ·
+                In-App alerts free.
               </p>
             </div>
           </div>

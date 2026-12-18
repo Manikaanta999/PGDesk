@@ -37,7 +37,7 @@ export function PublicNavbar({
   ];
 
   const ctaTarget = primaryCtaHref ?? (isHome ? '#request-demo' : '/#request-demo');
-  const ctaText = primaryCtaLabel ?? 'Request Demo';
+  const ctaText = primaryCtaLabel ?? 'Start Free';
 
   return (
     <header className="sticky top-0 z-50 w-full border-b border-slate-200/80 bg-white/90 backdrop-blur-md dark:border-slate-800 dark:bg-[#07111A]/90">

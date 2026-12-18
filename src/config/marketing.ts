@@ -1,6 +1,7 @@
 import demoVideoThumbnailImg from '../assets/images/demo_video_thumbnail_1794744352742.jpg';
 import heroHostelDevicesImg from '../assets/images/hero_hostel_devices_1794744350651.jpg';
-export { SUPPORT_CONTACT_CONFIG } from './supportContact';
+import { DEMO_VIDEO_SOURCE_CONFIG, SUPPORT_CONTACT_CONFIG } from './supportContact';
+export { SUPPORT_CONTACT_CONFIG };
 
 export const HERO_VISUAL_CONFIG = {
   imageUrl: heroHostelDevicesImg,
@@ -19,7 +20,7 @@ export const HERO_VISUAL_CONFIG = {
  * Leave `videoUrl: ''` to display the thumbnail + interactive walkthrough fallback without modifying the page component.
  */
 export const DEMO_VIDEO_CONFIG = {
-  videoUrl: '', // PLACEHOLDER: Add your real demo/advertisement video URL here
+  ...DEMO_VIDEO_SOURCE_CONFIG,
   thumbnailUrl: demoVideoThumbnailImg,
   thumbnailAlt: 'Hostel owner checking room occupancy and student rent records on PGMantra using laptop and mobile',
   heading: 'See How PGMantra Works',

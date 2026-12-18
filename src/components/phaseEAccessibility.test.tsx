@@ -40,6 +40,7 @@ import {
   RegisterVsSoftwareGuidePage,
 } from '../pages/BlogPages.tsx';
 import { CityOwnerLandingPage } from '../pages/CityOwnerLandingPage.tsx';
+import { LandingPage } from '../pages/LandingPage.tsx';
 import { PropertiesPage } from '../pages/dashboard/PropertiesPage.tsx';
 import { SettingsPage } from '../pages/dashboard/SettingsPage.tsx';
 import { SubscriptionBillingPage } from '../pages/dashboard/SubscriptionBillingPage.tsx';
@@ -1534,6 +1535,79 @@ test('WhatsAppIntegrationCard and NotificationBillingPage show central sender, 1
       assert.ok(text.includes('150 / month'));
       assert.ok(text.includes('150 / 0'));
       assert.ok(text.includes('Resets 1 Jan 2027 (IST)'));
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('Redesigned LandingPage supports audience switcher, 6-tab FeatureShowcaseSection, dual-audience proof band, and DemoRequestForm bed selector', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ properties: [] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })) as typeof fetch;
+
+  try {
+    await withMountedDom(async ({ container, clickEl, createTrackedRoot }) => {
+      const root = createTrackedRoot(container);
+      const publicAuth: AuthContextValue = { ...makeAuthValue(), user: null };
+      await act(async () => {
+        root.render(
+          <MemoryRouter initialEntries={['/']}>
+            <ToastProvider>
+              <LanguageProvider>
+                <AuthContext.Provider value={publicAuth}>
+                  <LandingPage />
+                </AuthContext.Provider>
+              </LanguageProvider>
+            </ToastProvider>
+          </MemoryRouter>
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      assert.equal(container.getElementsByTagName('H1').length, 1);
+      assert.ok(container.textContent.includes('Built for Owners & Wardens'));
+      assert.ok(container.textContent.includes('Built for Residents & Parents'));
+      assert.ok(container.textContent.includes('Hostel Owners'));
+      assert.ok(container.textContent.includes('Students & Parents'));
+
+      // Audience switcher tailors CTA and bullets cleanly
+      const residentTab = container
+        .getElementsByTagName('button')
+        .find((b) => b.getAttribute('role') === 'tab' && b.textContent.includes('Students & Parents'));
+      assert.ok(residentTab);
+      await clickEl(residentTab);
+      assert.ok(container.textContent.includes('Open Student Portal'));
+      assert.ok(container.textContent.includes('Browse Verified Hostels'));
+
+      // Interactive 6-tab FeatureShowcaseSection switches stages cleanly
+      const foodTab = container
+        .getElementsByTagName('button')
+        .find((b) => b.getAttribute('role') === 'tab' && b.textContent.includes('Mess/Food & Staff Register'));
+      assert.ok(foodTab);
+      await clickEl(foodTab);
+      assert.ok(container.textContent.includes('Warden & Cook Salaries'));
+
+      const upiQueueTab = container
+        .getElementsByTagName('button')
+        .find((b) => b.getAttribute('role') === 'tab' && b.textContent.includes('UPI Screenshot Queue'));
+      assert.ok(upiQueueTab);
+      await clickEl(upiQueueTab);
+      assert.ok(container.textContent.includes('Queued'));
+      assert.ok(container.textContent.includes('UPI Verified'));
+      assert.ok(container.textContent.includes('Receipt Sent'));
+
+      // Compact bottom DemoRequestForm includes Beds/Rooms size pills
+      const bedSizeBtn = container
+        .getElementsByTagName('button')
+        .find((b) => b.textContent.includes('31–75 Beds'));
+      assert.ok(bedSizeBtn);
+      await clickEl(bedSizeBtn);
+      assert.equal(bedSizeBtn.getAttribute('aria-pressed'), 'true');
     });
   } finally {
     globalThis.fetch = originalFetch;

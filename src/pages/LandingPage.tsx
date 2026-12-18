@@ -4,31 +4,31 @@ import {
   ArrowRight,
   ArrowUpRight,
   BedDouble,
+  Building2,
   Check,
   CheckCheck,
   ChevronLeft,
   ChevronRight,
-  ClipboardList,
-  IndianRupee,
   Lock,
   MapPin,
   MessageCircle,
   Play,
-  Receipt,
   Search,
   ShieldCheck,
+  Smartphone,
   Users,
   Wallet,
   X,
 } from 'lucide-react';
 import { DemoRequestForm } from '../components/public/DemoRequestForm';
+import { FeatureShowcaseSection } from '../components/public/FeatureShowcaseSection';
 import { HeroProductPreview } from '../components/public/HeroProductPreview';
 import { PricingCalculatorSection } from '../components/public/PricingCalculatorSection';
 import { PublicFooter } from '../components/public/PublicFooter';
 import { PublicNavbar } from '../components/public/PublicNavbar';
 import { SeoHead } from '../components/seo/SeoHead';
 import { ImageWithFallback } from '../components/ui/ImageWithFallback';
-import { DEMO_VIDEO_CONFIG, SUPPORT_CONTACT_CONFIG } from '../config/marketing';
+import { DEMO_VIDEO_SOURCE_CONFIG, SUPPORT_CONTACT_CONFIG } from '../config/supportContact';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useToast } from '../context/ToastContext';
@@ -40,6 +40,7 @@ import {
 } from '../data/seoSchemas';
 import { apiFetch } from '../lib/api';
 import { formatINR } from '../lib/format';
+import { useRevealOnScroll } from '../lib/useRevealOnScroll';
 import { parseDemoVideoSource } from '../lib/videoConfig';
 
 interface PublicPropertyCard {
@@ -59,16 +60,45 @@ interface PublicPropertyCard {
   maxRent: number;
 }
 
+type AudienceMode = 'OWNER' | 'RESIDENT';
+
+const AUDIENCE_HERO_COPY: Record<
+  AudienceMode,
+  {
+    subtitle: string;
+    bullets: string[];
+  }
+> = {
+  OWNER: {
+    subtitle:
+      'Manage vacant beds, UPI payment checks, WhatsApp rent alerts, food menus, and PDF receipts from one simple dashboard.',
+    bullets: [
+      'Spot empty & on-notice beds across every floor in seconds',
+      'Check student PhonePe/GPay screenshots & issue PDF receipts',
+      'Includes 150 free monthly WhatsApp reminders per hostel',
+    ],
+  },
+  RESIDENT: {
+    subtitle:
+      'Students and parents get live rent status, downloadable PDF receipts, weekly food menus, and photo repair tracking on mobile.',
+    bullets: [
+      'Upload UPI rent screenshots in 10 seconds — no warden follow-ups',
+      'Download official PDF rent receipts & check due dates anytime',
+      'Raise Wi-Fi or room repair tickets & read pinned hostel notices',
+    ],
+  },
+};
+
 const WALKTHROUGH_STEPS = [
   {
     step: 'Step 1 of 3',
-    title: 'Set Up Your Hostel, Floors & Beds',
+    title: 'Set Up Floors, Rooms & Beds',
     description:
-      'Create your building, add floors and rooms with per-bed rent, and see empty vs occupied beds live across every floor.',
+      'Add your building, floors, and per-bed rent tariffs, and view Vacant, Occupied, and Notice beds live across every room.',
     previewRows: [
       { left: 'Room 101 · Bed A', right: 'Occupied (Ramesh K.)', tone: 'text-slate-700 dark:text-slate-200' },
-      { left: 'Room 101 · Bed B', right: 'Empty Bed', tone: 'text-emerald-600 dark:text-emerald-400' },
-      { left: 'Room 102 · Bed A', right: 'On Notice (30 Nov)', tone: 'text-amber-600 dark:text-amber-400' },
+      { left: 'Room 101 · Bed B', right: 'Vacant', tone: 'text-emerald-600 dark:text-emerald-400' },
+      { left: 'Room 102 · Bed A', right: 'On Notice (31 Dec)', tone: 'text-amber-600 dark:text-amber-400' },
     ],
   },
   {
@@ -77,71 +107,50 @@ const WALKTHROUGH_STEPS = [
     description:
       'Save student phone numbers, guardian contacts, join dates, and masked Aadhaar/ID proofs securely in one searchable register.',
     previewRows: [
-      { left: 'Kiran Kumar · Room 101', right: 'ID Verified · Active', tone: 'text-emerald-600 dark:text-emerald-400' },
+      { left: 'Kiran Kumar · Room 101', right: 'KYC Encrypted', tone: 'text-emerald-600 dark:text-emerald-400' },
       { left: 'Sai Charan · Room 103', right: '98480 44556', tone: 'text-slate-700 dark:text-slate-200' },
       { left: 'Manoj Reddy · Room 104', right: 'Portal Invite Sent', tone: 'text-emerald-700 dark:text-emerald-300' },
     ],
   },
   {
     step: 'Step 3 of 3',
-    title: 'Collect Cash/UPI Rent & Send WhatsApp Alerts',
+    title: 'Verify UPI Rent & Send WhatsApp Receipts',
     description:
-      'Approve student UPI screenshots, issue sequential PDF rent receipts, track repair complaints, and notify defaulters on WhatsApp.',
+      'Approve student UPI screenshots in one queue, issue numbered PDF rent receipts, track repairs, and notify dues on WhatsApp.',
     previewRows: [
       { left: 'INV-2026-014 · Kiran', right: 'Paid ₹7,000 (UPI)', tone: 'text-emerald-600 dark:text-emerald-400' },
-      { left: 'INV-2026-015 · Suresh', right: 'WhatsApp Reminder Sent', tone: 'text-emerald-700 dark:text-emerald-300' },
+      { left: 'INV-2026-015 · Suresh', right: 'WhatsApp Sent', tone: 'text-emerald-700 dark:text-emerald-300' },
       { left: 'Room 102 · Fan Repair', right: 'Resolved', tone: 'text-slate-700 dark:text-slate-300' },
     ],
   },
 ];
 
-const HOW_TO_START_STEPS = [
-  {
-    number: '01',
-    title: 'Request Onboarding & Activate Account',
-    description:
-      'Submit the quick demo form below or accept your invitation link to set up your owner workspace in under 2 minutes.',
-  },
-  {
-    number: '02',
-    title: 'Add Floors, Rooms & Rent Rules',
-    description:
-      'Configure single, 2-sharing, 3-sharing, or dorm beds, due dates, UPI instructions, and optional GST receipt settings.',
-  },
-  {
-    number: '03',
-    title: 'Admit Residents & Track Daily Work',
-    description:
-      'Monitor vacant beds, student portal invites, UPI payment proofs, expenses, and WhatsApp rent alerts from phone or laptop.',
-  },
-];
-
 const PLAN_INCLUDED = [
   'Visual room & bed map across multiple hostels',
-  'Encrypted student Aadhaar/ID storage & resident portal',
-  'Automated monthly invoices & GST-ready PDF receipts',
-  'Cash & UPI proof approval queue + payment reversals audit',
-  'Expense ledger, monthly profit summary & CSV exports',
-  'Owner & Warden role controls + public /pg hostel listing page',
+  'Encrypted student Aadhaar/ID storage & Resident Portal',
+  'Monthly rent bills, UPI check queue & GST PDF receipts',
+  'Mess food menu, staff register & monthly P&L ledger',
+  '150 free monthly WhatsApp alerts via PGMantra sender',
+  'Owner & Warden role controls + public /pg listing page',
 ];
 
-const BENTO_BED_CELLS = [
-  { label: '101-A', state: 'OCCUPIED' as const },
-  { label: '101-B', state: 'OCCUPIED' as const },
-  { label: '102-A', state: 'VACANT' as const },
-  { label: '102-B', state: 'VACANT' as const },
-  { label: '201-A', state: 'OCCUPIED' as const },
-  { label: '201-B', state: 'NOTICE' as const },
-  { label: '202-A', state: 'OCCUPIED' as const },
-  { label: '202-B', state: 'VACANT' as const },
-];
+const WHATSAPP_PROGRESS_STEPS = [
+  { label: 'Queued', sub: '09:00 AM', color: 'text-slate-200', dot: 'bg-slate-400' },
+  { label: 'UPI Verified', sub: '09:02 AM', color: 'text-emerald-300', dot: 'bg-[#10B981]' },
+  { label: 'Receipt Sent', sub: '09:03 AM', color: 'text-sky-400', dot: 'bg-sky-400' },
+] as const;
 
 export function LandingPage() {
   const [listings, setListings] = useState<PublicPropertyCard[]>([]);
+  const [audience, setAudience] = useState<AudienceMode>('OWNER');
   const [videoActive, setVideoActive] = useState(false);
   const [walkthroughIndex, setWalkthroughIndex] = useState(0);
-  const [bedMatrixFilter, setBedMatrixFilter] = useState<'ALL' | 'VACANT' | 'NOTICE'>('ALL');
+  const [waStageIndex, setWaStageIndex] = useState(2);
   const [citySearch, setCitySearch] = useState('');
+
+  const proofReveal = useRevealOnScroll<HTMLElement>();
+  const citiesReveal = useRevealOnScroll<HTMLElement>();
+  const pricingReveal = useRevealOnScroll<HTMLElement>();
 
   const { logout, user } = useAuth();
   const { tHeading } = useLanguage();
@@ -156,8 +165,17 @@ export function LandingPage() {
   }, []);
 
   useEffect(() => {
+    const id = setInterval(() => {
+      setWaStageIndex((prev) => (prev + 1) % WHATSAPP_PROGRESS_STEPS.length);
+    }, 2200);
+    return () => clearInterval(id);
+  }, []);
+
+  useEffect(() => {
     const scrollToDemo =
-      location.hash === '#demo' || new URLSearchParams(location.search).get('scrollTo') === 'demo';
+      location.hash === '#demo' ||
+      location.hash === '#request-demo' ||
+      new URLSearchParams(location.search).get('scrollTo') === 'demo';
     if (!scrollToDemo) return;
 
     const frame = window.requestAnimationFrame(() => {
@@ -173,7 +191,7 @@ export function LandingPage() {
     return () => window.cancelAnimationFrame(frame);
   }, [location.hash, location.search]);
 
-  const parsedVideo = parseDemoVideoSource(DEMO_VIDEO_CONFIG.videoUrl);
+  const parsedVideo = parseDemoVideoSource(DEMO_VIDEO_SOURCE_CONFIG.videoUrl);
 
   const featuredApTsLocations = useMemo(
     () => SEO_LOCATIONS.filter((loc) => loc.priority <= 2),
@@ -214,23 +232,23 @@ export function LandingPage() {
     () => [
       {
         q: 'How does PGMantra pricing work for new hostels?',
-        a: 'Eligible new hostels start with guided onboarding and a free pilot or 30-day free trial so you can set up rooms, add residents, and test daily billing before paying subscription fees. Outbound WhatsApp and Email automation uses a transparent pay-as-you-go Message Wallet.',
+        a: 'Eligible new hostels start with a 30-day free trial and guided setup. Afterwards, Launch pricing is ₹50 per hostel plus ₹1 per occupied bed/month (min ₹99/mo), and includes 150 free monthly WhatsApp messages.',
       },
       {
         q: 'Do wardens or owners need computer training to use PGMantra?',
-        a: 'No. If your warden uses WhatsApp on a smartphone, they can run PGMantra. Screens are clear, mobile-first, and written in plain everyday English (with Telugu headings option).',
+        a: 'No. If your warden uses WhatsApp on a smartphone, they can run PGMantra. Screens use plain labels (Beds, UPI Check, Food Menu, Staff, Receipts) with an optional Telugu headings switch.',
       },
       {
-        q: 'How do automated WhatsApp rent reminders work?',
-        a: 'PGMantra sends templated rent reminders before the due date and for overdue invoices, tracks delivery status (Sent, Delivered, Read), and automatically respects resident STOP opt-out replies.',
+        q: 'How do automated WhatsApp rent reminders and receipts work?',
+        a: 'PGMantra sends due-date reminders and paid receipts automatically from PGMantra’s official WhatsApp sender (150 free monthly alerts included per hostel), tracks delivery & read ticks, and honors STOP opt-outs.',
       },
       {
         q: 'Can students upload UPI screenshots and download rent receipts?',
-        a: 'Yes. Each student can sign in to their Resident Portal to view their room details, upload UPI payment screenshots, download approved PDF rent receipts, raise repair complaints, and read hostel notices.',
+        a: 'Yes. Each resident signs in to /tenant to view their room & food menu, upload UPI screenshots, download approved PDF receipts, raise repair complaints, and read notices.',
       },
       {
         q: 'Are student mobile numbers and Aadhaar/ID copies secure?',
-        a: 'Yes. Uploaded ID proofs and payment files are encrypted server-side and isolated inside your hostel organization account. Students can only access their own records.',
+        a: 'Yes. Uploaded ID proofs and payment files are AES-256 encrypted server-side and strictly isolated inside each hostel organization.',
       },
       {
         q: 'Who can I contact for onboarding help?',
@@ -253,6 +271,7 @@ export function LandingPage() {
   }, [faqs]);
 
   const activeStep = WALKTHROUGH_STEPS[walkthroughIndex];
+  const audienceContent = AUDIENCE_HERO_COPY[audience];
 
   const handleLaunchTour = () => {
     setWalkthroughIndex(0);
@@ -270,8 +289,8 @@ export function LandingPage() {
   return (
     <div id="top" className="min-h-screen bg-[#FAFCFB] text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       <SeoHead
-        title="PGMantra — Smart Hostel & PG Management Software + Hostel Directory across India"
-        description="Manage beds, student KYC, Cash/UPI rent receipts, expenses, complaints, and WhatsApp reminders in one simple app. Built for Boys & Girls hostels in Guntur, Vijayawada, AP, TS & across India."
+        title="PGMantra — Hostel & PG Management Software + Hostel Directory across India"
+        description="Manage beds, UPI payment checks, student KYC, food menus, staff, and automated WhatsApp rent alerts in one simple app. Built for Indian Boys & Girls hostels."
         canonicalPath="/"
         alternates={[
           { hrefLang: 'en-IN', href: 'https://pgmantra.in/' },
@@ -282,36 +301,88 @@ export function LandingPage() {
         jsonLd={jsonLd}
       />
 
-      <PublicNavbar />
+      <PublicNavbar primaryCtaLabel="Start Free" primaryCtaHref="#request-demo" />
 
-      {/* Hero Section: Architectural Alabaster Canvas + Interactive Product Preview */}
-      <section className="pg-canvas-grid relative overflow-hidden border-b border-slate-200/80 pt-24 pb-16 lg:pt-28 sm:pb-24 dark:border-slate-800">
+      {/* 1. Balanced 2-Column Hero */}
+      <section className="pg-canvas-grid relative overflow-hidden border-b border-slate-200/80 pt-10 pb-14 sm:pt-14 sm:pb-20 dark:border-slate-800">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
           <div className="grid items-center gap-10 lg:grid-cols-12 lg:gap-12">
             {/* Left Column (~45%) */}
             <div className="lg:col-span-5">
-              <div className="inline-flex items-center gap-2 rounded-full border border-emerald-200/90 bg-white px-3.5 py-1.5 text-xs font-semibold text-[#065F46] shadow-2xs dark:border-emerald-900/70 dark:bg-slate-900 dark:text-emerald-300">
-                <span className="relative flex h-2 w-2">
-                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
-                  <span className="relative inline-flex h-2 w-2 rounded-full bg-[#10B981]" />
-                </span>
-                <span>Built for Indian Boys, Girls &amp; Co-Ed Hostels</span>
+              {/* Audience Switcher Pills */}
+              <div
+                role="tablist"
+                aria-label="Choose your PGMantra perspective"
+                className="inline-flex rounded-full border border-emerald-200/90 bg-white p-1 text-xs font-semibold shadow-2xs dark:border-emerald-900/70 dark:bg-slate-900"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={audience === 'OWNER'}
+                  onClick={() => setAudience('OWNER')}
+                  className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 transition-all duration-200 ${
+                    audience === 'OWNER'
+                      ? 'bg-[#065F46] text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+                  }`}
+                >
+                  <Building2 className="h-3.5 w-3.5" />
+                  <span>Hostel Owners</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={audience === 'RESIDENT'}
+                  onClick={() => setAudience('RESIDENT')}
+                  className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 transition-all duration-200 ${
+                    audience === 'RESIDENT'
+                      ? 'bg-[#065F46] text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+                  }`}
+                >
+                  <Users className="h-3.5 w-3.5" />
+                  <span>Students &amp; Parents</span>
+                </button>
               </div>
 
-              <h1 className="mt-5 font-display text-4xl font-extrabold tracking-[-0.03em] text-slate-900 text-balance sm:text-[2.85rem] sm:leading-[1.12] dark:text-white">
+              {/* Tight 2-Line H1 */}
+              <h1 className="mt-4 font-display text-3xl font-extrabold tracking-[-0.03em] text-slate-900 text-balance sm:text-[2.5rem] sm:leading-[1.13] dark:text-white">
                 {tHeading('heading.hero')}
               </h1>
 
-              <p className="mt-5 text-base leading-relaxed text-slate-600 sm:text-lg dark:text-slate-300">
-                See empty beds across floors, store server-encrypted KYC documents, approve student UPI proofs, and send automated WhatsApp rent alerts from one clean dashboard.
-              </p>
+              {/* Tailored 1-Sentence Value Prop + 3 Crisp Bullets */}
+              <div key={audience} className="pg-stage-enter mt-4">
+                <p className="text-base leading-relaxed text-slate-600 dark:text-slate-300">
+                  {audienceContent.subtitle}
+                </p>
 
-              <div className="mt-8 flex flex-wrap items-center gap-3">
+                <ul className="mt-4 space-y-2 text-xs font-medium text-slate-700 sm:text-sm dark:text-slate-300">
+                  {audienceContent.bullets.map((line) => (
+                    <li key={line} className="flex items-start gap-2">
+                      <span className="mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-[#065F46] dark:bg-emerald-950/70 dark:text-emerald-400">
+                        <Check className="h-3 w-3" />
+                      </span>
+                      <span>{line}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+
+              {/* Primary & Secondary CTAs */}
+              <div className="mt-7 flex flex-wrap items-center gap-3">
                 {user ? (
                   <>
                     <button
                       type="button"
-                      onClick={() => navigate(user.role === 'TENANT' ? '/tenant' : user.role === 'ADMIN' ? '/platform-admin' : '/dashboard')}
+                      onClick={() =>
+                        navigate(
+                          user.role === 'TENANT'
+                            ? '/tenant'
+                            : user.role === 'ADMIN'
+                              ? '/platform-admin'
+                              : '/dashboard'
+                        )
+                      }
                       className="pg-btn-primary min-h-[48px] px-6 py-3 text-sm sm:text-base"
                     >
                       <span>Open Dashboard</span>
@@ -323,10 +394,21 @@ export function LandingPage() {
                         await logout();
                         showToast('Logged out successfully');
                       }}
-                      className="inline-flex min-h-[48px] items-center rounded-xl border border-slate-200 bg-white px-5 py-3 text-sm font-semibold text-slate-800 shadow-2xs hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                      className="pg-btn-secondary min-h-[48px] px-5 py-3 text-sm"
                     >
                       Logout ({user.name})
                     </button>
+                  </>
+                ) : audience === 'RESIDENT' ? (
+                  <>
+                    <Link to="/login" className="pg-btn-primary min-h-[48px] px-6 py-3 text-sm sm:text-base">
+                      <span>Open Student Portal</span>
+                      <ArrowRight className="h-4 w-4" />
+                    </Link>
+                    <Link to="/hostels" className="pg-btn-secondary min-h-[48px] px-5 py-3 text-sm">
+                      <Search className="h-4 w-4 text-[#10B981]" />
+                      <span>Browse Verified Hostels</span>
+                    </Link>
                   </>
                 ) : (
                   <>
@@ -343,61 +425,43 @@ export function LandingPage() {
                       className="pg-btn-secondary min-h-[48px] px-5 py-3 text-sm"
                     >
                       <Play className="h-4 w-4 text-[#10B981]" />
-                      <span>Interactive Product Tour</span>
+                      <span>Interactive Tour</span>
                     </button>
                   </>
                 )}
               </div>
 
-              {/* Compact Trust Metric Bar */}
-              <div className="mt-8 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-slate-200/80 pt-5 text-xs font-semibold text-slate-600 dark:border-slate-800 dark:text-slate-400">
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="h-1.5 w-1.5 rounded-full bg-[#10B981]" />
-                  Zero Paper Registers
-                </span>
-                <span className="text-slate-300 dark:text-slate-700">·</span>
-                <span className="inline-flex items-center gap-1.5">
-                  <Lock className="h-3.5 w-3.5 text-[#065F46] dark:text-emerald-400" />
-                  Server-Encrypted KYC
-                </span>
-                <span className="text-slate-300 dark:text-slate-700">·</span>
-                <span className="inline-flex items-center gap-1.5">
-                  <MessageCircle className="h-3.5 w-3.5 text-[#10B981]" />
-                  Meta Verified WhatsApp
-                </span>
-              </div>
-
-              <div className="mt-4 flex flex-wrap items-center gap-2 text-xs">
+              {/* Trust Micro-Pills */}
+              <div className="mt-6 flex flex-wrap items-center gap-2 text-xs font-semibold">
                 <Link
                   to="/pilot"
-                  className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50/90 px-3 py-1 font-semibold text-[#065F46] hover:bg-emerald-100 dark:border-emerald-900/60 dark:bg-emerald-950/60 dark:text-emerald-300"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50/90 px-3 py-1 text-[#065F46] hover:bg-emerald-100 dark:border-emerald-900/60 dark:bg-emerald-950/60 dark:text-emerald-300"
                 >
-                  Free 30-Day Guntur &amp; Vijayawada Pilot
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#10B981]" />
+                  <span>30-Day Free Trial</span>
                 </Link>
-                <Link
-                  to="/tools"
-                  className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-3 py-1 font-semibold text-slate-700 hover:border-emerald-500/40 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
-                >
-                  Free Owner Tools
-                </Link>
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1 text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">
+                  <Lock className="h-3.5 w-3.5 text-[#065F46] dark:text-emerald-400" />
+                  <span>Zero Paper Registers</span>
+                </span>
                 <Link
                   to="/te"
-                  className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-3 py-1 font-semibold text-slate-700 hover:border-emerald-500/40 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1 text-slate-700 hover:border-emerald-500/40 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
                 >
-                  తెలుగు లో చూడండి
+                  <span>Telugu Ready · తెలుగు</span>
                 </Link>
               </div>
             </div>
 
-            {/* Right Column (~55%): Live Interactive Mini-App Widget + Floating Context Chips */}
+            {/* Right Column (~55%): Live Hostel Snapshot */}
             <div className="relative lg:col-span-7">
-              <div className="pg-float-slow pointer-events-none absolute -top-4 left-4 z-10 hidden items-center gap-2 rounded-full border border-emerald-200/90 bg-white/90 px-3 py-1.5 text-[11px] font-semibold text-[#065F46] shadow-md backdrop-blur-md sm:inline-flex dark:border-emerald-800/70 dark:bg-slate-900/90 dark:text-emerald-300">
+              <div className="pg-float-slow pointer-events-none absolute -top-3.5 left-4 z-10 hidden items-center gap-2 rounded-full border border-emerald-200/90 bg-white/95 px-3 py-1.5 text-[11px] font-semibold text-[#065F46] shadow-md backdrop-blur-md sm:inline-flex dark:border-emerald-800/70 dark:bg-slate-900/90 dark:text-emerald-300">
                 <BedDouble className="h-3.5 w-3.5 text-[#10B981]" />
-                <span>Floor &amp; Bed Map Live</span>
+                <span>Live Bed Map &amp; UPI Check</span>
               </div>
-              <div className="pg-float-reverse pointer-events-none absolute -bottom-4 right-4 z-10 hidden items-center gap-2 rounded-full border border-slate-200/90 bg-white/90 px-3 py-1.5 text-[11px] font-semibold text-slate-800 shadow-md backdrop-blur-md sm:inline-flex dark:border-slate-700 dark:bg-slate-900/90 dark:text-slate-100">
-                <Users className="h-3.5 w-3.5 text-[#065F46] dark:text-emerald-400" />
-                <span>Owner + Warden + Student Portal</span>
+              <div className="pg-float-reverse pointer-events-none absolute -bottom-3.5 right-4 z-10 hidden items-center gap-2 rounded-full border border-slate-200/90 bg-white/95 px-3 py-1.5 text-[11px] font-semibold text-slate-800 shadow-md backdrop-blur-md sm:inline-flex dark:border-slate-700 dark:bg-slate-900/90 dark:text-slate-100">
+                <Smartphone className="h-3.5 w-3.5 text-[#065F46] dark:text-emerald-400" />
+                <span>Owner + Warden + Resident Portal</span>
               </div>
               <div className="pg-animate-fade-up">
                 <HeroProductPreview />
@@ -407,290 +471,171 @@ export function LandingPage() {
         </div>
       </section>
 
-      {/* Bento Grid 2.0: Visual Management Features (Shown FIRST before Pricing) */}
-      <section id="features" className="scroll-mt-24 bg-white py-16 sm:py-24 dark:bg-slate-900/40">
+      {/* 2. Interactive 6-Workflow Feature Showcase */}
+      <FeatureShowcaseSection />
+
+      {/* 3. Dual-Audience Proof Band: Built for Owners vs Built for Residents & Parents */}
+      <section
+        id="who-it-helps"
+        ref={proofReveal.ref}
+        className={`border-t border-slate-200/80 bg-[#F8FAFC] py-16 sm:py-20 dark:border-slate-800 dark:bg-slate-950 ${proofReveal.revealClassName}`}
+      >
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-          <div className="flex flex-col justify-between gap-4 md:flex-row md:items-end">
-            <div className="max-w-2xl">
-              <p className="text-xs font-bold uppercase tracking-wider text-[#065F46] dark:text-emerald-400">
-                Complete Hostel Operations Suite
-              </p>
-              <h2 className="mt-2 font-display text-3xl font-bold tracking-tight text-slate-900 text-balance sm:text-4xl dark:text-white">
-                {tHeading('heading.featuresSection')}
-              </h2>
-              <p className="mt-3 text-base text-slate-600 dark:text-slate-400">
-                Built around daily hostel workflows — from live bed matrices and encrypted KYC to UPI verification, repairs, and monthly P&amp;L.
-              </p>
-            </div>
-            <Link
-              to="/hostels"
-              className="inline-flex min-h-[42px] shrink-0 items-center gap-1.5 rounded-full border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 transition-colors hover:border-emerald-500/40 hover:text-[#065F46] dark:border-slate-700 dark:text-slate-200"
-            >
-              <span>Explore Live Listings</span>
-              <ArrowUpRight className="h-3.5 w-3.5" />
-            </Link>
+          <div className="mx-auto max-w-2xl text-center">
+            <p className="text-xs font-bold uppercase tracking-wider text-[#065F46] dark:text-emerald-400">
+              One Connected System · Two Tailored Portals
+            </p>
+            <h2 className="mt-2 font-display text-3xl font-bold tracking-tight text-slate-900 sm:text-4xl dark:text-white">
+              Built for Hostel Owners &amp; Trusted by Residents
+            </h2>
+            <p className="mt-2 text-sm text-slate-600 sm:text-base dark:text-slate-400">
+              Every payment, bed status, and repair request stays synced between your hostel desk and your residents&apos; phones.
+            </p>
           </div>
 
-          <div className="mt-10 grid gap-5 md:grid-cols-3">
-            {/* 1. Large Card (Span 2 cols): Live Bed Map & Vacancy Control */}
-            <div className="pg-card flex flex-col justify-between p-6 md:col-span-2">
-              <div className="flex flex-wrap items-start justify-between gap-4">
-                <div className="max-w-lg">
-                  <div className="inline-flex h-11 w-11 items-center justify-center rounded-xl bg-emerald-50 text-[#065F46] dark:bg-emerald-950/70 dark:text-emerald-400">
-                    <BedDouble className="h-5 w-5" />
-                  </div>
-                  <h3 className="mt-4 font-display text-xl font-bold text-slate-900 dark:text-white">
-                    {tHeading('heading.featureRooms')}
-                  </h3>
-                  <p className="mt-1.5 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
-                    See vacant, occupied, and notice-period beds across floors in seconds instead of flipping through registers.
-                  </p>
-                </div>
-
-                {/* Interactive Filter Pills inside Bento Card */}
-                <div className="inline-flex rounded-full border border-slate-200 bg-[#FAFCFB] p-0.5 text-[11px] font-semibold dark:border-slate-700 dark:bg-slate-950">
-                  {(['ALL', 'VACANT', 'NOTICE'] as const).map((filter) => (
-                    <button
-                      key={filter}
-                      type="button"
-                      onClick={() => setBedMatrixFilter(filter)}
-                      className={`rounded-full px-3 py-1 transition-colors ${
-                        bedMatrixFilter === filter
-                          ? 'bg-[#065F46] text-white'
-                          : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
-                      }`}
-                    >
-                      {filter === 'ALL' ? 'All Beds' : filter === 'VACANT' ? 'Vacant' : 'Notice'}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="mt-6 rounded-2xl border border-slate-200/80 bg-[#FAFCFB] p-4 dark:border-slate-800 dark:bg-slate-950">
-                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-                  {BENTO_BED_CELLS.filter((cell) =>
-                    bedMatrixFilter === 'ALL' ? true : cell.state === bedMatrixFilter
-                  ).map((cell) => (
-                    <div
-                      key={cell.label}
-                      className={`flex items-center justify-between rounded-xl border px-3 py-2.5 text-xs font-semibold ${
-                        cell.state === 'VACANT'
-                          ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900/70 dark:bg-emerald-950/50 dark:text-emerald-300'
-                          : cell.state === 'NOTICE'
-                            ? 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900/70 dark:bg-amber-950/50 dark:text-amber-300'
-                            : 'border-slate-200 bg-white text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300'
-                      }`}
-                    >
-                      <span className="font-mono tabular-nums">{cell.label}</span>
-                      <span
-                        className={`h-2 w-2 rounded-full ${
-                          cell.state === 'VACANT'
-                            ? 'bg-[#10B981]'
-                            : cell.state === 'NOTICE'
-                              ? 'bg-amber-500'
-                              : 'bg-slate-400'
-                        }`}
-                      />
-                    </div>
-                  ))}
-                </div>
-                <div className="mt-3 flex flex-wrap items-center gap-4 text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="h-2 w-2 rounded-full bg-[#10B981]" /> Vacant
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="h-2 w-2 rounded-full bg-amber-500" /> Notice Period
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="h-2 w-2 rounded-full bg-slate-400" /> Occupied
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            {/* 2. Tall Card (Span 1 col, 2 rows): Monthly Rent, UPI Proofs & GST Receipts */}
-            <div className="pg-card flex flex-col justify-between p-6 md:row-span-2">
+          <div className="mt-10 grid gap-6 lg:grid-cols-2">
+            {/* Built for Owners */}
+            <div className="pg-card flex flex-col justify-between p-6 sm:p-8">
               <div>
-                <div className="inline-flex h-11 w-11 items-center justify-center rounded-xl bg-emerald-50 text-[#065F46] dark:bg-emerald-950/70 dark:text-emerald-400">
-                  <IndianRupee className="h-5 w-5" />
-                </div>
-                <h3 className="mt-4 font-display text-xl font-bold text-slate-900 dark:text-white">
-                  {tHeading('heading.featureRent')}
-                </h3>
-                <p className="mt-2 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
-                  Auto-generate monthly rent bills, review student UPI screenshots in one queue, reverse mistakes cleanly with full audit trails, and issue numbered GST PDF receipts.
-                </p>
-              </div>
-
-              {/* Stacked Receipt + UPI Queue Mock UI */}
-              <div className="mt-6 space-y-3">
-                <div className="rounded-2xl border border-emerald-200/90 bg-gradient-to-br from-emerald-50/70 to-white p-4 shadow-xs dark:border-emerald-900/60 dark:from-emerald-950/40 dark:to-slate-950">
-                  <div className="flex items-center justify-between">
-                    <span className="font-mono text-xs font-bold text-slate-900 tabular-nums dark:text-white">
-                      FY-26-27/041
+                <div className="flex items-center justify-between gap-3 border-b border-slate-100 pb-4 dark:border-slate-800">
+                  <div className="flex items-center gap-3">
+                    <span className="inline-flex h-11 w-11 items-center justify-center rounded-xl bg-[#065F46] text-white">
+                      <Building2 className="h-5 w-5" />
                     </span>
-                    <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-bold text-emerald-800 dark:bg-emerald-900/70 dark:text-emerald-300">
-                      PAID
+                    <div>
+                      <h3 className="font-display text-xl font-bold text-slate-900 dark:text-white">
+                        Built for Owners &amp; Wardens
+                      </h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Control beds, UPI collections, staff &amp; profit
+                      </p>
+                    </div>
+                  </div>
+                  <span className="rounded-full bg-emerald-100 px-2.5 py-1 text-[11px] font-bold text-[#065F46] dark:bg-emerald-950/70 dark:text-emerald-300">
+                    Owner Desk
+                  </span>
+                </div>
+
+                <ul className="mt-5 space-y-3 text-sm text-slate-700 dark:text-slate-300">
+                  <li className="flex items-center justify-between gap-3 rounded-xl border border-slate-100 bg-[#FAFCFB] px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-950">
+                    <span className="font-medium">Live Room &amp; Bed Availability</span>
+                    <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800 dark:bg-emerald-900/70 dark:text-emerald-300">
+                      Vacant
                     </span>
-                  </div>
-                  <p className="mt-2 font-mono text-2xl font-extrabold text-slate-900 tabular-nums dark:text-white">
-                    ₹7,000
-                  </p>
-                  <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
-                    Kiran Kumar · Room 101 · PDF Receipt Ready
-                  </p>
-                </div>
+                  </li>
+                  <li className="flex items-center justify-between gap-3 rounded-xl border border-slate-100 bg-[#FAFCFB] px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-950">
+                    <span className="font-medium">UPI Screenshot Check Queue</span>
+                    <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-800 dark:bg-amber-950/70 dark:text-amber-300">
+                      Pending
+                    </span>
+                  </li>
+                  <li className="flex items-center justify-between gap-3 rounded-xl border border-slate-100 bg-[#FAFCFB] px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-950">
+                    <span className="font-medium">Automated WhatsApp Overdue Follow-ups</span>
+                    <span className="rounded-full bg-rose-100 px-2.5 py-0.5 text-[11px] font-bold text-rose-800 dark:bg-rose-950/70 dark:text-rose-300">
+                      Overdue
+                    </span>
+                  </li>
+                  <li className="flex items-center justify-between gap-3 rounded-xl border border-slate-100 bg-[#FAFCFB] px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-950">
+                    <span className="font-medium">Numbered GST Receipts &amp; Monthly P&amp;L</span>
+                    <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800 dark:bg-emerald-900/70 dark:text-emerald-300">
+                      Paid
+                    </span>
+                  </li>
+                </ul>
+              </div>
 
-                <div className="rounded-2xl border border-slate-200 bg-[#FAFCFB] p-3.5 text-xs dark:border-slate-800 dark:bg-slate-950">
-                  <p className="font-semibold text-slate-500 uppercase tracking-wide text-[10px] dark:text-slate-400">
-                    UPI Verification Queue
-                  </p>
-                  <div className="mt-2.5 space-y-2 divide-y divide-slate-100 dark:divide-slate-800">
-                    <div className="flex items-center justify-between pt-1">
-                      <span className="font-medium text-slate-800 dark:text-slate-200">Suresh K. · Room 102</span>
-                      <span className="font-mono font-bold text-amber-700 tabular-nums dark:text-amber-400">₹6,500</span>
-                    </div>
-                    <div className="flex items-center justify-between pt-2">
-                      <span className="font-medium text-slate-800 dark:text-slate-200">Manoj R. · Room 103</span>
-                      <span className="font-mono font-bold text-rose-700 tabular-nums dark:text-rose-400">Overdue</span>
-                    </div>
-                  </div>
-                </div>
+              <div className="mt-6 flex items-center justify-between border-t border-slate-100 pt-4 text-xs dark:border-slate-800">
+                <span className="text-slate-500 dark:text-slate-400">Role-scoped Branch Warden login included</span>
+                <a href="#request-demo" className="font-bold text-[#065F46] hover:underline dark:text-emerald-400">
+                  Start 30-Day Free Trial →
+                </a>
               </div>
             </div>
 
-            {/* 3. Standard Card (Span 1 col): Encrypted Aadhaar KYC */}
-            <div className="pg-card flex flex-col justify-between p-6">
+            {/* Built for Residents & Parents */}
+            <div className="pg-card flex flex-col justify-between p-6 sm:p-8">
               <div>
-                <div className="inline-flex h-11 w-11 items-center justify-center rounded-xl bg-emerald-50 text-[#065F46] dark:bg-emerald-950/70 dark:text-emerald-400">
-                  <Users className="h-5 w-5" />
-                </div>
-                <h3 className="mt-4 font-display text-xl font-bold text-slate-900 dark:text-white">
-                  {tHeading('heading.featureStudents')}
-                </h3>
-                <p className="mt-2 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
-                  Store masked Aadhaar/ID proofs with AES-256 encryption, emergency parent contacts, and invite students to their Resident Portal.
-                </p>
-              </div>
-              <div className="mt-5 rounded-xl border border-slate-200 bg-[#FAFCFB] p-3.5 text-xs dark:border-slate-800 dark:bg-slate-950">
-                <div className="flex items-center justify-between border-b border-slate-100 pb-2 dark:border-slate-800">
-                  <span className="font-mono text-slate-500">XXXX-XXXX-4812</span>
-                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
-                    <Lock className="h-3 w-3" /> AES-256 Encrypted
+                <div className="flex items-center justify-between gap-3 border-b border-slate-100 pb-4 dark:border-slate-800">
+                  <div className="flex items-center gap-3">
+                    <span className="inline-flex h-11 w-11 items-center justify-center rounded-xl bg-slate-900 text-white dark:bg-slate-800">
+                      <Users className="h-5 w-5 text-[#10B981]" />
+                    </span>
+                    <div>
+                      <h3 className="font-display text-xl font-bold text-slate-900 dark:text-white">
+                        Built for Residents &amp; Parents
+                      </h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Clear rent ledger, receipts &amp; support from any phone
+                      </p>
+                    </div>
+                  </div>
+                  <span className="rounded-full bg-slate-200 px-2.5 py-1 text-[11px] font-bold text-slate-800 dark:bg-slate-800 dark:text-slate-200">
+                    Resident Portal
                   </span>
                 </div>
-                <div className="flex items-center justify-between pt-2">
-                  <span className="font-medium text-slate-700 dark:text-slate-300">Guardian Verified</span>
-                  <span className="font-mono text-slate-500 tabular-nums">+91 98480 XXXXX</span>
-                </div>
-              </div>
-            </div>
 
-            {/* 4. Standard Card (Span 1 col): Complaints & Warden Assignment */}
-            <div className="pg-card flex flex-col justify-between p-6">
-              <div>
-                <div className="inline-flex h-11 w-11 items-center justify-center rounded-xl bg-emerald-50 text-[#065F46] dark:bg-emerald-950/70 dark:text-emerald-400">
-                  <ClipboardList className="h-5 w-5" />
-                </div>
-                <h3 className="mt-4 font-display text-xl font-bold text-slate-900 dark:text-white">
-                  {tHeading('heading.featureComplaints')}
-                </h3>
-                <p className="mt-2 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
-                  Residents attach repair photos directly in their portal. Assign branch wardens, post reply notes, and broadcast pinned notices.
-                </p>
-              </div>
-              <div className="mt-5 rounded-xl border border-slate-200 bg-[#FAFCFB] p-3.5 text-xs dark:border-slate-800 dark:bg-slate-950">
-                <div className="flex items-center justify-between border-b border-slate-100 pb-2 dark:border-slate-800">
-                  <span className="font-medium text-slate-900 dark:text-white">Room 203 · Wi-Fi Router</span>
-                  <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800 dark:bg-amber-950/70 dark:text-amber-300">
-                    In Progress
-                  </span>
-                </div>
-                <div className="flex items-center justify-between pt-2">
-                  <span className="text-slate-500 dark:text-slate-400">Assigned: Ramesh Warden</span>
-                  <span className="font-semibold text-[#065F46] dark:text-emerald-400">Notice Board On</span>
-                </div>
-              </div>
-            </div>
-
-            {/* 5. Wide Card (Span 3 cols on lg or 2+1 cleanly): Income, Expenses & Net Profit + Multi-Hostel Control */}
-            <div className="pg-card grid gap-6 p-6 md:col-span-3 lg:grid-cols-12 lg:items-center">
-              <div className="lg:col-span-5">
-                <div className="flex items-center gap-2.5">
-                  <div className="inline-flex h-11 w-11 items-center justify-center rounded-xl bg-emerald-50 text-[#065F46] dark:bg-emerald-950/70 dark:text-emerald-400">
-                    <Receipt className="h-5 w-5" />
-                  </div>
-                  <div className="inline-flex h-11 w-11 items-center justify-center rounded-xl bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                    <ShieldCheck className="h-5 w-5" />
-                  </div>
-                </div>
-                <h3 className="mt-4 font-display text-xl font-bold text-slate-900 dark:text-white">
-                  Income, Expenses, Net Profit &amp; Multi-Hostel Roles
-                </h3>
-                <p className="mt-2 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
-                  Track kitchen groceries, electricity, water tankers, and staff salaries alongside rent collected — with strict Owner vs. Branch Warden permissions.
-                </p>
+                <ul className="mt-5 space-y-3 text-sm text-slate-700 dark:text-slate-300">
+                  <li className="flex items-center justify-between gap-3 rounded-xl border border-slate-100 bg-[#FAFCFB] px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-950">
+                    <span className="font-medium">Download Approved Rent PDF Receipts</span>
+                    <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800 dark:bg-emerald-900/70 dark:text-emerald-300">
+                      Paid
+                    </span>
+                  </li>
+                  <li className="flex items-center justify-between gap-3 rounded-xl border border-slate-100 bg-[#FAFCFB] px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-950">
+                    <span className="font-medium">Upload PhonePe / GPay UPI Proof</span>
+                    <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-800 dark:bg-amber-950/70 dark:text-amber-300">
+                      Pending
+                    </span>
+                  </li>
+                  <li className="flex items-center justify-between gap-3 rounded-xl border border-slate-100 bg-[#FAFCFB] px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-950">
+                    <span className="font-medium">Transparent Due Date &amp; Late Fee Alerts</span>
+                    <span className="rounded-full bg-rose-100 px-2.5 py-0.5 text-[11px] font-bold text-rose-800 dark:bg-rose-950/70 dark:text-rose-300">
+                      Overdue
+                    </span>
+                  </li>
+                  <li className="flex items-center justify-between gap-3 rounded-xl border border-slate-100 bg-[#FAFCFB] px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-950">
+                    <span className="font-medium">Weekly Mess Menu, Notices &amp; Repairs</span>
+                    <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800 dark:bg-emerald-900/70 dark:text-emerald-300">
+                      Verified
+                    </span>
+                  </li>
+                </ul>
               </div>
 
-              <div className="lg:col-span-7 rounded-2xl border border-slate-200 bg-[#FAFCFB] p-4 dark:border-slate-800 dark:bg-slate-950">
-                <div className="grid gap-3 sm:grid-cols-3">
-                  <div>
-                    <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Rent Collected</p>
-                    <p className="mt-0.5 font-mono text-lg font-extrabold text-slate-900 tabular-nums dark:text-white">
-                      ₹1,48,500
-                    </p>
-                    <div className="mt-2 h-2 w-full rounded-full bg-slate-200 dark:bg-slate-800">
-                      <div className="h-2 w-[88%] rounded-full bg-[#065F46]" />
-                    </div>
-                  </div>
-                  <div>
-                    <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Kitchen &amp; Power</p>
-                    <p className="mt-0.5 font-mono text-lg font-extrabold text-slate-700 tabular-nums dark:text-slate-200">
-                      ₹34,200
-                    </p>
-                    <div className="mt-2 h-2 w-full rounded-full bg-slate-200 dark:bg-slate-800">
-                      <div className="h-2 w-[26%] rounded-full bg-amber-500" />
-                    </div>
-                  </div>
-                  <div>
-                    <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Net Margin</p>
-                    <p className="mt-0.5 font-mono text-lg font-extrabold text-[#10B981] tabular-nums">
-                      +₹1,14,300
-                    </p>
-                    <p className="mt-1.5 text-[11px] font-semibold text-[#065F46] dark:text-emerald-400">
-                      Brodipet A · Owner + Warden Scoped
-                    </p>
-                  </div>
-                </div>
+              <div className="mt-6 flex items-center justify-between border-t border-slate-100 pt-4 text-xs dark:border-slate-800">
+                <span className="text-slate-500 dark:text-slate-400">Encrypted Aadhaar KYC &amp; zero cross-student leaks</span>
+                <Link to="/login" className="font-bold text-[#065F46] hover:underline dark:text-emerald-400">
+                  Open Resident Portal →
+                </Link>
               </div>
             </div>
           </div>
         </div>
       </section>
 
-      {/* High-Contrast Dark Forest WhatsApp Automation Section (#062822) */}
-      <section id="whatsapp" className="scroll-mt-24 border-y border-[#0F3D34] bg-[#062822] py-16 text-white sm:py-24">
+      {/* 4. Dark Forest WhatsApp Automation + Animated Status-Tick Progression */}
+      <section id="whatsapp" className="scroll-mt-24 border-y border-[#0F3D34] bg-[#062822] py-16 text-white sm:py-20">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
           <div className="grid items-center gap-10 lg:grid-cols-12">
             <div className="lg:col-span-6">
               <div className="inline-flex items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-950/60 px-3.5 py-1 text-xs font-semibold text-emerald-300">
                 <MessageCircle className="h-3.5 w-3.5 text-[#10B981]" />
-                <span>WhatsApp Business &amp; Email Automation</span>
+                <span>Central PGMantra WhatsApp · 150 Free / Month</span>
               </div>
               <h2 className="mt-4 font-display text-3xl font-bold tracking-tight text-white text-balance sm:text-4xl">
-                Send Polite Rent Reminders Automatically — With Delivery Proof
+                Automated Rent Reminders &amp; Instant Paid Receipts
               </h2>
               <p className="mt-3 text-base leading-relaxed text-emerald-100/80">
-                No awkward reminder calls on the 5th of every month. Connect your hostel&apos;s own WhatsApp Business number (including Coexistence) or use platform fallback, preview exact Message Wallet credits upfront, and watch live delivery receipts.
+                Every hostel gets 150 free monthly WhatsApp messages sent from PGMantra&apos;s verified business number — zero Meta API setup required, with live delivery tracking and STOP opt-out protection.
               </p>
 
-              <ul className="mt-6 space-y-3.5 text-sm text-emerald-50/90">
+              <ul className="mt-6 space-y-3 text-sm text-emerald-50/90">
                 <li className="flex items-start gap-3">
                   <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-emerald-500/20 text-[#10B981]">
                     <Check className="h-3.5 w-3.5" />
                   </span>
                   <span>
-                    <strong className="text-white">Upfront Cost Preview:</strong> Review exact recipient count and wallet credits before launching any bulk reminder run.
+                    <strong className="text-white">3-Day Due &amp; Overdue Alerts:</strong> Polite reminders with direct Resident Portal link.
                   </span>
                 </li>
                 <li className="flex items-start gap-3">
@@ -698,7 +643,7 @@ export function LandingPage() {
                     <Check className="h-3.5 w-3.5" />
                   </span>
                   <span>
-                    <strong className="text-white">Live Delivery Ticks:</strong> Track <span className="font-mono text-xs text-emerald-300">Sent → Delivered → Read</span> status for every resident.
+                    <strong className="text-white">Live Status-Tick Progression:</strong> Track <span className="font-mono text-xs text-emerald-300">Queued → UPI Verified → Receipt Sent</span> cleanly.
                   </span>
                 </li>
                 <li className="flex items-start gap-3">
@@ -706,7 +651,7 @@ export function LandingPage() {
                     <Check className="h-3.5 w-3.5" />
                   </span>
                   <span>
-                    <strong className="text-white">STOP Opt-Out Protection:</strong> Automatic opt-out handling plus Resend Email delivery backup.
+                    <strong className="text-white">Resets Monthly (IST):</strong> 150 fresh free messages on the 1st of every month, plus simple Razorpay wallet top-up if you need more.
                   </span>
                 </li>
               </ul>
@@ -721,7 +666,7 @@ export function LandingPage() {
                     </span>
                     <div>
                       <p className="font-display text-sm font-bold text-white">Sri Sai Boys Hostel · Official</p>
-                      <p className="text-xs text-emerald-300/80">Meta WhatsApp Cloud API · Verified</p>
+                      <p className="text-xs text-emerald-300/80">PGMantra Verified Sender</p>
                     </div>
                   </div>
                   <span className="rounded-full bg-emerald-500/15 px-3 py-1 text-[11px] font-semibold text-emerald-300">
@@ -733,35 +678,49 @@ export function LandingPage() {
                   <div className="max-w-md rounded-2xl rounded-tl-xs border border-slate-800 bg-[#1F2C34] p-4 text-sm">
                     <p className="text-xs font-semibold text-[#10B981]">Sri Sai Boys Hostel · Brodipet</p>
                     <p className="mt-1.5 leading-relaxed text-slate-100">
-                      Hello Suresh, your rent invoice <span className="font-mono font-semibold text-white">INV-26-048</span> of{' '}
-                      <span className="font-mono font-semibold tabular-nums text-white">₹6,500</span> for Room 102 is due on{' '}
-                      <strong>05 Dec 2026</strong>. Pay via UPI and upload your reference inside the Student Portal.
+                      Rent invoice <span className="font-mono font-semibold text-white">INV-26-048</span> of{' '}
+                      <span className="font-mono font-semibold tabular-nums text-white">₹6,500</span> for Room 102 is verified. Receipt <span className="font-mono text-white">RCPT-1042</span> is ready in your Resident Portal.
                     </p>
                     <div className="mt-2 flex items-center justify-end gap-1 text-[11px] text-sky-400">
-                      <span className="font-mono">09:05 AM</span>
+                      <span className="font-mono">09:03 AM</span>
                       <CheckCheck className="h-4 w-4" />
                     </div>
                   </div>
 
                   <div className="ml-auto max-w-xs rounded-2xl rounded-tr-xs bg-[#005C4B] p-3 text-xs text-emerald-50">
-                    Paid ₹6,500 on PhonePe and uploaded screenshot in Resident Portal!
+                    Received PDF receipt! Thank you sir.
                   </div>
                 </div>
 
-                {/* Delivery Status Timeline */}
+                {/* Animated Status-Tick Progression */}
                 <div className="mt-5 grid grid-cols-3 gap-2 border-t border-slate-800 pt-4 text-[11px]">
-                  <div className="rounded-xl bg-slate-900/80 px-3 py-2">
-                    <p className="font-mono text-slate-400">09:00 AM</p>
-                    <p className="mt-0.5 font-semibold text-slate-200">Queued</p>
-                  </div>
-                  <div className="rounded-xl bg-slate-900/80 px-3 py-2">
-                    <p className="font-mono text-slate-400">09:01 AM</p>
-                    <p className="mt-0.5 font-semibold text-emerald-300">✓✓ Delivered</p>
-                  </div>
-                  <div className="rounded-xl bg-slate-900/80 px-3 py-2">
-                    <p className="font-mono text-slate-400">09:05 AM</p>
-                    <p className="mt-0.5 font-semibold text-sky-400">✓✓ Read by Suresh</p>
-                  </div>
+                  {WHATSAPP_PROGRESS_STEPS.map((tick, idx) => {
+                    const active = idx <= waStageIndex;
+                    return (
+                      <button
+                        key={tick.label}
+                        type="button"
+                        onClick={() => setWaStageIndex(idx)}
+                        className={`rounded-xl border px-3 py-2 text-left transition-all duration-200 ${
+                          active
+                            ? 'border-emerald-500/40 bg-slate-900 text-white'
+                            : 'border-slate-800/80 bg-slate-900/40 text-slate-500'
+                        }`}
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={`h-2 w-2 rounded-full transition-colors ${
+                              active ? tick.dot : 'bg-slate-600'
+                            }`}
+                          />
+                          <span className="font-mono">{tick.sub}</span>
+                        </div>
+                        <p className={`mt-0.5 font-semibold ${active ? tick.color : 'text-slate-500'}`}>
+                          {tick.label}
+                        </p>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             </div>
@@ -769,178 +728,153 @@ export function LandingPage() {
         </div>
       </section>
 
-      {/* How It Works + Interactive Walkthrough */}
-      <section id="how-it-works" className="scroll-mt-24 bg-white py-16 sm:py-24 dark:bg-slate-900/40">
-        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-          <div className="max-w-2xl">
+      {/* 5. Interactive Walkthrough Section (Launchable via Hero "Interactive Tour") */}
+      <section id="demo-video" className="scroll-mt-24 bg-white py-14 sm:py-18 dark:bg-slate-900/40">
+        <div className="mx-auto max-w-5xl px-4 sm:px-6 lg:px-8">
+          <div className="text-center">
             <p className="text-xs font-bold uppercase tracking-wider text-[#065F46] dark:text-emerald-400">
-              Simple 3-Step Rollout
+              Guided 3-Step Setup
             </p>
-            <h2 className="mt-2 font-display text-3xl font-bold tracking-tight text-slate-900 sm:text-4xl dark:text-white">
-              {tHeading('heading.howItWorksSection')}
+            <h2 className="mt-2 font-display text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl dark:text-white">
+              {tHeading('heading.demoSection')}
             </h2>
-            <p className="mt-2 text-base text-slate-600 dark:text-slate-400">
-              Three practical steps to replace paper notebooks without disrupting daily hostel work.
+            <p className="mt-1.5 text-sm text-slate-600 sm:text-base dark:text-slate-400">
+              Step through floors, encrypted KYC admissions, and UPI rent receipts interactively — zero video buffering.
             </p>
           </div>
 
-          <div className="mt-10 grid gap-6 md:grid-cols-3">
-            {HOW_TO_START_STEPS.map((step) => (
-              <div key={step.number} className="pg-card p-6">
-                <div className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-[#065F46] font-mono text-sm font-bold text-white">
-                  {step.number}
+          <div className="mt-8 overflow-hidden rounded-3xl border border-[#0F3D34] bg-[#062822] shadow-xl">
+            <div className="relative min-h-[300px] w-full">
+              {!videoActive ? (
+                <div className="flex min-h-[300px] flex-col items-center justify-center p-6 text-center text-white sm:p-8">
+                  <div className="grid w-full max-w-3xl gap-3 sm:grid-cols-3">
+                    {WALKTHROUGH_STEPS.map((item, idx) => (
+                      <button
+                        key={item.step}
+                        type="button"
+                        onClick={() => {
+                          setWalkthroughIndex(idx);
+                          setVideoActive(true);
+                        }}
+                        className="rounded-2xl border border-[#0F3D34] bg-[#0B141A]/80 p-4 text-left transition-transform hover:-translate-y-0.5 hover:border-emerald-500/60"
+                      >
+                        <p className="font-mono text-[11px] text-emerald-300">STEP 0{idx + 1}</p>
+                        <p className="mt-1 font-display text-sm font-bold text-white">{item.title}</p>
+                      </button>
+                    ))}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWalkthroughIndex(0);
+                      setVideoActive(true);
+                    }}
+                    aria-label="Play PGMantra demo walkthrough"
+                    className="mt-7 inline-flex min-h-[48px] items-center gap-2.5 rounded-full bg-[#10B981] px-7 py-2.5 text-sm font-bold text-[#062822] shadow-lg transition-transform hover:scale-[1.02] hover:bg-emerald-400"
+                  >
+                    <Play className="h-4 w-4 fill-current" />
+                    <span>Launch Interactive Walkthrough</span>
+                  </button>
                 </div>
-                <h3 className="mt-4 font-display text-lg font-bold text-slate-900 dark:text-white">
-                  {step.title}
-                </h3>
-                <p className="mt-2 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
-                  {step.description}
-                </p>
-              </div>
-            ))}
-          </div>
-
-          {/* Interactive Screen Walkthrough */}
-          <div id="demo-video" className="mt-16 scroll-mt-28">
-            <div className="text-center">
-              <h2 className="font-display text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl dark:text-white">
-                {tHeading('heading.demoSection')}
-              </h2>
-              <p className="mt-2 text-base text-slate-600 dark:text-slate-400">
-                Click Play to step through rooms, student admissions, rent approvals, and repairs interactively.
-              </p>
-            </div>
-
-            <div className="mx-auto mt-8 max-w-5xl overflow-hidden rounded-3xl border border-[#0F3D34] bg-[#062822] shadow-xl">
-              <div className="relative min-h-[340px] w-full">
-                {!videoActive ? (
-                  <div className="flex min-h-[340px] flex-col items-center justify-center p-8 text-center text-white">
-                    <div className="grid w-full max-w-3xl gap-3 opacity-85 sm:grid-cols-3">
-                      <div className="rounded-2xl border border-[#0F3D34] bg-[#0B141A]/70 p-4 text-left">
-                        <p className="font-mono text-[11px] text-emerald-300">STEP 01</p>
-                        <p className="mt-1 font-display text-sm font-bold">Floors &amp; Vacant Beds</p>
-                      </div>
-                      <div className="rounded-2xl border border-[#0F3D34] bg-[#0B141A]/70 p-4 text-left">
-                        <p className="font-mono text-[11px] text-emerald-300">STEP 02</p>
-                        <p className="mt-1 font-display text-sm font-bold">Encrypted Aadhaar KYC</p>
-                      </div>
-                      <div className="rounded-2xl border border-[#0F3D34] bg-[#0B141A]/70 p-4 text-left">
-                        <p className="font-mono text-[11px] text-emerald-300">STEP 03</p>
-                        <p className="mt-1 font-display text-sm font-bold">UPI &amp; WhatsApp Receipts</p>
-                      </div>
+              ) : parsedVideo.type === 'mp4' ? (
+                <video
+                  src={parsedVideo.src}
+                  controls
+                  autoPlay
+                  playsInline
+                  className="aspect-16/9 w-full bg-black object-cover"
+                />
+              ) : parsedVideo.type === 'embed' ? (
+                <iframe
+                  src={parsedVideo.src}
+                  title={DEMO_VIDEO_SOURCE_CONFIG.heading}
+                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                  allowFullScreen
+                  className="aspect-16/9 w-full border-0"
+                />
+              ) : (
+                <div className="pg-stage-enter flex min-h-[300px] w-full flex-col justify-between p-6 text-white sm:p-8">
+                  <div className="flex items-center justify-between gap-4 border-b border-[#0F3D34] pb-4">
+                    <div>
+                      <p className="font-mono text-xs font-semibold tracking-wide text-[#10B981] uppercase">
+                        {activeStep.step}
+                      </p>
+                      <h3 className="mt-1 font-display text-xl font-bold sm:text-2xl">{activeStep.title}</h3>
                     </div>
-
                     <button
                       type="button"
-                      onClick={() => {
-                        setWalkthroughIndex(0);
-                        setVideoActive(true);
-                      }}
-                      aria-label="Play PGMantra demo walkthrough"
-                      className="mt-8 inline-flex min-h-[52px] items-center gap-3 rounded-full bg-[#10B981] px-7 py-3 text-base font-bold text-[#062822] shadow-lg transition-transform hover:scale-[1.02] hover:bg-emerald-400"
+                      onClick={() => setVideoActive(false)}
+                      aria-label="Close walkthrough"
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-[#0F3D34] px-4 py-1.5 text-xs font-semibold text-emerald-100 hover:bg-[#0B141A]"
                     >
-                      <Play className="h-5 w-5 fill-current" />
-                      <span>Launch Interactive Walkthrough</span>
+                      <X className="h-4 w-4" />
+                      <span>Close</span>
                     </button>
-                    <p className="mt-3 text-xs font-medium text-emerald-100/80 sm:text-sm">
-                      Interactive product tour — works offline without video buffering
-                    </p>
                   </div>
-                ) : parsedVideo.type === 'mp4' ? (
-                  <video
-                    src={parsedVideo.src}
-                    controls
-                    autoPlay
-                    playsInline
-                    className="aspect-16/9 w-full bg-black object-cover"
-                  />
-                ) : parsedVideo.type === 'embed' ? (
-                  <iframe
-                    src={parsedVideo.src}
-                    title={DEMO_VIDEO_CONFIG.heading}
-                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                    allowFullScreen
-                    className="aspect-16/9 w-full border-0"
-                  />
-                ) : (
-                  <div className="flex min-h-[340px] w-full flex-col justify-between p-6 text-white sm:p-8">
-                    <div className="flex items-center justify-between gap-4 border-b border-[#0F3D34] pb-4">
-                      <div>
-                        <p className="font-mono text-xs font-semibold tracking-wide text-[#10B981] uppercase">
-                          {activeStep.step}
-                        </p>
-                        <h3 className="mt-1 font-display text-xl font-bold sm:text-2xl">{activeStep.title}</h3>
+
+                  <div className="my-5 grid gap-6 md:grid-cols-12 md:items-center">
+                    <div className="md:col-span-6">
+                      <p className="text-base leading-relaxed text-emerald-100/85">{activeStep.description}</p>
+                    </div>
+                    <div className="rounded-2xl border border-slate-200 bg-white p-4 text-slate-900 md:col-span-6 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100">
+                      <p className="border-b border-slate-200 pb-2 text-[11px] font-bold text-slate-500 uppercase dark:border-slate-800">
+                        PGMantra Screen Preview
+                      </p>
+                      <div className="mt-2 divide-y divide-slate-100 text-sm dark:divide-slate-800">
+                        {activeStep.previewRows.map((row) => (
+                          <div key={row.left} className="flex items-center justify-between py-2.5">
+                            <span className="font-medium">{row.left}</span>
+                            <span className={`font-semibold ${row.tone}`}>{row.right}</span>
+                          </div>
+                        ))}
                       </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#0F3D34] pt-4">
+                    <div className="flex items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => setVideoActive(false)}
-                        aria-label="Close walkthrough"
-                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-[#0F3D34] px-4 py-1.5 text-xs font-semibold text-emerald-100 hover:bg-[#0B141A]"
+                        disabled={walkthroughIndex === 0}
+                        onClick={() => setWalkthroughIndex((i) => Math.max(0, i - 1))}
+                        className="inline-flex min-h-[40px] items-center gap-1 rounded-full border border-[#0F3D34] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#0B141A] disabled:opacity-40"
                       >
-                        <X className="h-4 w-4" />
-                        <span>Close</span>
+                        <ChevronLeft className="h-4 w-4" />
+                        <span>Previous</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={walkthroughIndex === WALKTHROUGH_STEPS.length - 1}
+                        onClick={() => setWalkthroughIndex((i) => Math.min(WALKTHROUGH_STEPS.length - 1, i + 1))}
+                        className="inline-flex min-h-[40px] items-center gap-1 rounded-full bg-[#10B981] px-4 py-1.5 text-xs font-bold text-[#062822] hover:bg-emerald-400 disabled:opacity-40"
+                      >
+                        <span>Next Step</span>
+                        <ChevronRight className="h-4 w-4" />
                       </button>
                     </div>
-
-                    <div className="my-6 grid gap-6 md:grid-cols-12 md:items-center">
-                      <div className="md:col-span-6">
-                        <p className="text-base leading-relaxed text-emerald-100/85">{activeStep.description}</p>
-                      </div>
-                      <div className="rounded-2xl border border-slate-200 bg-white p-4 text-slate-900 md:col-span-6 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100">
-                        <p className="border-b border-slate-200 pb-2 text-[11px] font-bold text-slate-500 uppercase dark:border-slate-800">
-                          PGMantra Screen Preview
-                        </p>
-                        <div className="mt-2 divide-y divide-slate-100 text-sm dark:divide-slate-800">
-                          {activeStep.previewRows.map((row) => (
-                            <div key={row.left} className="flex items-center justify-between py-2.5">
-                              <span className="font-medium">{row.left}</span>
-                              <span className={`font-semibold ${row.tone}`}>{row.right}</span>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#0F3D34] pt-4">
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          disabled={walkthroughIndex === 0}
-                          onClick={() => setWalkthroughIndex((i) => Math.max(0, i - 1))}
-                          className="inline-flex min-h-[40px] items-center gap-1 rounded-full border border-[#0F3D34] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#0B141A] disabled:opacity-40"
-                        >
-                          <ChevronLeft className="h-4 w-4" />
-                          <span>Previous</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={walkthroughIndex === WALKTHROUGH_STEPS.length - 1}
-                          onClick={() => setWalkthroughIndex((i) => Math.min(WALKTHROUGH_STEPS.length - 1, i + 1))}
-                          className="inline-flex min-h-[40px] items-center gap-1 rounded-full bg-[#10B981] px-4 py-1.5 text-xs font-bold text-[#062822] hover:bg-emerald-400 disabled:opacity-40"
-                        >
-                          <span>Next Step</span>
-                          <ChevronRight className="h-4 w-4" />
-                        </button>
-                      </div>
-                      <a
-                        href="#request-demo"
-                        onClick={() => setVideoActive(false)}
-                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full bg-white px-4 py-1.5 text-xs font-bold text-[#065F46] hover:bg-emerald-50"
-                      >
-                        <span>Request Demo</span>
-                        <ArrowRight className="h-3.5 w-3.5" />
-                      </a>
-                    </div>
+                    <a
+                      href="#request-demo"
+                      onClick={() => setVideoActive(false)}
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full bg-white px-4 py-1.5 text-xs font-bold text-[#065F46] hover:bg-emerald-50"
+                    >
+                      <span>Request Demo</span>
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </a>
                   </div>
-                )}
-              </div>
+                </div>
+              )}
             </div>
           </div>
         </div>
       </section>
 
-      {/* AP, Telangana & All-India SEO Cities Section */}
-      <section id="cities" className="scroll-mt-24 border-t border-slate-200/80 bg-[#F8FAFC] py-16 sm:py-24 dark:border-slate-800 dark:bg-slate-950">
+      {/* 6. Local Hubs + Browse Hostels Search */}
+      <section
+        id="cities"
+        ref={citiesReveal.ref}
+        className={`scroll-mt-24 border-t border-slate-200/80 bg-[#F8FAFC] py-16 sm:py-20 dark:border-slate-800 dark:bg-slate-950 ${citiesReveal.revealClassName}`}
+      >
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
           <div className="flex flex-col justify-between gap-4 md:flex-row md:items-end">
             <div className="max-w-2xl">
@@ -958,12 +892,11 @@ export function LandingPage() {
               to="/hostels"
               className="inline-flex min-h-[44px] shrink-0 items-center gap-2 rounded-full border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-800 shadow-2xs transition-colors hover:border-emerald-500/40 hover:text-[#065F46] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
             >
-              <span>Search All Cities</span>
+              <span>Browse Hostels</span>
               <ArrowUpRight className="h-4 w-4" />
             </Link>
           </div>
 
-          {/* Primary Launch Hubs */}
           <div className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
             {featuredApTsLocations.slice(0, 5).map((loc) => (
               <Link
@@ -986,7 +919,7 @@ export function LandingPage() {
                   {loc.famousAreas.slice(0, 3).map((area) => (
                     <span
                       key={area}
-                      className="rounded-full bg-[#FAFCFB] border border-slate-200/80 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-400"
+                      className="rounded-full border border-slate-200/80 bg-[#FAFCFB] px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-400"
                     >
                       {area.replace(/\s*\([^)]*\)/g, '')}
                     </span>
@@ -996,7 +929,6 @@ export function LandingPage() {
             ))}
           </div>
 
-          {/* Interactive Search Input + Pan-India City Filter Pills */}
           <div className="mt-8 rounded-2xl border border-slate-200/90 bg-white p-5 shadow-2xs dark:border-slate-800 dark:bg-slate-900">
             <form onSubmit={handleCityDirectorySearch} className="flex flex-col gap-3 sm:flex-row sm:items-center">
               <div className="relative flex-1">
@@ -1041,23 +973,26 @@ export function LandingPage() {
         </div>
       </section>
 
-      {/* Unified Split Conversion Card: Pricing (Deep Emerald) + Interactive Monthly Calculator + Demo Request Form */}
-      <section id="pricing" className="scroll-mt-24 border-t border-slate-200/80 bg-white py-16 sm:py-24 dark:border-slate-800 dark:bg-slate-900/40">
+      {/* 7. Pricing Calculator + Compact Bottom Conversion Split Card */}
+      <section
+        id="pricing"
+        ref={pricingReveal.ref}
+        className={`scroll-mt-24 border-t border-slate-200/80 bg-white py-16 sm:py-24 dark:border-slate-800 dark:bg-slate-900/40 ${pricingReveal.revealClassName}`}
+      >
         <div className="mx-auto max-w-6xl space-y-10 px-4 sm:px-6 lg:px-8">
           <PricingCalculatorSection />
 
           <div className="grid overflow-hidden rounded-3xl border border-slate-200/90 shadow-[0_16px_42px_-12px_rgba(6,95,70,0.16)] lg:grid-cols-12 dark:border-slate-800">
-            {/* Left Half: Deep Emerald Pilot & Pricing */}
             <div className="flex flex-col justify-between bg-[#065F46] p-7 text-white sm:p-9 lg:col-span-5">
               <div>
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 text-xs font-semibold text-emerald-100">
-                  Early-Stage Owner Pilot
+                  30-Day Free Trial · Guided Setup
                 </span>
                 <h2 className="mt-4 font-display text-3xl font-bold tracking-tight text-white">
                   {tHeading('heading.freeToUseSection')}
                 </h2>
                 <p className="mt-3 text-sm leading-relaxed text-emerald-100/90">
-                  Start with a <strong className="text-white">30-Day Free Trial + Guided Setup</strong>. Digitize your rooms, KYC, and UPI billing before paying subscription fees.
+                  Start with a <strong className="text-white">30-Day Free Trial</strong>. Digitize your beds, UPI billing, and KYC before paying subscription fees.
                 </p>
 
                 <ul className="mt-6 space-y-3 text-sm text-emerald-50">
@@ -1078,7 +1013,7 @@ export function LandingPage() {
                   <span>Transparent Message Wallet</span>
                 </div>
                 <p className="mt-1 leading-relaxed text-emerald-100/80">
-                  Pay only for outbound WhatsApp or Email credits you choose to send — zero forced monthly bulk bundles.
+                  Includes 150 free monthly WhatsApp messages — top up your wallet anytime only if you send more.
                 </p>
                 <Link
                   to="/contact"
@@ -1090,7 +1025,6 @@ export function LandingPage() {
               </div>
             </div>
 
-            {/* Right Half: Crisp White Demo Form */}
             <div id="request-demo" className="scroll-mt-24 lg:col-span-7">
               <DemoRequestForm embeddedInSplit />
             </div>
@@ -1165,8 +1099,8 @@ export function LandingPage() {
         </section>
       )}
 
-      {/* Customer FAQ */}
-      <section id="faq" className="border-t border-slate-200/80 bg-[#FAFCFB] py-16 dark:border-slate-800 dark:bg-slate-950">
+      {/* FAQ */}
+      <section id="faq" className="border-t border-slate-200/80 bg-[#FAFCFB] py-14 dark:border-slate-800 dark:bg-slate-950">
         <div className="mx-auto max-w-4xl px-4 sm:px-6 lg:px-8">
           <h2 className="font-display text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
             {tHeading('heading.faqSection')}
@@ -1182,21 +1116,21 @@ export function LandingPage() {
         </div>
       </section>
 
-      {/* Final Call To Action */}
+      {/* Final CTA */}
       <section className="border-t border-[#0F3D34] bg-[#062822] py-16 text-white">
         <div className="mx-auto max-w-4xl px-4 text-center sm:px-6 lg:px-8">
           <h2 className="font-display text-3xl font-bold tracking-tight sm:text-4xl">
             {tHeading('heading.finalCtaSection')}
           </h2>
           <p className="mt-3 text-base text-emerald-100/85 sm:text-lg">
-            Join PGMantra and manage beds, UPI rent, KYC, complaints, and WhatsApp reminders from one place.
+            Start your 30-day free trial and manage beds, UPI rent, KYC, food menus, and WhatsApp reminders from one place.
           </p>
           <div className="mt-8 flex flex-wrap items-center justify-center gap-4">
             <a
               href="#request-demo"
               className="inline-flex min-h-[48px] items-center gap-2 rounded-full bg-[#10B981] px-7 py-3 text-sm font-bold text-[#062822] transition-colors hover:bg-emerald-400"
             >
-              <span>Request Demo</span>
+              <span>Start Free Trial</span>
               <ArrowRight className="h-4 w-4" />
             </a>
             <Link

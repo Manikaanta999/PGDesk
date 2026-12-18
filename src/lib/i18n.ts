@@ -23,7 +23,7 @@ export const LANGUAGE_PROMPT_COPY = {
 export const HEADING_TRANSLATIONS = {
   en: {
     // Homepage main headings
-    'heading.hero': 'Hostel & PG Management Software — Manage Beds, Rent & Complaints Without Paper Registers.',
+    'heading.hero': 'Hostel & PG Management Software — Run Beds & Rent Without Paper Registers.',
     'heading.featuresSection': 'Everything You Need to Run Your Hostel Daily',
     'heading.featureStudents': 'Student Onboarding & Encrypted KYC',
     'heading.featureRooms': 'Live Bed Map & Vacancy Control',
