@@ -107,26 +107,23 @@ export function HeroProductPreview() {
       <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold">
         <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200/80 bg-emerald-50/70 px-2.5 py-0.5 text-[#065F46] dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300">
           <BedDouble className="h-3 w-3 text-[#10B981]" />
-          <span>Live Bed Map &amp; UPI Check</span>
+          <span>Sample Hostel · Bed Map &amp; Payments</span>
         </span>
         <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-[#FAFCFB] px-2.5 py-0.5 text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200">
           <Smartphone className="h-3 w-3 text-[#065F46] dark:text-emerald-400" />
-          <span>Owner + Warden + Resident Portal</span>
+          <span>Sample View</span>
         </span>
       </div>
 
       {/* Mini App Header */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3 dark:border-slate-800">
         <div className="flex items-center gap-2">
-          <span className="relative flex h-2.5 w-2.5">
-            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
-            <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-[#10B981]" />
-          </span>
+          <span className="inline-flex h-2.5 w-2.5 rounded-full bg-[#10B981]" />
           <span className="font-display text-xs font-bold text-slate-900 sm:text-sm dark:text-white">
-            Live Hostel Snapshot
+            Sample Hostel Snapshot
           </span>
           <span className="hidden rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 sm:inline dark:bg-slate-800 dark:text-slate-300">
-            Sri Sai Boys · Brodipet
+            Sample Data · Brodipet
           </span>
         </div>
 

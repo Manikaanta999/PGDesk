@@ -23,15 +23,15 @@ export const LANGUAGE_PROMPT_COPY = {
 export const HEADING_TRANSLATIONS = {
   en: {
     // Homepage main headings
-    'heading.hero': 'Hostel & PG Management Software — Run Beds & Rent Without Paper Registers.',
+    'heading.hero': 'Run your hostel from your phone.',
     'heading.featuresSection': 'Everything You Need to Run Your Hostel Daily',
-    'heading.featureStudents': 'Student Onboarding & Encrypted KYC',
-    'heading.featureRooms': 'Live Bed Map & Vacancy Control',
-    'heading.featureRent': 'Monthly Rent, UPI Proofs & GST Receipts',
+    'heading.featureStudents': 'Tenant ID & Onboarding Details',
+    'heading.featureRooms': 'Beds Filled & Room Availability',
+    'heading.featureRent': 'Monthly Rent, Payment Checks & Receipts',
     'heading.featureComplaints': 'Complaints, Repairs & Notice Board',
     'heading.demoSection': 'See How PGMantra Works',
     'heading.howItWorksSection': 'Start Managing Your Hostel in 3 Simple Steps',
-    'heading.freeToUseSection': 'Simple Startup Plans Built for Real Indian Hostel Owners',
+    'heading.freeToUseSection': 'One Simple Launch Plan for Hostel Owners',
     'heading.listingsSection': 'Hostels Listed on PGMantra',
     'heading.faqSection': 'Common Questions',
     'heading.finalCtaSection': 'Make Your Hostel Management Easy Today',
@@ -77,9 +77,9 @@ export const HEADING_TRANSLATIONS = {
     'heading.pagePastHostels': 'Past Hostels',
   },
   te: {
-    // Homepage main headings
-    'heading.hero': 'PGMantra హాస్టల్ & పీజీ మేనేజ్‌మెంట్ సాఫ్ట్‌వేర్ — పేపర్ రిజిస్టర్లు లేకుండా సులభంగా నిర్వహించండి.',
-    'heading.featuresSection': 'మీ హాస్టల్ నడపడానికి కావలసినవన్నీ',
+    // Homepage main headings (Telugu translations: /* NEEDS-REVIEW */)
+    'heading.hero': 'మీ హాస్టల్‌ను మీ ఫోన్ నుండే నడపండి.', // NEEDS-REVIEW
+    'heading.featuresSection': 'మీ హాస్టల్ నడపడానికి కావలసినవన్నీ', // NEEDS-REVIEW
     'heading.featureStudents': 'విద్యార్థుల నిర్వహణ',
     'heading.featureRooms': 'గదుల నిర్వహణ',
     'heading.featureRent': 'అద్దె లెక్కలు',

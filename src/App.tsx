@@ -7,6 +7,9 @@ import { getDashboardRouteForRole } from './lib/authRoles';
 import { LandingPage } from './pages/LandingPage';
 
 const AboutPage = lazy(() => import('./pages/InfoPages').then((m) => ({ default: m.AboutPage })));
+const SecurityPage = lazy(() => import('./pages/SecurityPage').then((m) => ({ default: m.SecurityPage })));
+const WhatsappInfoPage = lazy(() => import('./pages/WhatsappInfoPage').then((m) => ({ default: m.WhatsappInfoPage })));
+const HelpPage = lazy(() => import('./pages/HelpPage').then((m) => ({ default: m.HelpPage })));
 const PricingPage = lazy(() => import('./pages/PricingPage').then((m) => ({ default: m.PricingPage })));
 const PilotPage = lazy(() => import('./pages/PilotPage').then((m) => ({ default: m.PilotPage })));
 const PartnersPage = lazy(() => import('./pages/PartnersPage').then((m) => ({ default: m.PartnersPage })));
@@ -187,6 +190,9 @@ export default function App() {
                 <Route path="/hostels/:locationSlug" element={<HostelDirectoryPage />} />
                 <Route path="/pg" element={<HostelDirectoryPage />} />
                 <Route path="/about" element={<AboutPage />} />
+                <Route path="/security" element={<SecurityPage />} />
+                <Route path="/whatsapp" element={<WhatsappInfoPage />} />
+                <Route path="/help" element={<HelpPage />} />
                 <Route path="/pricing" element={<PricingPage />} />
                 <Route path="/pilot" element={<PilotPage />} />
                 <Route path="/partners" element={<PartnersPage />} />

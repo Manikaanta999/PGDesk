@@ -1543,7 +1543,7 @@ test('WhatsAppIntegrationCard and NotificationBillingPage show central sender, 1
   }
 });
 
-test('Redesigned LandingPage supports audience switcher, 6-tab FeatureShowcaseSection, dual-audience proof band, and DemoRequestForm bed selector', async () => {
+test('Redesigned 6-screen LandingPage supports role switch, Telugu toggle, sample bed map, two-phone explorer, and separated DemoRequestForm', async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (async () =>
     new Response(JSON.stringify({ properties: [] }), {
@@ -1572,38 +1572,43 @@ test('Redesigned LandingPage supports audience switcher, 6-tab FeatureShowcaseSe
       });
 
       assert.equal(container.getElementsByTagName('H1').length, 1);
-      assert.ok(container.textContent.includes('Built for Owners & Wardens'));
-      assert.ok(container.textContent.includes('Built for Residents & Parents'));
-      assert.ok(container.textContent.includes('Hostel Owners'));
-      assert.ok(container.textContent.includes('Students & Parents'));
+      assert.ok(container.textContent.includes('Hostel & PG Management Software'));
+      assert.ok(container.textContent.includes('Run your hostel from your phone.'));
+      assert.ok(container.textContent.includes('Sample hostel'));
+      assert.ok(container.textContent.includes('I run a hostel'));
+      assert.ok(container.textContent.includes("I'm a student or parent"));
 
-      // Audience switcher tailors CTA and bullets cleanly
-      const residentTab = container
+      // Role switch toggles cleanly to Student / Parent view with Find a hostel above the fold
+      const studentTab = container
         .getElementsByTagName('button')
-        .find((b) => b.getAttribute('role') === 'tab' && b.textContent.includes('Students & Parents'));
-      assert.ok(residentTab);
-      await clickEl(residentTab);
-      assert.ok(container.textContent.includes('Open Student Portal'));
-      assert.ok(container.textContent.includes('Browse Verified Hostels'));
+        .find((b) => b.getAttribute('role') === 'tab' && b.textContent.includes("I'm a student or parent"));
+      assert.ok(studentTab);
+      await clickEl(studentTab);
+      assert.ok(container.textContent.includes('Your hostel, in your pocket.'));
+      assert.ok(container.textContent.includes('Open my hostel'));
+      assert.ok(container.textContent.includes('Find a hostel'));
 
-      // Interactive 6-tab FeatureShowcaseSection switches stages cleanly
-      const foodTab = container
+      // Switch back to Owner view & interact with Two Phones explorer
+      const ownerTab = container
         .getElementsByTagName('button')
-        .find((b) => b.getAttribute('role') === 'tab' && b.textContent.includes('Mess/Food & Staff Register'));
-      assert.ok(foodTab);
-      await clickEl(foodTab);
-      assert.ok(container.textContent.includes('Warden & Cook Salaries'));
+        .find((b) => b.getAttribute('role') === 'tab' && b.textContent.includes('I run a hostel'));
+      assert.ok(ownerTab);
+      await clickEl(ownerTab);
 
-      const upiQueueTab = container
+      const studentPhoneBtn = container
         .getElementsByTagName('button')
-        .find((b) => b.getAttribute('role') === 'tab' && b.textContent.includes('UPI Screenshot Queue'));
-      assert.ok(upiQueueTab);
-      await clickEl(upiQueueTab);
-      assert.ok(container.textContent.includes('Queued'));
-      assert.ok(container.textContent.includes('UPI Verified'));
-      assert.ok(container.textContent.includes('Receipt Sent'));
+        .find((b) => b.textContent.includes('Student phone'));
+      assert.ok(studentPhoneBtn);
+      await clickEl(studentPhoneBtn);
+      assert.equal(studentPhoneBtn.getAttribute('aria-pressed'), 'true');
 
-      // Compact bottom DemoRequestForm includes Beds/Rooms size pills
+      // DemoRequestForm starts with unticked consent and separate Hostel Name + City inputs
+      const checkboxes = container
+        .getElementsByTagName('input')
+        .filter((inp) => inp.getAttribute('type') === 'checkbox');
+      assert.ok(checkboxes.length >= 1);
+      assert.equal(checkboxes[0].checked, false);
+
       const bedSizeBtn = container
         .getElementsByTagName('button')
         .find((b) => b.textContent.includes('31–75 Beds'));

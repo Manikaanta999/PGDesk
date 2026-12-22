@@ -10,6 +10,8 @@ export const SUPPORT_CONTACT_CONFIG = {
 } as const;
 
 export const DEMO_VIDEO_SOURCE_CONFIG = {
-  videoUrl: '', // PLACEHOLDER: Add your real demo/advertisement video URL here
-  heading: 'See How PGMantra Works',
+  videoUrl: '/media/pgmantra-demo-te.mp4',
+  posterUrl: '/images/showcase/telugu-video-poster.webp',
+  captionsUrl: '/media/pgmantra-demo-te.vtt',
+  heading: 'See How PGMantra Works (Telugu + Tenglish Walkthrough)',
 } as const;

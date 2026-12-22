@@ -24,7 +24,7 @@ const PRICING_FAQS: readonly FaqEntry[] = [
   },
   {
     q: 'How are WhatsApp rent reminders billed?',
-    a: 'Owners who connect their own WhatsApp Business number via Embedded Signup use Meta’s free service allowance where eligible; platform fallback messages use transparent ₹0.118/message wallet rates.',
+    a: 'Every hostel includes 150 free monthly WhatsApp alerts from the central PGMantra WhatsApp sender (resetting on the 1st of each month IST). Extra alerts cost about ₹0.118/message from your wallet (actual Meta utility rates may apply).',
   },
   {
     q: 'Is guided onboarding available for hostels in Guntur and Vijayawada?',
@@ -133,7 +133,7 @@ export function PricingPage() {
               </li>
               <li className="flex items-center gap-2">
                 <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
-                <span>GST-ready PDF receipts, expense P&amp;L &amp; CSV exports</span>
+                <span>Rent receipts (with GST wording if your hostel is GST-registered) &amp; monthly profit ledger</span>
               </li>
               <li className="flex items-center gap-2">
                 <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />

@@ -317,20 +317,20 @@ export function HostelDirectoryPage() {
               <Building2 className="mx-auto h-10 w-10 text-[#065F46]/70 dark:text-emerald-400/70" />
               <h3 className="mt-3 font-display text-lg font-bold text-slate-900 dark:text-white">
                 {activeLocation
-                  ? `Onboarding hostel partners in ${activeLocation.city}`
-                  : 'No matching public listings yet'}
+                  ? `Be the first hostel in ${activeLocation.city}`
+                  : 'Be the first hostel in this area'}
               </h3>
               <p className="mx-auto mt-2 max-w-xl text-sm text-slate-600 dark:text-slate-400">
                 {activeLocation
-                  ? `Own a Boys, Girls, or Co-Ed hostel near ${activeLocation.famousAreas.slice(0, 3).join(', ')}? Publish your live bed availability and manage rent, UPI receipts, and WhatsApp reminders on PGMantra.`
-                  : 'Try clearing your search filter or pick another city below.'}
+                  ? `Own a Boys, Girls, or Co-Ed hostel near ${activeLocation.famousAreas.slice(0, 3).join(', ')}? Publish your room availability and manage beds, payments, and WhatsApp reminders on PGMantra.`
+                  : 'No published hostels match this filter yet. If you run a hostel or PG here, request a free walkthrough to list your beds.'}
               </p>
               <div className="mt-5 flex flex-wrap justify-center gap-3">
                 <Link
                   to="/#request-demo"
-                  className="pg-btn-primary min-h-[44px] px-5 py-2.5 text-sm"
+                  className="pg-btn-primary min-h-[48px] px-5 py-2.5 text-sm"
                 >
-                  <span>Request Owner Access</span>
+                  <span>List Your Hostel Free</span>
                   <ArrowRight className="h-4 w-4" />
                 </Link>
                 {query && (

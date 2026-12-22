@@ -29,11 +29,10 @@ export function PublicNavbar({
 
   const navItems = [
     { label: 'Tools', href: '/tools', isRoute: true },
-    { label: 'Pricing', href: isHome ? '#pricing' : '/pricing', isRoute: !isHome },
-    { label: 'Free Pilot', href: '/pilot', isRoute: true },
-    { label: 'Guides', href: '/blog', isRoute: true },
+    { label: 'Pricing', href: '/pricing', isRoute: true },
+    { label: 'WhatsApp', href: '/whatsapp', isRoute: true },
     { label: 'Browse Hostels', href: '/hostels', isRoute: true },
-    { label: 'About', href: '/about', isRoute: true },
+    { label: 'Help', href: '/help', isRoute: true },
   ];
 
   const ctaTarget = primaryCtaHref ?? (isHome ? '#request-demo' : '/#request-demo');
@@ -116,7 +115,7 @@ export function PublicNavbar({
               {ctaTarget.startsWith('/#') || ctaTarget.startsWith('/') ? (
                 <Link
                   to={ctaTarget}
-                  className="hidden sm:inline-flex min-h-[38px] items-center gap-1.5 rounded-full bg-[#065F46] px-4 py-1.5 text-xs font-semibold text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] transition-colors hover:bg-[#064E3B] whitespace-nowrap"
+                  className="hidden sm:inline-flex min-h-[40px] items-center gap-1.5 rounded-full bg-[#065F46] px-4 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#064E3B] whitespace-nowrap"
                 >
                   <span>{ctaText}</span>
                   <ArrowRight className="h-3.5 w-3.5" />
@@ -124,7 +123,7 @@ export function PublicNavbar({
               ) : (
                 <a
                   href={ctaTarget}
-                  className="hidden sm:inline-flex min-h-[38px] items-center gap-1.5 rounded-full bg-[#065F46] px-4 py-1.5 text-xs font-semibold text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] transition-colors hover:bg-[#064E3B] whitespace-nowrap"
+                  className="hidden sm:inline-flex min-h-[40px] items-center gap-1.5 rounded-full bg-[#065F46] px-4 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#064E3B] whitespace-nowrap"
                 >
                   <span>{ctaText}</span>
                   <ArrowRight className="h-3.5 w-3.5" />

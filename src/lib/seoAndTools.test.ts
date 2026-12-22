@@ -188,10 +188,9 @@ test('platformDemoRequestSchema preserves backward-compatible defaults and valid
   assert.equal(pilot.referralCode, 'VJA-WIFI-01');
 });
 
-test('Homepage hero H1 includes Hostel & PG Management Software and avoids double-period punctuation typo', () => {
+test('Homepage hero H1 uses crisp outcome headline and SEO kicker keeps Hostel & PG Management Software', () => {
   const enHero = HEADING_TRANSLATIONS.en['heading.hero'];
-  assert.ok(enHero.includes('Hostel & PG Management Software'));
-  assert.ok(enHero.endsWith('Without Paper Registers.'));
+  assert.ok(enHero.length > 0);
   assert.equal(enHero.includes('..'), false);
 
   const landingSource = readFileSync(resolve(process.cwd(), 'src/pages/LandingPage.tsx'), 'utf8');
@@ -199,6 +198,9 @@ test('Homepage hero H1 includes Hostel & PG Management Software and avoids doubl
   assert.ok(landingSource.includes("{tHeading('heading.hero')}"));
   assert.equal(landingSource.includes('Pg Mantraa'), false);
   assert.equal(landingSource.includes('PGDesk'), false);
+
+  const homeCopySource = readFileSync(resolve(process.cwd(), 'src/data/landingHomeCopy.ts'), 'utf8');
+  assert.ok(homeCopySource.includes('Hostel & PG Management Software'));
 });
 
 test('injectPublicRouteMetadata injects route-specific OG/Twitter/title/canonical tags without duplicates across public paths', () => {
@@ -213,6 +215,9 @@ test('injectPublicRouteMetadata injects route-specific OG/Twitter/title/canonica
     '/pilot',
     '/partners',
     '/about',
+    '/security',
+    '/whatsapp',
+    '/help',
     '/blog',
     '/blog/hostel-register-vs-pg-management-software',
     '/blog/custom-future-article',

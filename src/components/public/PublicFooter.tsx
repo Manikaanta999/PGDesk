@@ -57,6 +57,9 @@ export function PublicFooter() {
               <Link to="/pilot" className="hover:text-[#065F46] dark:hover:text-emerald-400">Free 30-Day Pilot</Link>
               <Link to="/partners" className="hover:text-[#065F46] dark:hover:text-emerald-400">Vendor Partners</Link>
               <Link to="/pricing" className="hover:text-[#065F46] dark:hover:text-emerald-400">Pricing &amp; Calculator</Link>
+              <Link to="/whatsapp" className="hover:text-[#065F46] dark:hover:text-emerald-400">WhatsApp Reminders</Link>
+              <Link to="/security" className="hover:text-[#065F46] dark:hover:text-emerald-400">Security &amp; Privacy</Link>
+              <Link to="/help" className="hover:text-[#065F46] dark:hover:text-emerald-400">Help &amp; FAQs</Link>
               <Link to="/blog" className="hover:text-[#065F46] dark:hover:text-emerald-400">Hostel Owner Guides</Link>
               <Link to="/hostel-management-software-vijayawada" className="hover:text-[#065F46] dark:hover:text-emerald-400">Vijayawada Software</Link>
               <Link to="/hostel-management-software-guntur" className="hover:text-[#065F46] dark:hover:text-emerald-400">Guntur Software</Link>

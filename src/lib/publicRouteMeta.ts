@@ -91,6 +91,30 @@ const STATIC_PUBLIC_ROUTE_META: Record<string, PublicRouteMeta> = {
     ogType: 'website',
     lang: 'en',
   },
+  '/security': {
+    canonicalPath: '/security',
+    title: 'Security & Data Privacy — PGMantra Hostel & PG Management Software',
+    description:
+      'How PGMantra keeps student ID proofs, mobile numbers, rent payment proofs, and owner workspaces private with server-side encryption and isolated hostel access.',
+    ogType: 'website',
+    lang: 'en',
+  },
+  '/whatsapp': {
+    canonicalPath: '/whatsapp',
+    title: 'Automated WhatsApp Rent Reminders & Receipts — PGMantra',
+    description:
+      'Learn how PGMantra sends automated room welcome alerts, polite rent reminders, and payment receipts with 150 free monthly messages per hostel.',
+    ogType: 'website',
+    lang: 'en',
+  },
+  '/help': {
+    canonicalPath: '/help',
+    title: 'Help & Common Questions — PGMantra Hostel & PG Management Software',
+    description:
+      'Answers to common questions from hostel owners, branch wardens, and residents about PGMantra pricing, WhatsApp alerts, UPI receipts, and privacy.',
+    ogType: 'website',
+    lang: 'en',
+  },
   '/blog': {
     canonicalPath: '/blog',
     title: 'Hostel & PG Management Software Guides — PGMantra Owner Playbooks',
