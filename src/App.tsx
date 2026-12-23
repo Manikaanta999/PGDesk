@@ -5,6 +5,7 @@ import { LanguageProvider } from './context/LanguageContext';
 import { ToastProvider } from './context/ToastContext';
 import { getDashboardRouteForRole } from './lib/authRoles';
 import { LandingPage } from './pages/LandingPage';
+import { WinterSnowOverlay } from './components/ui/WinterSnowOverlay';
 
 const AboutPage = lazy(() => import('./pages/InfoPages').then((m) => ({ default: m.AboutPage })));
 const SecurityPage = lazy(() => import('./pages/SecurityPage').then((m) => ({ default: m.SecurityPage })));
@@ -183,6 +184,7 @@ export default function App() {
       <ToastProvider>
         <LanguageProvider>
           <AuthProvider>
+            <WinterSnowOverlay />
             <Suspense fallback={<RouteLoadingFallback />}>
               <Routes>
                 <Route path="/" element={<LandingPage />} />

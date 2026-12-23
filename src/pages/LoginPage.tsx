@@ -762,7 +762,7 @@ export function LoginPage() {
                 to="/#demo"
                 className="font-semibold text-emerald-600 hover:underline dark:text-emerald-400"
               >
-                Start your 30-day free trial →
+                Request account / list hostel →
               </Link>
             </p>
           )}

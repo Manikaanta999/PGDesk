@@ -58,7 +58,8 @@ router.get('/', async (req, res) => {
       estimatedBedCount: schema.platformDemoLeads.estimatedBedCount, contactPreference: schema.platformDemoLeads.contactPreference,
       status: schema.platformDemoLeads.status, followUpStatus: schema.platformDemoLeads.followUpStatus,
       followUpAt: schema.platformDemoLeads.followUpAt, internalNotes: schema.platformDemoLeads.internalNotes,
-      source: schema.platformDemoLeads.source, convertedOrganizationId: schema.platformDemoLeads.convertedOrganizationId,
+      source: schema.platformDemoLeads.source, requestedAccountTier: schema.platformDemoLeads.requestedAccountTier,
+      convertedOrganizationId: schema.platformDemoLeads.convertedOrganizationId,
       convertedAt: schema.platformDemoLeads.convertedAt, createdAt: schema.platformDemoLeads.createdAt,
     }).from(schema.platformDemoLeads).where(where).orderBy(desc(schema.platformDemoLeads.createdAt), desc(schema.platformDemoLeads.id)).limit(limit).offset((page - 1) * limit);
     return res.json({ leads, total: count?.total ?? 0, page, limit });
@@ -128,6 +129,10 @@ router.post('/:leadId/convert', async (req: AuthRequest, res) => {
   const id = Number(req.params.leadId);
   if (!Number.isSafeInteger(id) || id < 1) return res.status(400).json({ error: 'Invalid demo lead ID.' });
   const overrideEmail = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
+  const overrideTier =
+    req.body?.accountTier === 'LISTING_ONLY' || req.body?.accountTier === 'LISTING_AND_SOFTWARE'
+      ? (req.body.accountTier as 'LISTING_ONLY' | 'LISTING_AND_SOFTWARE')
+      : null;
   const actor = req.user!;
   try {
     const [preLead] = await database
@@ -151,9 +156,12 @@ router.post('/:leadId/convert', async (req: AuthRequest, res) => {
       if (lead.status === 'CONVERTED' || lead.convertedOrganizationId) throw new Error('LEAD_ALREADY_CONVERTED');
       const targetEmail = emailValidation.normalizedEmail;
       const slugBase = lead.hostelName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'hostel';
+      const resolvedTier =
+        overrideTier ??
+        (lead.requestedAccountTier === 'LISTING_ONLY' ? 'LISTING_ONLY' : 'LISTING_AND_SOFTWARE');
       const createdInvitation = await createInviteTx(tx, {
         organization: { name: lead.hostelName, slug: `${slugBase}-${crypto.randomBytes(4).toString('hex')}`, commercialClassification: 'DEMO',
-          upiPayeeName: lead.hostelName, planTier: 'STARTER', phone: lead.phone, email: targetEmail,
+          upiPayeeName: lead.hostelName, planTier: 'STARTER', accountTier: resolvedTier, phone: lead.phone, email: targetEmail,
           address: lead.city, lateFeePerDay: 0, subscriptionStatus: 'PILOT', trialStartedAt: null, trialEndsAt: null,
           pilotEntitlement: true, subscriptionUpdatedAt: new Date() },
         createdByUserId: actor.id, actorName: actor.name, actorRole: 'ADMIN',
@@ -226,6 +234,10 @@ router.post('/:leadId/retry-invitation', async (req: AuthRequest, res) => {
   const id = Number(req.params.leadId);
   if (!Number.isSafeInteger(id) || id < 1) return res.status(400).json({ error: 'Invalid demo lead ID.' });
   const overrideEmail = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
+  const overrideTier =
+    req.body?.accountTier === 'LISTING_ONLY' || req.body?.accountTier === 'LISTING_AND_SOFTWARE'
+      ? (req.body.accountTier as 'LISTING_ONLY' | 'LISTING_AND_SOFTWARE')
+      : null;
   const actor = req.user!;
   try {
     const [lead] = await database

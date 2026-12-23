@@ -40,6 +40,8 @@ export interface PlatformSettingsRecord {
   planEntitlementsJson: Record<string, unknown>;
   notificationFundingPolicyJson: Record<string, unknown>;
   commercialDescriptionsJson: Record<string, unknown>;
+  listingMonthlyPricePaise: number;
+  showListingPricePublicly: boolean;
   createdByUserId: number | null;
   reason: string;
   effectiveFrom: Date;
@@ -116,6 +118,8 @@ export const publishPlatformSettingsSchema = z
     planEntitlementsJson: z.record(z.string(), z.unknown()).optional(),
     notificationFundingPolicyJson: z.record(z.string(), z.unknown()).optional(),
     commercialDescriptionsJson: z.record(z.string(), z.unknown()).optional(),
+    listingMonthlyPricePaise: int4NonNeg.default(0),
+    showListingPricePublicly: z.boolean().default(false),
     effectiveFrom: z.coerce.date().optional(),
     reason: z.string().trim().min(3, 'Change reason is required (min 3 characters).').max(500),
   })
@@ -158,6 +162,8 @@ export function getDefaultPlatformSettings(now: Date = new Date()): PlatformSett
     >,
     notificationFundingPolicyJson: structuredClone(DEFAULT_NOTIFICATION_FUNDING_POLICY),
     commercialDescriptionsJson: structuredClone(DEFAULT_COMMERCIAL_DESCRIPTIONS),
+    listingMonthlyPricePaise: 0,
+    showListingPricePublicly: false,
     createdByUserId: null,
     reason: 'System fallback defaults (no published platform settings version yet).',
     effectiveFrom: now,
@@ -202,6 +208,8 @@ export function toPlatformSettingsRecord(row: PersistedPlatformSettingsRow): Pla
       row.commercialDescriptionsJson && Object.keys(row.commercialDescriptionsJson).length > 0
         ? row.commercialDescriptionsJson
         : structuredClone(DEFAULT_COMMERCIAL_DESCRIPTIONS),
+    listingMonthlyPricePaise: row.listingMonthlyPricePaise ?? 0,
+    showListingPricePublicly: Boolean(row.showListingPricePublicly),
     createdByUserId: row.createdByUserId,
     reason: row.reason,
     effectiveFrom: row.effectiveFrom,
@@ -361,6 +369,8 @@ export async function publishPlatformSettingsVersion(
       planEntitlementsJson,
       notificationFundingPolicyJson,
       commercialDescriptionsJson,
+      listingMonthlyPricePaise: parsed.listingMonthlyPricePaise,
+      showListingPricePublicly: parsed.showListingPricePublicly,
       createdByUserId: params.actor.id,
       reason: parsed.reason,
       effectiveFrom,

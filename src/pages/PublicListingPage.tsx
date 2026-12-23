@@ -4,7 +4,15 @@ import { Link, useParams } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { ArrowLeft, CheckCircle2, MapPin, Phone } from 'lucide-react';
+import {
+  ArrowLeft,
+  CheckCircle2,
+  ExternalLink,
+  MapPin,
+  Phone,
+  ShieldCheck,
+  Star,
+} from 'lucide-react';
 import { PublicFooter } from '../components/public/PublicFooter';
 import { PublicNavbar } from '../components/public/PublicNavbar';
 import { SeoHead } from '../components/seo/SeoHead';
@@ -12,6 +20,7 @@ import { ImageWithFallback } from '../components/ui/ImageWithFallback';
 import { useToast } from '../context/ToastContext';
 import { apiFetch } from '../lib/api';
 import { formatIndianPhone, formatINR } from '../lib/format';
+import { resolveHostelPhotoSrc } from '../lib/hostelPhotos';
 
 interface RoomSummary {
   roomType: string;
@@ -21,6 +30,17 @@ interface RoomSummary {
   acAvailable: boolean;
 }
 
+interface PropertyReviewItem {
+  id: number;
+  reviewerName: string;
+  stayDurationLabel: string;
+  rating: number;
+  title: string;
+  comment: string;
+  isVerifiedStay: boolean;
+  createdAt: string;
+}
+
 interface PublicPropertyDetail {
   id: number;
   name: string;
@@ -28,6 +48,9 @@ interface PublicPropertyDetail {
   address: string;
   locality: string;
   city: string;
+  latitude?: number | null;
+  longitude?: number | null;
+  nearbyLandmarks?: string[];
   genderType: 'BOYS' | 'GIRLS' | 'COED';
   amenities: string[];
   photos: string[];
@@ -40,6 +63,15 @@ interface PublicPropertyDetail {
   minRent: number;
   maxRent: number;
   roomSummary: RoomSummary[];
+  avgRating?: number | null;
+  reviewCount?: number;
+  softwareFeatures?: {
+    isSoftwarePowered: boolean;
+    hasWhatsappAlerts: boolean;
+    hasDigitalReceipts: boolean;
+    hasStudentPortal: boolean;
+  };
+  reviews?: PropertyReviewItem[];
 }
 
 const formSchema = z.object({
@@ -67,6 +99,13 @@ export function PublicListingPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [submitted, setSubmitted] = useState(false);
+
+  const [revName, setRevName] = useState('');
+  const [revStay, setRevStay] = useState('Resident');
+  const [revRating, setRevRating] = useState(5);
+  const [revTitle, setRevTitle] = useState('');
+  const [revComment, setRevComment] = useState('');
+  const [revBusy, setRevBusy] = useState(false);
   const { showToast } = useToast();
 
   const {
@@ -117,6 +156,50 @@ export function PublicListingPage() {
     }
   };
 
+  const submitReview = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!property || revBusy) return;
+    setRevBusy(true);
+    try {
+      const res = await apiFetch<{ review: PropertyReviewItem; message: string }>(
+        `/api/public/properties/${property.slug}/reviews`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            reviewerName: revName,
+            stayDurationLabel: revStay,
+            rating: revRating,
+            title: revTitle,
+            comment: revComment,
+            website: '',
+          }),
+        }
+      );
+      setProperty((prev) => {
+        if (!prev) return prev;
+        const nextReviews = [res.review, ...(prev.reviews ?? [])];
+        const nextCount = nextReviews.length;
+        const nextAvg =
+          Math.round((nextReviews.reduce((s, r) => s + r.rating, 0) / nextCount) * 10) / 10;
+        return {
+          ...prev,
+          reviews: nextReviews,
+          reviewCount: nextCount,
+          avgRating: nextAvg,
+        };
+      });
+      setRevName('');
+      setRevTitle('');
+      setRevComment('');
+      setRevRating(5);
+      showToast(res.message || 'Review published!');
+    } catch (err: any) {
+      showToast(err.message || 'Could not publish review.', 'error');
+    } finally {
+      setRevBusy(false);
+    }
+  };
+
   if (loading) {
     return (
       <div className="mx-auto max-w-6xl px-4 py-12">
@@ -152,7 +235,7 @@ export function PublicListingPage() {
   const citySlug = property.city.toLowerCase().replace(/[^a-z0-9]+/g, '-');
 
   return (
-    <div className="min-h-screen bg-[#FAFCFB] text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+    <div className="min-h-screen bg-[#FAFCFB] text-slate-900 dark:bg-[#030712] dark:text-slate-100">
       <SeoHead
         title={`${property.name} — ${property.locality}, ${property.city} | PGMantra`}
         description={`${property.genderType === 'BOYS' ? 'Boys' : property.genderType === 'GIRLS' ? 'Girls' : 'Co-Ed'} hostel in ${property.locality}, ${property.city}. ${property.vacantBeds} beds available starting from ${formatINR(property.minRent)}/month.`}
@@ -175,6 +258,15 @@ export function PublicListingPage() {
             },
             telephone: property.contactPhone,
             priceRange: `${formatINR(property.minRent)} - ${formatINR(property.maxRent)}`,
+            ...(typeof property.avgRating === 'number' && (property.reviewCount ?? 0) > 0
+              ? {
+                  aggregateRating: {
+                    '@type': 'AggregateRating',
+                    ratingValue: property.avgRating,
+                    reviewCount: property.reviewCount,
+                  },
+                }
+              : {}),
           },
           {
             '@context': 'https://schema.org',
@@ -216,26 +308,67 @@ export function PublicListingPage() {
             <h1 className="mt-1.5 font-display text-3xl font-bold tracking-tight text-slate-900 sm:text-4xl dark:text-white">
               {property.name}
             </h1>
-            <p className="mt-2 flex items-center gap-1.5 text-sm text-slate-600 dark:text-slate-400">
+            <p className="mt-2 flex flex-wrap items-center gap-2 text-sm text-slate-600 dark:text-slate-400">
               <MapPin className="h-4 w-4 shrink-0 text-slate-400" />
               <span>
                 {property.address}, {property.locality}, {property.city}
               </span>
+              {typeof property.latitude === 'number' && typeof property.longitude === 'number' && (
+                <a
+                  href={`https://www.google.com/maps/search/?api=1&query=${property.latitude},${property.longitude}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-0.5 text-xs font-semibold text-[#065F46] hover:border-emerald-500/50 dark:border-slate-700 dark:bg-slate-900 dark:text-emerald-300"
+                >
+                  <span>Directions</span>
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+              )}
+              {typeof property.avgRating === 'number' && (property.reviewCount ?? 0) > 0 && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/10 px-2.5 py-0.5 text-xs font-bold text-amber-700 dark:text-amber-300">
+                  <Star className="h-3.5 w-3.5 fill-current" />
+                  <span>{property.avgRating.toFixed(1)} · {property.reviewCount} reviews</span>
+                </span>
+              )}
             </p>
           </div>
           <div className="text-left md:text-right">
             <p className="text-xs text-slate-500 dark:text-slate-400">Monthly Tariff Range</p>
             <p className="font-mono text-2xl font-bold tabular-nums text-slate-900 dark:text-white">
-              {formatINR(property.minRent)} – {formatINR(property.maxRent)}
+              {property.minRent > 0 ? `${formatINR(property.minRent)} – ${formatINR(property.maxRent)}` : 'Call for tariff'}
             </p>
           </div>
         </div>
+
+        {property.softwareFeatures?.isSoftwarePowered && (
+          <section className="mt-6 rounded-2xl border border-emerald-500/30 bg-emerald-500/5 p-4 sm:p-5 dark:border-emerald-500/25 dark:bg-emerald-950/25">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="h-5 w-5 text-[#065F46] dark:text-emerald-400" />
+                <span className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                  PGMantra Verified Software Residence
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-2 text-xs font-semibold">
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-3 py-1 text-[#065F46] dark:text-emerald-300">
+                  <CheckCircle2 className="h-3.5 w-3.5" /> Automated WhatsApp Rent Alerts
+                </span>
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-3 py-1 text-[#065F46] dark:text-emerald-300">
+                  <CheckCircle2 className="h-3.5 w-3.5" /> Instant Digital Payment Receipts
+                </span>
+                <span className="inline-flex items-center gap-1 rounded-full bg-cyan-500/15 px-3 py-1 text-cyan-800 dark:text-cyan-300">
+                  <CheckCircle2 className="h-3.5 w-3.5" /> Student Portal &amp; Complaint Tracker
+                </span>
+              </div>
+            </div>
+          </section>
+        )}
 
         {/* Photo Gallery */}
         <div className="mt-6 grid gap-4 md:grid-cols-4">
           <div className="aspect-16/10 overflow-hidden rounded-xl border border-slate-200 md:col-span-2 md:row-span-2 md:aspect-auto dark:border-slate-800">
             <ImageWithFallback
-              src={property.photos[0]}
+              src={resolveHostelPhotoSrc(property.photos[0], 0)}
               alt={`${property.name} main view`}
               className="h-full w-full object-cover"
               fallbackTitle={property.name}
@@ -247,7 +380,7 @@ export function PublicListingPage() {
               className="aspect-4/3 overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800"
             >
               <ImageWithFallback
-                src={photo}
+                src={resolveHostelPhotoSrc(photo, idx + 1)}
                 alt={`${property.name} room ${idx + 1}`}
                 className="h-full w-full object-cover"
               />
@@ -271,9 +404,9 @@ export function PublicListingPage() {
               <h2 className="font-display text-xl font-semibold text-slate-900 dark:text-white">
                 Room Options &amp; Live Availability
               </h2>
-              <div className="mt-3 overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+              <div className="mt-3 overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#080F1E]">
                 <table className="w-full text-left text-sm">
-                  <thead className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
+                  <thead className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500 dark:border-slate-800 dark:bg-[#050A14] dark:text-slate-400">
                     <tr>
                       <th className="px-4 py-3">Sharing Type</th>
                       <th className="px-4 py-3">AC / Non-AC</th>
@@ -311,7 +444,7 @@ export function PublicListingPage() {
                 {property.amenities.map((a) => (
                   <div
                     key={a}
-                    className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
+                    className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-700 dark:border-slate-800 dark:bg-[#080F1E] dark:text-slate-300"
                   >
                     <CheckCircle2 className="h-4 w-4 shrink-0 text-[#10B981]" />
                     <span>{a}</span>
@@ -319,6 +452,25 @@ export function PublicListingPage() {
                 ))}
               </div>
             </section>
+
+            {Array.isArray(property.nearbyLandmarks) && property.nearbyLandmarks.length > 0 && (
+              <section>
+                <h2 className="font-display text-xl font-semibold text-slate-900 dark:text-white">
+                  Nearby Colleges &amp; Landmarks
+                </h2>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  {property.nearbyLandmarks.map((lm) => (
+                    <span
+                      key={lm}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 dark:border-slate-800 dark:bg-[#080F1E] dark:text-slate-200"
+                    >
+                      <MapPin className="h-3.5 w-3.5 text-[#10B981]" />
+                      {lm}
+                    </span>
+                  ))}
+                </div>
+              </section>
+            )}
 
             <section>
               <h2 className="font-display text-xl font-semibold text-slate-900 dark:text-white">
@@ -332,6 +484,129 @@ export function PublicListingPage() {
                   </li>
                 ))}
               </ul>
+            </section>
+
+            {/* Student Ratings & Reviews */}
+            <section className="border-t border-slate-200 pt-8 dark:border-slate-800">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-display text-xl font-semibold text-slate-900 dark:text-white">
+                    Student Ratings &amp; Reviews
+                  </h2>
+                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                    Real feedback from residents and visiting students.
+                  </p>
+                </div>
+                {typeof property.avgRating === 'number' && (property.reviewCount ?? 0) > 0 && (
+                  <div className="flex items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2">
+                    <Star className="h-4 w-4 fill-amber-500 text-amber-500" />
+                    <span className="font-mono text-base font-bold text-slate-900 dark:text-white">
+                      {property.avgRating.toFixed(1)}
+                    </span>
+                    <span className="text-xs text-slate-600 dark:text-slate-300">
+                      ({property.reviewCount})
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {(property.reviews?.length ?? 0) > 0 ? (
+                <div className="mt-4 space-y-3">
+                  {property.reviews!.map((rev) => (
+                    <article key={rev.id} className="pg-card-static p-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                            {rev.reviewerName}
+                          </span>
+                          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                            {rev.stayDurationLabel}
+                          </span>
+                          {rev.isVerifiedStay && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-[#065F46] dark:text-emerald-300">
+                              <CheckCircle2 className="h-3 w-3" /> Verified Stay
+                            </span>
+                          )}
+                        </div>
+                        <span className="inline-flex items-center gap-1 font-mono text-xs font-bold text-amber-600 dark:text-amber-300">
+                          <Star className="h-3.5 w-3.5 fill-current" />
+                          {rev.rating}.0
+                        </span>
+                      </div>
+                      {rev.title && (
+                        <p className="mt-1.5 text-sm font-semibold text-slate-800 dark:text-slate-100">
+                          {rev.title}
+                        </p>
+                      )}
+                      <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">{rev.comment}</p>
+                    </article>
+                  ))}
+                </div>
+              ) : (
+                <p className="mt-4 text-sm text-slate-500 dark:text-slate-400">
+                  No student reviews yet. Be the first to review {property.name}.
+                </p>
+              )}
+
+              <form onSubmit={submitReview} className="pg-card-static mt-5 space-y-3 p-4">
+                <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                  Share Your Experience
+                </h3>
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <input
+                    required
+                    minLength={2}
+                    maxLength={80}
+                    placeholder="Your name"
+                    value={revName}
+                    onChange={(e) => setRevName(e.target.value)}
+                    className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-800 dark:bg-[#050A14]"
+                  />
+                  <input
+                    maxLength={60}
+                    placeholder="Stay (e.g. 6 months)"
+                    value={revStay}
+                    onChange={(e) => setRevStay(e.target.value)}
+                    className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-800 dark:bg-[#050A14]"
+                  />
+                  <Select
+                    aria-label="Rating out of 5"
+                    value={String(revRating)}
+                    onChange={(e) => setRevRating(Number(e.target.value))}
+                    className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-800 dark:bg-[#050A14]"
+                  >
+                    <option value="5">5 ★ — Excellent</option>
+                    <option value="4">4 ★ — Very Good</option>
+                    <option value="3">3 ★ — Good</option>
+                    <option value="2">2 ★ — Fair</option>
+                    <option value="1">1 ★ — Poor</option>
+                  </Select>
+                </div>
+                <input
+                  maxLength={120}
+                  placeholder="Headline (optional, e.g., Clean rooms & homely Andhra mess)"
+                  value={revTitle}
+                  onChange={(e) => setRevTitle(e.target.value)}
+                  className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-800 dark:bg-[#050A14]"
+                />
+                <textarea
+                  required
+                  minLength={10}
+                  maxLength={800}
+                  rows={2}
+                  placeholder="Describe rooms, cleanliness, food quality, and owner support..."
+                  value={revComment}
+                  onChange={(e) => setRevComment(e.target.value)}
+                  className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-800 dark:bg-[#050A14]"
+                />
+                <button
+                  type="submit"
+                  disabled={revBusy}
+                  className="pg-btn-secondary min-h-[38px] px-4 py-1.5 text-xs"
+                >
+                  {revBusy ? 'Publishing…' : 'Submit Review'}
+                </button>
+              </form>
             </section>
           </div>
 
@@ -349,31 +624,22 @@ export function PublicListingPage() {
               </p>
 
               {submitted ? (
-                <div className="mt-6 rounded-lg border border-teal-200 bg-teal-50 p-5 text-sm text-teal-900 dark:border-teal-800 dark:bg-teal-950/60 dark:text-teal-200">
+                <div className="mt-5 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200">
                   <p className="font-semibold">Enquiry Submitted Successfully</p>
-                  <p className="mt-1 text-xs leading-relaxed">
-                    Thank you! {property.contactName} will reach out on WhatsApp or phone to confirm your
-                    visit slot.
+                  <p className="mt-1 text-xs">
+                    Our hostel manager will contact you on your mobile number to confirm a room visit.
                   </p>
                   <button
                     type="button"
                     onClick={() => setSubmitted(false)}
                     className="mt-3 text-xs font-semibold underline"
                   >
-                    Send another enquiry
+                    Submit another enquiry
                   </button>
                 </div>
               ) : (
                 <form onSubmit={handleSubmit(onSubmit)} className="mt-5 space-y-4">
-                  {/* Honeypot field hidden from human users */}
-                  <input
-                    type="text"
-                    tabIndex={-1}
-                    autoComplete="off"
-                    aria-hidden="true"
-                    className="hidden"
-                    {...register('website')}
-                  />
+                  <input type="text" {...register('website')} className="hidden" tabIndex={-1} autoComplete="off" />
 
                   <div>
                     <label htmlFor="enq-name" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
@@ -384,7 +650,7 @@ export function PublicListingPage() {
                       type="text"
                       placeholder="e.g., Rahul Sharma"
                       {...register('name')}
-                      className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-teal-600 focus:bg-white dark:focus:bg-slate-950 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                      className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-teal-600 focus:bg-white dark:focus:bg-[#050A14] focus:outline-none dark:border-slate-700 dark:bg-[#050A14] dark:text-white"
                     />
                     {errors.name && <p className="mt-1 text-xs text-red-600">{errors.name.message}</p>}
                   </div>
@@ -398,7 +664,7 @@ export function PublicListingPage() {
                       type="tel"
                       placeholder="9845012345"
                       {...register('phone')}
-                      className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-teal-600 focus:bg-white dark:focus:bg-slate-950 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                      className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-teal-600 focus:bg-white dark:focus:bg-[#050A14] focus:outline-none dark:border-slate-700 dark:bg-[#050A14] dark:text-white"
                     />
                     {errors.phone && <p className="mt-1 text-xs text-red-600">{errors.phone.message}</p>}
                   </div>
@@ -412,7 +678,7 @@ export function PublicListingPage() {
                       type="email"
                       placeholder="name@example.com"
                       {...register('email')}
-                      className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-teal-600 focus:bg-white dark:focus:bg-slate-950 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                      className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-teal-600 focus:bg-white dark:focus:bg-[#050A14] focus:outline-none dark:border-slate-700 dark:bg-[#050A14] dark:text-white"
                     />
                     <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
                       Optional email for visit confirmation details.
@@ -428,7 +694,7 @@ export function PublicListingPage() {
                       <Select
                         id="enq-room"
                         {...register('preferredRoomType')}
-                        className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-teal-600 focus:bg-white dark:focus:bg-slate-950 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                        className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-teal-600 focus:bg-white dark:focus:bg-[#050A14] focus:outline-none dark:border-slate-700 dark:bg-[#050A14] dark:text-white"
                       >
                         <option value="SINGLE">Single Room</option>
                         <option value="DOUBLE">Double Sharing</option>
@@ -444,7 +710,7 @@ export function PublicListingPage() {
                         id="enq-date"
                         type="date"
                         {...register('moveInDate')}
-                        className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-teal-600 focus:bg-white dark:focus:bg-slate-950 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                        className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-teal-600 focus:bg-white dark:focus:bg-[#050A14] focus:outline-none dark:border-slate-700 dark:bg-[#050A14] dark:text-white"
                       />
                     </div>
                   </div>
@@ -458,7 +724,7 @@ export function PublicListingPage() {
                       rows={3}
                       placeholder="Preferred visit timing or questions..."
                       {...register('message')}
-                      className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-teal-600 focus:bg-white dark:focus:bg-slate-950 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                      className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-teal-600 focus:bg-white dark:focus:bg-[#050A14] focus:outline-none dark:border-slate-700 dark:bg-[#050A14] dark:text-white"
                     />
                   </div>
 

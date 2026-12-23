@@ -175,6 +175,8 @@ function createBillingTestStore(): BillingTestStore {
         planEntitlementsJson: {},
         notificationFundingPolicyJson: {},
         commercialDescriptionsJson: {},
+        listingMonthlyPricePaise: 0,
+        showListingPricePublicly: false,
         createdByUserId: 1,
         reason: 'Initial settings',
         effectiveFrom: now,

@@ -422,7 +422,7 @@ export async function acceptInvitation(token: string, password: string, now = ne
     }
 
     let finalOrganization = organization;
-    if (invitation.role === 'OWNER') {
+    if (invitation.role === 'OWNER' && organization.accountTier !== 'LISTING_ONLY') {
       const activation = await activateOwnerTrialIfEligibleTx(createDbSubscriptionTx(tx), {
         organizationId: invitation.organizationId,
         actorUserId: user.id,

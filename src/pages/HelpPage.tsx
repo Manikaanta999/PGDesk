@@ -54,7 +54,7 @@ export function HelpPage() {
         jsonLd={buildFaqPageJsonLd(ALL_FAQS)}
       />
 
-      <PublicNavbar primaryCtaLabel="Start Free" primaryCtaHref="/#request-demo" />
+      <PublicNavbar primaryCtaLabel="List Your Hostel" primaryCtaHref="/#request-demo" />
 
       <main className="mx-auto max-w-4xl px-4 py-12 sm:px-6 lg:px-8">
         <Link
@@ -96,7 +96,7 @@ export function HelpPage() {
             Contact Support
           </Link>
           <Link to="/#request-demo" className="pg-btn-primary min-h-[48px] px-5 py-2.5 text-sm">
-            <span>Request Free Demo</span>
+            <span>Request Account</span>
             <ArrowRight className="h-4 w-4" />
           </Link>
         </div>

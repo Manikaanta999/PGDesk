@@ -133,7 +133,7 @@ export const LANDING_HOME_COPY: Record<LanguageCode, HomePageCopy> = {
         headline: 'Run your hostel from your phone.',
         altHeadlineOption: 'Rent collected. Beds full. No register.',
         subline: 'See empty beds, know who paid, send reminders. All on WhatsApp.',
-        primaryCta: 'Start free for 30 days',
+        primaryCta: 'Request Account / List Hostel',
         secondaryCta: 'Watch 30-second demo',
         voiceBtnPlay: 'Telugu voice',
         voiceBtnStop: 'Stop voice',
@@ -310,7 +310,7 @@ export const LANDING_HOME_COPY: Record<LanguageCode, HomePageCopy> = {
     },
     mobileBar: {
       whatsapp: 'WhatsApp',
-      callOrDemo: 'Start Free',
+      callOrDemo: 'List Your Hostel',
     },
   },
   // All Telugu homepage translations below require native review (NEEDS-REVIEW)

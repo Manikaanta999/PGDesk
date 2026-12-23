@@ -231,7 +231,7 @@ export function LandingPage() {
     <div
       id="top"
       lang={language === 'te' ? 'te' : 'en'}
-      className="min-h-screen bg-[#FAFCFB] pb-28 text-slate-900 md:pb-0 dark:bg-slate-950 dark:text-slate-100"
+      className="min-h-screen bg-[#FAFCFB] pb-28 text-slate-900 md:pb-0 dark:bg-[#030712] dark:text-slate-100"
     >
       <SeoHead
         title="PGMantra — Hostel & PG Management Software + Hostel Directory across India"
@@ -246,7 +246,7 @@ export function LandingPage() {
         jsonLd={jsonLd}
       />
 
-      <PublicNavbar primaryCtaLabel="Start Free" primaryCtaHref="#request-demo" />
+      <PublicNavbar primaryCtaLabel="List Your Hostel" primaryCtaHref="#request-demo" />
 
       {/* SCREEN 1: HERO + TOP ROLE SWITCH */}
       <section className="pg-canvas-grid border-b border-slate-200/80 py-7 sm:py-14 dark:border-slate-800">

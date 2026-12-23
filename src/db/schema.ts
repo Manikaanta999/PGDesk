@@ -4,6 +4,7 @@ import {
   bigint,
   check,
   date,
+  doublePrecision,
   foreignKey,
   index,
   integer,
@@ -15,6 +16,15 @@ import {
   timestamp,
   uniqueIndex,
 } from 'drizzle-orm/pg-core';
+
+export type AccountTier = 'LISTING_ONLY' | 'LISTING_AND_SOFTWARE';
+
+export interface RoomPricingSummaryItem {
+  sharingType: 'SINGLE' | 'DOUBLE' | 'TRIPLE' | 'DORM';
+  monthlyRent: number;
+  acAvailable: boolean;
+  vacantBeds?: number;
+}
 import type { WrappedDataKey } from '../lib/encryption.ts';
 
 export const userRoleEnum = pgEnum('user_role', ['ADMIN', 'OWNER', 'MANAGER', 'TENANT']);
@@ -105,6 +115,7 @@ export const organizations = pgTable(
     gstin: text('gstin').notNull().default(''),
     gstRatePct: integer('gst_rate_pct').notNull().default(0),
     planTier: text('plan_tier').notNull().default('GROWTH'),
+    accountTier: text('account_tier').notNull().default('LISTING_AND_SOFTWARE'),
     subscriptionStatus: text('subscription_status').notNull().default('PILOT'),
     commercialClassification: text('commercial_classification').notNull().default('UNCLASSIFIED'),
     onboardingIdempotencyKey: text('onboarding_idempotency_key'),
@@ -133,6 +144,10 @@ export const organizations = pgTable(
     uniqueIndex('organizations_slug_idx').on(table.slug),
     uniqueIndex('organizations_onboarding_idempotency_idx').on(table.onboardingIdempotencyKey),
     check('organizations_commercial_classification_check', sql`${table.commercialClassification} IN ('CUSTOMER', 'PILOT', 'DEMO', 'INTERNAL', 'TEST', 'UNCLASSIFIED')`),
+    check(
+      'organizations_account_tier_check',
+      sql`${table.accountTier} IN ('LISTING_ONLY', 'LISTING_AND_SOFTWARE')`
+    ),
     check(
       'organizations_subscription_status_check',
       sql`${table.subscriptionStatus} IN ('TRIALING', 'PILOT', 'ACTIVE', 'PAST_DUE', 'SUSPENDED', 'EXPIRED', 'CANCELLED')`
@@ -266,6 +281,10 @@ export const properties = pgTable(
     address: text('address').notNull(),
     locality: text('locality').notNull().default('Koramangala'),
     city: text('city').notNull(),
+    latitude: doublePrecision('latitude'),
+    longitude: doublePrecision('longitude'),
+    nearbyLandmarks: jsonb('nearby_landmarks').$type<string[]>().notNull().default([]),
+    roomPricingSummary: jsonb('room_pricing_summary').$type<RoomPricingSummaryItem[]>().notNull().default([]),
     genderType: genderTypeEnum('gender_type').notNull().default('BOYS'),
     amenities: jsonb('amenities').$type<string[]>().notNull().default([]),
     photos: jsonb('photos').$type<string[]>().notNull().default([]),
@@ -291,6 +310,14 @@ export const properties = pgTable(
     check(
       'properties_record_status_check',
       sql`${table.recordStatus} IN ('ACTIVE', 'ARCHIVED')`
+    ),
+    check(
+      'properties_latitude_check',
+      sql`${table.latitude} IS NULL OR (${table.latitude} >= -90 AND ${table.latitude} <= 90)`
+    ),
+    check(
+      'properties_longitude_check',
+      sql`${table.longitude} IS NULL OR (${table.longitude} >= -180 AND ${table.longitude} <= 180)`
     ),
     check(
       'properties_automation_activation_check',
@@ -1413,6 +1440,8 @@ export const platformSettingsVersions = pgTable(
       .$type<Record<string, unknown>>()
       .notNull()
       .default({}),
+    listingMonthlyPricePaise: integer('listing_monthly_price_paise').notNull().default(0),
+    showListingPricePublicly: boolean('show_listing_price_publicly').notNull().default(false),
     createdByUserId: integer('created_by_user_id')
       .references(() => users.id, { onDelete: 'restrict' })
       .notNull(),
@@ -1450,6 +1479,10 @@ export const platformSettingsVersions = pgTable(
     check(
       'platform_settings_wallet_policy_check',
       sql`${table.walletInsufficientBalancePolicy} IN ('PAUSE_WHATSAPP_CONTINUE_EMAIL_INAPP', 'BLOCK_OWNER_FUNDED', 'ALLOW_POSTPAID_GRACE')`
+    ),
+    check(
+      'platform_settings_listing_price_check',
+      sql`${table.listingMonthlyPricePaise} >= 0`
     ),
     uniqueIndex('platform_settings_versions_number_idx').on(table.versionNumber),
     uniqueIndex('platform_settings_versions_active_idx')
@@ -2118,6 +2151,7 @@ export const platformDemoLeads = pgTable(
     followUpAt: timestamp('follow_up_at'),
     internalNotes: text('internal_notes').notNull().default(''),
     source: text('source').notNull().default('PUBLIC_DEMO_FORM'),
+    requestedAccountTier: text('requested_account_tier').notNull().default('LISTING_AND_SOFTWARE'),
     submissionFingerprint: text('submission_fingerprint').notNull(),
     convertedOrganizationId: integer('converted_organization_id').references(() => organizations.id, {
       onDelete: 'set null',
@@ -2138,6 +2172,10 @@ export const platformDemoLeads = pgTable(
     check(
       'platform_demo_leads_status_check',
       sql`${table.status} IN ('NEW', 'CONTACTED', 'DEMO_SCHEDULED', 'CONVERTED', 'REJECTED', 'LOST')`
+    ),
+    check(
+      'platform_demo_leads_requested_tier_check',
+      sql`${table.requestedAccountTier} IN ('LISTING_ONLY', 'LISTING_AND_SOFTWARE')`
     ),
     index('platform_demo_leads_status_idx').on(table.status, table.createdAt),
     index('platform_demo_leads_email_idx').on(table.email),
@@ -2643,3 +2681,56 @@ export const organizationWhatsappConfigsRelations = relations(
     }),
   })
 );
+
+export const propertyReviews = pgTable(
+  'property_reviews',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    propertyId: integer('property_id')
+      .references(() => properties.id, { onDelete: 'cascade' })
+      .notNull(),
+    reviewerUserId: integer('reviewer_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    reviewerName: text('reviewer_name').notNull(),
+    stayDurationLabel: text('stay_duration_label').notNull().default('Verified Resident'),
+    rating: integer('rating').notNull(),
+    title: text('title').notNull().default(''),
+    comment: text('comment').notNull(),
+    isVerifiedStay: boolean('is_verified_stay').notNull().default(false),
+    moderationStatus: text('moderation_status').notNull().default('APPROVED'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('property_reviews_property_status_idx').on(
+      table.propertyId,
+      table.moderationStatus,
+      table.createdAt
+    ),
+    index('property_reviews_org_idx').on(table.organizationId),
+    check('property_reviews_rating_check', sql`${table.rating} >= 1 AND ${table.rating} <= 5`),
+    check(
+      'property_reviews_moderation_check',
+      sql`${table.moderationStatus} IN ('APPROVED', 'PENDING', 'HIDDEN')`
+    ),
+  ]
+);
+
+export const propertyReviewsRelations = relations(propertyReviews, ({ one }) => ({
+  organization: one(organizations, {
+    fields: [propertyReviews.organizationId],
+    references: [organizations.id],
+  }),
+  property: one(properties, {
+    fields: [propertyReviews.propertyId],
+    references: [properties.id],
+  }),
+  reviewer: one(users, {
+    fields: [propertyReviews.reviewerUserId],
+    references: [users.id],
+  }),
+}));

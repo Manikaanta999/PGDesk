@@ -552,7 +552,27 @@ export function DashboardLayout({ title, breadcrumb, actions, children }: Dashbo
           </div>
         </header>
 
-        <main className="min-w-0 flex-1 p-4 pb-24 sm:p-6 sm:pb-24 lg:p-8 lg:pb-8">{children}</main>
+        <main className="min-w-0 flex-1 p-4 pb-24 sm:p-6 sm:pb-24 lg:p-8 lg:pb-8">
+          {organization?.accountTier === 'LISTING_ONLY' && user?.role === 'OWNER' && (
+            <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-3 text-sm dark:border-emerald-500/25 dark:bg-emerald-950/35">
+              <div className="min-w-0">
+                <p className="font-display font-bold text-slate-900 dark:text-white">
+                  Listing-Only Mode Active — Your hostel is visible for student leads
+                </p>
+                <p className="text-xs text-slate-600 dark:text-slate-300">
+                  Upgrade to Listing + Software to keep your hostel listing free and unlock the Bed Map, automated WhatsApp Rent Alerts &amp; Digital Receipts (30-Day Free Trial).
+                </p>
+              </div>
+              <Link
+                to="/dashboard/subscription-billing"
+                className="pg-btn-primary min-h-[38px] shrink-0 px-4 py-1.5 text-xs"
+              >
+                Unlock Software + Free Listing
+              </Link>
+            </div>
+          )}
+          {children}
+        </main>
       </div>
 
       {/* Mobile & Tablet More Sheet */}

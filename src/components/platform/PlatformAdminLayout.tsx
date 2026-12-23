@@ -70,9 +70,9 @@ export const PLATFORM_ADMIN_NAV_ITEMS: readonly PlatformAdminNavItem[] = [
   {
     id: 'leads',
     to: '/platform-admin/leads',
-    label: 'Demo requests',
-    shortLabel: 'Leads',
-    description: 'Demo CRM & owner onboarding',
+    label: 'Account requests',
+    shortLabel: 'Requests',
+    description: 'Listing & software owner approvals',
     group: 'core',
     icon: UserPlus,
   },
@@ -257,7 +257,7 @@ export function PlatformAdminLayout({
     .join('');
 
   return (
-    <div className="flex min-h-screen overflow-x-clip bg-[#F8FAFC] text-slate-900 dark:bg-[#07111A] dark:text-slate-100">
+    <div className="flex min-h-screen overflow-x-clip bg-[#F8FAFC] text-slate-900 dark:bg-[#030712] dark:text-slate-100">
       <SeoHead
         title={`${title} | PGMantra Platform Admin`}
         description="PGMantra platform administration workspace."

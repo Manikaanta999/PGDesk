@@ -1,5 +1,14 @@
-import { useState, type FormEvent } from 'react';
-import { CheckCircle2, Mail, MessageCircle, Phone } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
+import {
+  Building2,
+  Check,
+  CheckCircle2,
+  Layers,
+  Mail,
+  MessageCircle,
+  Phone,
+  Sparkles,
+} from 'lucide-react';
 import { SUPPORT_CONTACT_CONFIG } from '../../config/supportContact';
 import { apiFetch } from '../../lib/api';
 import { formatTitleCase, isExternalMessagingDisabled } from '../../lib/format';
@@ -7,6 +16,13 @@ import { formatTitleCase, isExternalMessagingDisabled } from '../../lib/format';
 interface DemoRequestFormProps {
   embeddedInSplit?: boolean;
   onSuccessMessage?: string;
+}
+
+type AccountTierOption = 'LISTING_ONLY' | 'LISTING_AND_SOFTWARE';
+
+interface PublicListingOffer {
+  showListingPricePublicly: boolean;
+  listingMonthlyPricePaise: number | null;
 }
 
 const CONTACT_OPTIONS = [
@@ -22,7 +38,25 @@ const BED_SIZE_OPTIONS = [
   { label: '150+ Beds', value: '200' },
 ] as const;
 
+const LISTING_ONLY_FEATURES = [
+  'Appear in "Hostels Near Me" student location searches',
+  'Direct student phone & WhatsApp enquiry leads',
+  'Publish hostel photos, sharing rents, landmarks & reviews',
+] as const;
+
+const SOFTWARE_FULL_FEATURES = [
+  'Free Hostel Listing & Student Leads (Included Free)',
+  'Digital Floor, Room & Vacant Bed Map',
+  'Automated WhatsApp Rent Reminders & Receipts (150 free/mo)',
+  'UPI Proof Verification, Expenses & Student Portal Badges',
+] as const;
+
 export function DemoRequestForm({ embeddedInSplit = false }: DemoRequestFormProps) {
+  const [accountTier, setAccountTier] = useState<AccountTierOption>('LISTING_AND_SOFTWARE');
+  const [listingOffer, setListingOffer] = useState<PublicListingOffer>({
+    showListingPricePublicly: false,
+    listingMonthlyPricePaise: null,
+  });
   const [form, setForm] = useState({
     phone: '',
     contactName: '',
@@ -43,13 +77,33 @@ export function DemoRequestForm({ embeddedInSplit = false }: DemoRequestFormProp
   const [submittedWhatsappText, setSubmittedWhatsappText] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(() => {
+    let active = true;
+    apiFetch<PublicListingOffer>('/api/public/listing-offer')
+      .then((res) => {
+        if (active && res && typeof res.showListingPricePublicly === 'boolean') {
+          setListingOffer({
+            showListingPricePublicly: res.showListingPricePublicly,
+            listingMonthlyPricePaise:
+              typeof res.listingMonthlyPricePaise === 'number'
+                ? res.listingMonthlyPricePaise
+                : null,
+          });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const update = (key: keyof typeof form, value: string | boolean) =>
     setForm((current) => ({ ...current, [key]: value }));
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (!form.consent) {
-      setError('Please tick the box to allow PGMantra to contact you about hostel setup.');
+      setError('Please tick the box to allow PGMantra to send your account activation link.');
       return;
     }
     const cleanHostel = form.hostelName.trim();
@@ -76,16 +130,17 @@ export function DemoRequestForm({ embeddedInSplit = false }: DemoRequestFormProp
           message: form.message,
           estimatedBedCount: Number(form.estimatedBedCount || 0),
           referralCode: form.referralCode.trim(),
+          requestedAccountTier: accountTier,
           website: form.website,
           source: 'PUBLIC_DEMO_FORM',
         }),
       });
       setMessage(
         response.message ||
-          'Request received! We will message you on WhatsApp during support hours (9 AM – 8 PM IST).'
+          'Account request received! Once approved, you will receive your email activation link and WhatsApp confirmation.'
       );
       const summaryLines = [
-        'Hi PGMantra team, I just submitted an onboarding demo request.',
+        `Hi PGMantra team, I submitted a ${accountTier === 'LISTING_ONLY' ? 'Hostel Listing Only' : 'Listing + Full Software'} account request.`,
         `Owner: ${formatTitleCase(form.contactName)}`,
         `Hostel: ${cleanHostel}, ${formatTitleCase(cleanCity)}`,
         form.estimatedBedCount ? `Beds: ${form.estimatedBedCount}` : '',
@@ -109,7 +164,7 @@ export function DemoRequestForm({ embeddedInSplit = false }: DemoRequestFormProp
       setMoreDetailsOpen(false);
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : 'Request could not be sent. Please try again.'
+        err instanceof Error ? err.message : 'Account request could not be sent. Please try again.'
       );
     } finally {
       setBusy(false);
@@ -117,59 +172,39 @@ export function DemoRequestForm({ embeddedInSplit = false }: DemoRequestFormProp
   };
 
   const input =
-    'mt-1.5 min-h-[46px] w-full rounded-xl border border-slate-300 bg-[#FAFCFB] px-3.5 py-2.5 text-sm text-slate-900 transition-colors placeholder:text-slate-400 focus:border-[#065F46] focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-emerald-500';
+    'mt-1.5 min-h-[46px] w-full rounded-xl border border-slate-300 bg-[#FAFCFB] px-3.5 py-2.5 text-sm text-slate-900 transition-colors placeholder:text-slate-400 focus:border-[#065F46] focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 dark:border-slate-800 dark:bg-[#050A14] dark:text-white dark:focus:border-emerald-500';
+
+  const listingPriceFormatted =
+    listingOffer.showListingPricePublicly &&
+    listingOffer.listingMonthlyPricePaise !== null &&
+    listingOffer.listingMonthlyPricePaise > 0
+      ? `₹${Math.round(listingOffer.listingMonthlyPricePaise / 100)}/mo`
+      : null;
 
   return (
     <section
       id="demo"
       className={
         embeddedInSplit
-          ? 'scroll-mt-24 bg-white p-6 sm:p-8 lg:p-10 dark:bg-slate-900'
-          : 'scroll-mt-24 rounded-2xl border border-slate-200/90 bg-white p-6 shadow-[0_2px_12px_-2px_rgba(6,95,70,0.06)] sm:p-9 dark:border-slate-800 dark:bg-slate-900'
+          ? 'scroll-mt-24 bg-white p-6 sm:p-8 lg:p-10 dark:bg-[#080F1E]'
+          : 'scroll-mt-24 rounded-2xl border border-slate-200/90 bg-white p-6 shadow-[0_2px_12px_-2px_rgba(6,95,70,0.06)] sm:p-9 dark:border-slate-800/90 dark:bg-[#080F1E]'
       }
     >
       <div className={embeddedInSplit ? '' : 'mx-auto max-w-3xl'}>
         <div className={embeddedInSplit ? '' : 'text-center'}>
           <p className="text-xs font-bold uppercase tracking-wider text-[#065F46] dark:text-emerald-400">
-            Free 30-Day Setup
+            Owner Onboarding · Fast Approval
           </p>
           <h2 className="mt-1 font-display text-2xl font-bold text-slate-900 sm:text-3xl dark:text-white">
-            Request a Free Demo
+            Request Account &amp; List Your Hostel
           </h2>
           <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-300">
-            We message you on WhatsApp (9 AM – 8 PM IST).
+            Start by getting student leads or launch the complete hostel software—your listing is{' '}
+            <strong className="font-semibold text-[#065F46] dark:text-emerald-300">included free</strong> with Software.
           </p>
         </div>
 
         <form onSubmit={submit} className="mt-5 grid gap-3.5 sm:grid-cols-2">
-          <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200">
-            10-digit WhatsApp mobile number
-            <input
-              required
-              type="tel"
-              inputMode="numeric"
-              autoComplete="tel"
-              pattern="[0-9]{10}"
-              maxLength={10}
-              value={form.phone}
-              onChange={(e) => update('phone', e.target.value)}
-              className={input}
-              placeholder="9876543210"
-            />
-          </label>
-          <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200">
-            Owner / Manager Name
-            <input
-              required
-              minLength={2}
-              maxLength={100}
-              autoComplete="name"
-              placeholder="Full name"
-              value={form.contactName}
-              onChange={(e) => update('contactName', e.target.value)}
-              className={input}
-            />
-          </label>
           <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200">
             Hostel Name
             <input
@@ -194,6 +229,121 @@ export function DemoRequestForm({ embeddedInSplit = false }: DemoRequestFormProp
               className={input}
             />
           </label>
+          <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200">
+            Owner / Manager Name
+            <input
+              required
+              minLength={2}
+              maxLength={100}
+              autoComplete="name"
+              placeholder="Full name"
+              value={form.contactName}
+              onChange={(e) => update('contactName', e.target.value)}
+              className={input}
+            />
+          </label>
+          <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200">
+            10-digit WhatsApp mobile number
+            <input
+              required
+              type="tel"
+              inputMode="numeric"
+              autoComplete="tel"
+              pattern="[0-9]{10}"
+              maxLength={10}
+              value={form.phone}
+              onChange={(e) => update('phone', e.target.value)}
+              className={input}
+              placeholder="9876543210"
+            />
+          </label>
+
+          {/* Two-Tier Interactive Account Selection */}
+          <div className="sm:col-span-2 pt-1">
+            <span className="block text-xs font-semibold text-slate-800 dark:text-slate-200">
+              Choose Your Account Plan
+            </span>
+            <div
+              role="group"
+              aria-label="Account plan tier"
+              className="mt-2 grid gap-3 sm:grid-cols-2"
+            >
+              <button
+                type="button"
+                aria-pressed={accountTier === 'LISTING_ONLY'}
+                onClick={() => setAccountTier('LISTING_ONLY')}
+                className={`flex flex-col items-start rounded-2xl border p-4 text-left transition-all ${
+                  accountTier === 'LISTING_ONLY'
+                    ? 'border-[#065F46] bg-emerald-50/70 ring-2 ring-[#065F46]/25 dark:border-emerald-400 dark:bg-emerald-950/35 dark:ring-emerald-400/20'
+                    : 'border-slate-200 bg-[#FAFCFB] hover:border-slate-300 dark:border-slate-800 dark:bg-[#050A14] dark:hover:border-slate-700'
+                }`}
+              >
+                <div className="flex w-full items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 font-display text-sm font-bold text-slate-900 dark:text-white">
+                    <Building2 className="h-4 w-4 text-[#065F46] dark:text-emerald-400" />
+                    <span>Listing Only</span>
+                  </span>
+                  {listingPriceFormatted ? (
+                    <span className="rounded-full bg-slate-200/80 px-2.5 py-0.5 font-mono text-[11px] font-bold text-slate-800 dark:bg-slate-800 dark:text-slate-200">
+                      {listingPriceFormatted}
+                    </span>
+                  ) : (
+                    <span className="rounded-full bg-slate-200/80 px-2 py-0.5 text-[10px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                      Lead Generation
+                    </span>
+                  )}
+                </div>
+                <p className="mt-1 text-[11px] leading-relaxed text-slate-600 dark:text-slate-400">
+                  Best if you just want student enquiries without management tools yet.
+                </p>
+                {accountTier === 'LISTING_ONLY' && (
+                  <ul className="mt-3 space-y-1.5 border-t border-emerald-200/70 pt-2.5 text-[11px] font-medium text-slate-700 dark:border-emerald-900/50 dark:text-slate-200">
+                    {LISTING_ONLY_FEATURES.map((feat) => (
+                      <li key={feat} className="flex items-start gap-1.5">
+                        <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#065F46] dark:text-emerald-400" />
+                        <span>{feat}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </button>
+
+              <button
+                type="button"
+                aria-pressed={accountTier === 'LISTING_AND_SOFTWARE'}
+                onClick={() => setAccountTier('LISTING_AND_SOFTWARE')}
+                className={`flex flex-col items-start rounded-2xl border p-4 text-left transition-all ${
+                  accountTier === 'LISTING_AND_SOFTWARE'
+                    ? 'border-[#065F46] bg-emerald-50/80 ring-2 ring-[#065F46]/25 dark:border-emerald-400 dark:bg-emerald-950/45 dark:ring-emerald-400/20'
+                    : 'border-slate-200 bg-[#FAFCFB] hover:border-slate-300 dark:border-slate-800 dark:bg-[#050A14] dark:hover:border-slate-700'
+                }`}
+              >
+                <div className="flex w-full items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 font-display text-sm font-bold text-slate-900 dark:text-white">
+                    <Layers className="h-4 w-4 text-[#065F46] dark:text-emerald-400" />
+                    <span>Listing + Software</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1 rounded-full bg-[#065F46] px-2.5 py-0.5 text-[10px] font-bold text-white dark:bg-emerald-500 dark:text-slate-950">
+                    <Sparkles className="h-3 w-3" />
+                    Best Value
+                  </span>
+                </div>
+                <p className="mt-1 text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
+                  30-Day Free Trial, then ₹50/hostel + ₹1/occupied bed (Hostel Listing included free).
+                </p>
+                {accountTier === 'LISTING_AND_SOFTWARE' && (
+                  <ul className="mt-3 space-y-1.5 border-t border-emerald-200/70 pt-2.5 text-[11px] font-medium text-slate-800 dark:border-emerald-900/50 dark:text-emerald-100">
+                    {SOFTWARE_FULL_FEATURES.map((feat) => (
+                      <li key={feat} className="flex items-start gap-1.5">
+                        <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#065F46] dark:text-emerald-400" />
+                        <span>{feat}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </button>
+            </div>
+          </div>
 
           <div className="block text-xs font-semibold text-slate-800 sm:col-span-2 dark:text-slate-200">
             <span>Hostel Size (Beds)</span>
@@ -213,7 +363,7 @@ export function DemoRequestForm({ embeddedInSplit = false }: DemoRequestFormProp
                     className={`min-h-[44px] rounded-xl border px-2.5 py-2 text-xs font-semibold transition-colors ${
                       active
                         ? 'border-[#065F46] bg-[#065F46] text-white'
-                        : 'border-slate-300 bg-[#FAFCFB] text-slate-700 hover:border-[#065F46] hover:text-[#065F46] dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200'
+                        : 'border-slate-300 bg-[#FAFCFB] text-slate-700 hover:border-[#065F46] hover:text-[#065F46] dark:border-slate-800 dark:bg-[#050A14] dark:text-slate-200'
                     }`}
                   >
                     {opt.label}
@@ -238,7 +388,7 @@ export function DemoRequestForm({ embeddedInSplit = false }: DemoRequestFormProp
               className={`mt-4 gap-4 sm:grid-cols-2 ${moreDetailsOpen ? 'grid' : 'hidden'}`}
             >
               <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200">
-                Email address (optional)
+                Email address (for activation link)
                 <input
                   type="email"
                   maxLength={254}
@@ -270,7 +420,7 @@ export function DemoRequestForm({ embeddedInSplit = false }: DemoRequestFormProp
                 <div
                   role="group"
                   aria-label="Preferred contact method"
-                  className="mt-1.5 grid grid-cols-3 gap-2 rounded-xl border border-slate-200 bg-[#F8FAFC] p-1 dark:border-slate-700 dark:bg-slate-950"
+                  className="mt-1.5 grid grid-cols-3 gap-2 rounded-xl border border-slate-200 bg-[#F8FAFC] p-1 dark:border-slate-800 dark:bg-[#050A14]"
                 >
                   {CONTACT_OPTIONS.map((option) => {
                     const Icon = option.icon;
@@ -345,7 +495,7 @@ export function DemoRequestForm({ embeddedInSplit = false }: DemoRequestFormProp
               className="mt-0.5 h-5 w-5 shrink-0 rounded border-slate-400 text-[#065F46] focus:ring-[#065F46]"
             />
             <span>
-              I agree to be contacted by PGMantra regarding hostel demo and setup.
+              I agree to be contacted by PGMantra regarding account activation and hostel listing setup.
             </span>
           </label>
 
@@ -364,10 +514,14 @@ export function DemoRequestForm({ embeddedInSplit = false }: DemoRequestFormProp
               disabled={busy}
               className="pg-btn-primary min-h-[52px] w-full px-5 py-3 text-sm font-bold text-white"
             >
-              {busy ? 'Sending Request...' : 'Request Free Demo'}
+              {busy
+                ? 'Sending Account Request...'
+                : accountTier === 'LISTING_ONLY'
+                  ? 'Request Listing Account'
+                  : 'Request Listing + Software Account'}
             </button>
             <p className="mt-2 text-center text-xs text-slate-600 dark:text-slate-400">
-              WhatsApp reply within 2 hours (9 AM – 8 PM IST).
+              Admin reviews &amp; sends your email activation link · WhatsApp support 9 AM – 8 PM IST.
             </p>
           </div>
         </form>
@@ -410,3 +564,5 @@ export function DemoRequestForm({ embeddedInSplit = false }: DemoRequestFormProp
     </section>
   );
 }
+
+export const RequestAccountForm = DemoRequestForm;

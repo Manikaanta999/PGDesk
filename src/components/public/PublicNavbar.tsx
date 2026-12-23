@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { ArrowRight, Menu, Moon, Sun, X } from 'lucide-react';
+import { ArrowRight, Menu, Moon, Snowflake, Sun, X } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { PgMantraaLogo } from '../brand/PgMantraaLogo';
 import { LanguageSwitcher } from '../ui/LanguageSwitcher';
@@ -17,7 +17,7 @@ export function PublicNavbar({
   primaryCtaHref,
 }: PublicNavbarProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const { user, darkMode, toggleDarkMode } = useAuth();
+  const { user, darkMode, toggleDarkMode, snowEnabled, toggleSnow } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
 
@@ -36,10 +36,10 @@ export function PublicNavbar({
   ];
 
   const ctaTarget = primaryCtaHref ?? (isHome ? '#request-demo' : '/#request-demo');
-  const ctaText = primaryCtaLabel ?? 'Start Free';
+  const ctaText = primaryCtaLabel ?? 'List Your Hostel';
 
   return (
-    <header className="sticky top-0 z-50 w-full border-b border-slate-200/80 bg-white/90 backdrop-blur-md dark:border-slate-800 dark:bg-[#07111A]/90">
+    <header className="sticky top-0 z-50 w-full border-b border-slate-200/80 bg-white/90 backdrop-blur-md dark:border-slate-800/80 dark:bg-[#030712]/90">
       <div
         className="mx-auto flex max-w-7xl items-center justify-between gap-1 px-4 py-2 sm:gap-3 sm:px-6 lg:px-8"
       >
@@ -88,9 +88,22 @@ export function PublicNavbar({
           <LanguageSwitcher compact variant="segmented" />
           <button
             type="button"
+            onClick={toggleSnow}
+            aria-label={snowEnabled ? 'Disable seasonal snow effect' : 'Enable seasonal snow effect'}
+            title={snowEnabled ? 'Turn off Winter Snow' : 'Seasonal Snow Mode'}
+            className={`hidden sm:inline-flex h-9 w-9 items-center justify-center rounded-full border transition-colors ${
+              snowEnabled
+                ? 'border-cyan-500/60 bg-cyan-500/10 text-cyan-600 dark:border-cyan-400/50 dark:bg-cyan-500/15 dark:text-cyan-300'
+                : 'border-slate-200/90 bg-white/90 text-slate-500 hover:border-cyan-400/40 hover:text-cyan-600 dark:border-slate-800 dark:bg-slate-900/90 dark:text-slate-400 dark:hover:text-cyan-300'
+            }`}
+          >
+            <Snowflake className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
             onClick={toggleDarkMode}
             aria-label={darkMode ? 'Switch to light theme' : 'Switch to dark theme'}
-            className="hidden sm:inline-flex h-9 w-9 items-center justify-center rounded-full border border-slate-200/90 bg-white/90 text-slate-600 transition-colors hover:border-emerald-500/40 hover:text-[#065F46] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:text-emerald-400"
+            className="hidden sm:inline-flex h-9 w-9 items-center justify-center rounded-full border border-slate-200/90 bg-white/90 text-slate-600 transition-colors hover:border-emerald-500/40 hover:text-[#065F46] dark:border-slate-800 dark:bg-slate-900/90 dark:text-slate-300 dark:hover:text-emerald-400"
           >
             {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
           </button>

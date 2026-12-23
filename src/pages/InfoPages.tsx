@@ -140,7 +140,7 @@ export function ContactPage() {
           to="/#request-demo"
           className="pg-btn-primary min-h-[44px] px-5 py-2.5 text-sm"
         >
-          Request a Demo
+          Request Account
         </Link>
         <Link
           to="/login"

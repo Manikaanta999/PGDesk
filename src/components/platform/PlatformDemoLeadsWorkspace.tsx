@@ -20,6 +20,7 @@ type Lead = {
   followUpAt: string | null;
   internalNotes: string;
   source: string;
+  requestedAccountTier?: 'LISTING_ONLY' | 'LISTING_AND_SOFTWARE';
   convertedOrganizationId: number | null;
   convertedAt: string | null;
   createdAt: string;
@@ -69,6 +70,7 @@ export function PlatformDemoLeadsWorkspace() {
 
   const [convertModalOpen, setConvertModalOpen] = useState(false);
   const [convertEmailInput, setConvertEmailInput] = useState('');
+  const [convertAccountTier, setConvertAccountTier] = useState<'LISTING_ONLY' | 'LISTING_AND_SOFTWARE'>('LISTING_AND_SOFTWARE');
   const [convertError, setConvertError] = useState<string | null>(null);
 
   const selected = leads.find((lead) => lead.id === selectedId) ?? null;
@@ -189,6 +191,9 @@ export function PlatformDemoLeadsWorkspace() {
   const openConvertModal = () => {
     if (!selected || selected.status === 'CONVERTED') return;
     setConvertEmailInput(selected.email.trim());
+    setConvertAccountTier(
+      selected.requestedAccountTier === 'LISTING_ONLY' ? 'LISTING_ONLY' : 'LISTING_AND_SOFTWARE'
+    );
     setConvertError(null);
     setConvertModalOpen(true);
   };
@@ -212,7 +217,7 @@ export function PlatformDemoLeadsWorkspace() {
         `/api/platform/demo-leads/${selected.id}/convert`,
         {
           method: 'POST',
-          body: JSON.stringify({ email: targetEmail }),
+          body: JSON.stringify({ email: targetEmail, accountTier: convertAccountTier }),
         }
       );
       showToast(result.message);
@@ -351,8 +356,19 @@ export function PlatformDemoLeadsWorkspace() {
                   <strong className="min-w-0 truncate text-sm text-slate-900 dark:text-white">
                     {lead.hostelName}
                   </strong>
-                  <span className="shrink-0 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                    {lead.status}
+                  <span className="flex items-center gap-1.5">
+                    <span
+                      className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                        lead.requestedAccountTier === 'LISTING_ONLY'
+                          ? 'bg-cyan-500/15 text-cyan-800 dark:text-cyan-300'
+                          : 'bg-emerald-500/15 text-emerald-800 dark:text-emerald-300'
+                      }`}
+                    >
+                      {lead.requestedAccountTier === 'LISTING_ONLY' ? 'Listing Only' : 'Listing + Software'}
+                    </span>
+                    <span className="shrink-0 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                      {lead.status}
+                    </span>
                   </span>
                 </span>
                 <span className="mt-1 block text-sm text-slate-600 dark:text-slate-300">
@@ -449,9 +465,20 @@ export function PlatformDemoLeadsWorkspace() {
                   {selected.contactName} · {selected.city}
                 </p>
               </div>
-              <span className="shrink-0 rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold dark:bg-slate-800">
-                {selected.status}
-              </span>
+              <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                <span
+                  className={`rounded-full px-2.5 py-1 text-[11px] font-bold ${
+                    selected.requestedAccountTier === 'LISTING_ONLY'
+                      ? 'bg-cyan-500/15 text-cyan-800 dark:text-cyan-300'
+                      : 'bg-emerald-500/15 text-emerald-800 dark:text-emerald-300'
+                  }`}
+                >
+                  {selected.requestedAccountTier === 'LISTING_ONLY' ? 'Listing Only' : 'Listing + Software'}
+                </span>
+                <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold dark:bg-slate-800">
+                  {selected.status}
+                </span>
+              </div>
             </div>
 
             <dl className="mt-4 grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">
@@ -651,6 +678,21 @@ export function PlatformDemoLeadsWorkspace() {
                 onChange={(e) => setConvertEmailInput(e.target.value)}
                 className={inputClass}
               />
+            </label>
+            <label className="block text-xs font-semibold">
+              Provisioned account tier
+              <Select
+                value={convertAccountTier}
+                onChange={(e) =>
+                  setConvertAccountTier(
+                    e.target.value === 'LISTING_ONLY' ? 'LISTING_ONLY' : 'LISTING_AND_SOFTWARE'
+                  )
+                }
+                className={inputClass}
+              >
+                <option value="LISTING_AND_SOFTWARE">Listing + Software (Full Platform + Free Listing)</option>
+                <option value="LISTING_ONLY">Listing Only (Public Directory + Student Enquiries)</option>
+              </Select>
             </label>
             {convertError && (
               <p role="alert" className="text-xs font-medium text-red-700 dark:text-red-400">

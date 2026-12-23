@@ -1,0 +1,169 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import {
+  computeSoftwareBadges,
+  haversineDistanceKm,
+  lookupCityOrAreaCenter,
+  mergeRoomPricing,
+  resolvePropertyCoordinates,
+  sortPublicListings,
+} from '../lib/geoRanking.ts';
+import {
+  listingSettingsUpdateSchema,
+  platformDemoRequestSchema,
+  publicPropertyReviewSchema,
+} from '../lib/validation.ts';
+
+test('haversineDistanceKm and resolvePropertyCoordinates calculate accurate proximity around Guntur & Vijayawada', () => {
+  const klCoords = resolvePropertyCoordinates({
+    locality: 'Vaddeswaram',
+    city: 'Guntur',
+  });
+  assert.equal(klCoords.isExactPin, false);
+  assert.ok(klCoords.latitude !== null && klCoords.longitude !== null);
+
+  const exactCoords = resolvePropertyCoordinates({
+    latitude: 16.5062,
+    longitude: 80.648,
+    locality: 'Benz Circle',
+    city: 'Vijayawada',
+  });
+  assert.equal(exactCoords.isExactPin, true);
+
+  const dist = haversineDistanceKm(
+    klCoords.latitude!,
+    klCoords.longitude!,
+    exactCoords.latitude!,
+    exactCoords.longitude!
+  );
+  assert.ok(dist > 4 && dist < 15, `Expected ~7-8km between Vaddeswaram and Vijayawada center, got ${dist}`);
+  assert.ok(lookupCityOrAreaCenter('benz circle vijayawada') !== null);
+});
+
+test('computeSoftwareBadges distinguishes Listing+Software checkmarks from Listing Only hostels', () => {
+  const softwareBadges = computeSoftwareBadges({
+    accountTier: 'LISTING_AND_SOFTWARE',
+    subscriptionStatus: 'PILOT',
+  });
+  assert.equal(softwareBadges.isSoftwarePowered, true);
+  assert.equal(softwareBadges.hasWhatsappAlerts, true);
+  assert.equal(softwareBadges.hasDigitalReceipts, true);
+  assert.equal(softwareBadges.hasStudentPortal, true);
+
+  const listingOnlyBadges = computeSoftwareBadges({
+    accountTier: 'LISTING_ONLY',
+    subscriptionStatus: 'PILOT',
+  });
+  assert.equal(listingOnlyBadges.isSoftwarePowered, false);
+  assert.equal(listingOnlyBadges.hasWhatsappAlerts, false);
+  assert.equal(listingOnlyBadges.hasDigitalReceipts, false);
+  assert.equal(listingOnlyBadges.hasStudentPortal, false);
+
+  const suspendedBadges = computeSoftwareBadges({
+    accountTier: 'LISTING_AND_SOFTWARE',
+    subscriptionStatus: 'SUSPENDED',
+  });
+  assert.equal(suspendedBadges.isSoftwarePowered, false);
+});
+
+test('mergeRoomPricing falls back cleanly to owner manual sharing summary for Listing-Only hostels', () => {
+  const manualOnly = mergeRoomPricing([], [
+    { sharingType: 'DOUBLE', monthlyRent: 7500, acAvailable: true, vacantBeds: 3 },
+    { sharingType: 'TRIPLE', monthlyRent: 6000, acAvailable: false, vacantBeds: 5 },
+  ]);
+  assert.equal(manualOnly.minRent, 6000);
+  assert.equal(manualOnly.maxRent, 7500);
+  assert.equal(manualOnly.vacantBeds, 8);
+  assert.equal(manualOnly.roomSummary.length, 2);
+});
+
+test('sortPublicListings ranks by nearest distance, rating, and lowest rent cleanly', () => {
+  const items = [
+    {
+      id: 1,
+      distanceKm: 6.2,
+      avgRating: 4.9,
+      reviewCount: 20,
+      minRent: 8000,
+      vacantBeds: 2,
+      softwareFeatures: computeSoftwareBadges({ accountTier: 'LISTING_ONLY', subscriptionStatus: 'PILOT' }),
+    },
+    {
+      id: 2,
+      distanceKm: 1.1,
+      avgRating: 4.3,
+      reviewCount: 8,
+      minRent: 6500,
+      vacantBeds: 4,
+      softwareFeatures: computeSoftwareBadges({ accountTier: 'LISTING_AND_SOFTWARE', subscriptionStatus: 'ACTIVE' }),
+    },
+  ];
+
+  const byNearest = sortPublicListings(items, 'nearest');
+  assert.equal(byNearest[0].id, 2);
+
+  const byRating = sortPublicListings(items, 'rating');
+  assert.equal(byRating[0].id, 1);
+
+  const byPrice = sortPublicListings(items, 'price_low');
+  assert.equal(byPrice[0].id, 2);
+});
+
+test('two-tier account request, reviews, and listing pricing settings validate strictly', () => {
+  const reqListingOnly = platformDemoRequestSchema.safeParse({
+    hostelName: 'Green Park PG',
+    contactName: 'Ramesh',
+    phone: '9876543210',
+    city: 'Guntur',
+    requestedAccountTier: 'LISTING_ONLY',
+  });
+  assert.equal(reqListingOnly.success, true);
+  if (reqListingOnly.success) {
+    assert.equal(reqListingOnly.data.requestedAccountTier, 'LISTING_ONLY');
+  }
+
+  const badReview = publicPropertyReviewSchema.safeParse({
+    reviewerName: 'S',
+    rating: 6,
+    comment: 'short',
+  });
+  assert.equal(badReview.success, false);
+
+  const okReview = publicPropertyReviewSchema.safeParse({
+    reviewerName: 'Suresh Kumar',
+    stayDurationLabel: '1 year',
+    rating: 5,
+    title: 'Great Andhra meals & prompt receipts',
+    comment: 'Always received digital WhatsApp receipts on time and rooms were clean.',
+  });
+  assert.equal(okReview.success, true);
+
+  const okListingSettings = listingSettingsUpdateSchema.safeParse({
+    listingMonthlyPricePaise: 29900,
+    showListingPricePublicly: false,
+    reason: 'Initial pilot listing price configuration',
+  });
+  assert.equal(okListingSettings.success, true);
+});
+
+test('migration 0032 SQL and journal integrity checks pass', () => {
+  const sql = readFileSync(
+    new URL('../../drizzle/0032_listing_tier_near_me_reviews.sql', import.meta.url),
+    'utf8'
+  );
+  assert.match(sql, /CREATE TABLE "property_reviews"/);
+  assert.match(sql, /ADD COLUMN "account_tier" text DEFAULT 'LISTING_AND_SOFTWARE' NOT NULL/);
+  assert.match(sql, /ADD COLUMN "requested_account_tier" text DEFAULT 'LISTING_AND_SOFTWARE' NOT NULL/);
+  assert.match(sql, /ADD COLUMN "listing_monthly_price_paise" integer DEFAULT 0 NOT NULL/);
+  assert.match(sql, /ADD COLUMN "show_listing_price_publicly" boolean DEFAULT false NOT NULL/);
+  assert.match(sql, /ADD COLUMN "latitude" double precision/);
+  assert.match(sql, /ADD COLUMN "longitude" double precision/);
+
+  const journal = JSON.parse(
+    readFileSync(new URL('../../drizzle/meta/_journal.json', import.meta.url), 'utf8')
+  ) as { entries: Array<{ idx: number; tag: string }> };
+  const last = journal.entries[journal.entries.length - 1];
+  assert.equal(last.tag, '0032_listing_tier_near_me_reviews');
+  assert.equal(last.idx, 32);
+});

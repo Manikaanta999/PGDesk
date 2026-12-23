@@ -27,12 +27,38 @@ export const platformDemoRequestSchema = z.object({
   currentManagementMethod: z.string().trim().max(80).optional().default(''),
   message: z.string().trim().max(500).optional().default(''),
   referralCode: z.string().trim().max(40).optional().default(''),
+  requestedAccountTier: z
+    .enum(['LISTING_ONLY', 'LISTING_AND_SOFTWARE'])
+    .optional()
+    .default('LISTING_AND_SOFTWARE'),
   source: z
     .enum(['PUBLIC_DEMO_FORM', 'PILOT_PAGE', 'PARTNER_REFERRAL'])
     .optional()
     .default('PUBLIC_DEMO_FORM'),
   consent: z.boolean().optional().default(true),
   website: z.string().max(200).optional().default(''),
+});
+
+export const roomPricingSummaryItemSchema = z.object({
+  sharingType: z.enum(['SINGLE', 'DOUBLE', 'TRIPLE', 'DORM']),
+  monthlyRent: z.coerce.number().int().min(500).max(200000),
+  acAvailable: z.boolean().default(false),
+  vacantBeds: z.coerce.number().int().min(0).max(500).optional().default(0),
+});
+
+export const publicPropertyReviewSchema = z.object({
+  reviewerName: z.string().trim().min(2, 'Please enter your name').max(80),
+  stayDurationLabel: z.string().trim().max(60).optional().default('Resident'),
+  rating: z.coerce.number().int().min(1).max(5),
+  title: z.string().trim().max(120).optional().default(''),
+  comment: z.string().trim().min(10, 'Share at least 10 characters about your hostel experience').max(800),
+  website: z.string().max(0).optional().default(''),
+});
+
+export const listingSettingsUpdateSchema = z.object({
+  listingMonthlyPricePaise: z.coerce.number().int().min(0).max(5000000),
+  showListingPricePublicly: z.boolean(),
+  reason: z.string().trim().min(3, 'Enter a short audit reason (min 3 characters)').max(300),
 });
 
 export const loginSchema = z.object({
@@ -52,6 +78,10 @@ export const createPropertySchema = z.object({
   address: z.string().trim().min(3, 'Hostel address must be at least 3 characters').max(250),
   locality: z.string().trim().min(2, 'Locality is required').max(80),
   city: z.string().trim().min(2, 'City is required').max(80),
+  latitude: z.coerce.number().min(-90).max(90).nullable().optional(),
+  longitude: z.coerce.number().min(-180).max(180).nullable().optional(),
+  nearbyLandmarks: z.array(z.string().trim().min(1).max(120)).max(12).optional().default([]),
+  roomPricingSummary: z.array(roomPricingSummaryItemSchema).max(10).optional().default([]),
   genderType: z.enum(['BOYS', 'GIRLS', 'COED']),
   amenities: z.array(z.string().trim().min(1)).default([]),
   rules: z.array(z.string().trim().min(1)).default([]),

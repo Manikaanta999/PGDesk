@@ -1,13 +1,13 @@
 import { Link } from 'react-router-dom';
-import { Moon, Sun } from 'lucide-react';
+import { Moon, Snowflake, Sun } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { PgMantraaLogo } from '../brand/PgMantraaLogo';
 
 export function PublicFooter() {
-  const { darkMode, toggleDarkMode } = useAuth();
+  const { darkMode, toggleDarkMode, snowEnabled, toggleSnow } = useAuth();
 
   return (
-    <footer className="border-t border-slate-200/90 bg-white py-12 dark:border-slate-800 dark:bg-slate-950">
+    <footer className="border-t border-slate-200/90 bg-white py-12 dark:border-slate-800/80 dark:bg-[#030712]">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         <div className="grid gap-8 md:grid-cols-12">
           <div className="md:col-span-4">
@@ -25,6 +25,18 @@ export function PublicFooter() {
               >
                 {darkMode ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
                 <span>{darkMode ? 'Light' : 'Dark'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={toggleSnow}
+                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
+                  snowEnabled
+                    ? 'border-cyan-500/60 bg-cyan-500/10 text-cyan-700 dark:border-cyan-400/50 dark:text-cyan-300'
+                    : 'border-slate-200 text-slate-700 hover:border-cyan-500/40 hover:text-cyan-700 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-900'
+                }`}
+              >
+                <Snowflake className="h-3.5 w-3.5" />
+                <span>{snowEnabled ? 'Snow On' : 'Winter Snow'}</span>
               </button>
             </div>
           </div>

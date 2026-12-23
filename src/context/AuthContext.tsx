@@ -31,6 +31,7 @@ export interface SessionOrg {
   gstin?: string;
   gstRatePct?: number;
   planTier?: string;
+  accountTier?: 'LISTING_ONLY' | 'LISTING_AND_SOFTWARE';
   commercialClassification?: string;
   subscriptionStatus?: string;
   pilotEntitlement?: boolean;
@@ -64,6 +65,8 @@ export interface AuthContextValue {
   loading: boolean;
   darkMode: boolean;
   toggleDarkMode: () => void;
+  snowEnabled?: boolean;
+  toggleSnow?: () => void;
   refreshSession: () => Promise<SessionUser | null>;
   applySessionToken: (token?: string, cookieOnly?: boolean) => void;
   loginWithCredentials: (identifier: string, password: string) => Promise<SessionUser>;
@@ -87,6 +90,8 @@ export const AuthContext = createContext<AuthContextValue>({
   loading: true,
   darkMode: false,
   toggleDarkMode: () => {},
+  snowEnabled: false,
+  toggleSnow: () => {},
   refreshSession: async () => null,
   applySessionToken: () => {},
   loginWithCredentials: async () => {
@@ -123,6 +128,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (typeof window === 'undefined') return false;
     return localStorage.getItem('pgdesk_theme') === 'dark';
   });
+  const [snowEnabled, setSnowEnabled] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return localStorage.getItem('pgdesk_snow') === 'true';
+  });
 
   useEffect(() => {
     const root = document.documentElement;
@@ -135,8 +144,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, [darkMode]);
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    localStorage.setItem('pgdesk_snow', snowEnabled ? 'true' : 'false');
+  }, [snowEnabled]);
+
   const toggleDarkMode = useCallback(() => {
+    if (typeof document !== 'undefined') {
+      const root = document.documentElement;
+      root.setAttribute('data-theme-switching', '1');
+      setDarkMode((d) => !d);
+      window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(() => {
+          root.removeAttribute('data-theme-switching');
+        });
+      });
+      return;
+    }
     setDarkMode((d) => !d);
+  }, []);
+
+  const toggleSnow = useCallback(() => {
+    setSnowEnabled((s) => !s);
   }, []);
 
   const refreshSession = useCallback(async (throwOnProfileError = false): Promise<SessionUser | null> => {
@@ -444,6 +473,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         loading,
         darkMode,
         toggleDarkMode,
+        snowEnabled,
+        toggleSnow,
         refreshSession,
         applySessionToken,
         loginWithCredentials,

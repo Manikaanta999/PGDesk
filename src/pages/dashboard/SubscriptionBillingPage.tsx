@@ -54,7 +54,8 @@ function paymentStatusLabel(status: string): string {
 }
 
 export function SubscriptionBillingPage() {
-  const { organization } = useAuth();
+  const { organization, refreshSession } = useAuth();
+  const [upgradingTier, setUpgradingTier] = useState(false);
   const [data, setData] = useState<BillingData | null>(null);
   const [loading, setLoading] = useState(true);
   const [busyInvoice, setBusyInvoice] = useState<number | null>(null);
@@ -191,6 +192,68 @@ export function SubscriptionBillingPage() {
         <div className="mx-auto max-w-4xl space-y-4">
           <div className="h-32 animate-pulse rounded-2xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900" />
           <div className="h-44 animate-pulse rounded-2xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900" />
+        </div>
+      </DashboardLayout>
+    );
+  }
+
+  const handleUpgradeFromListing = async () => {
+    if (upgradingTier) return;
+    setUpgradingTier(true);
+    setError('');
+    try {
+      const res = await apiFetch<{ message?: string }>('/api/account/upgrade-to-software', {
+        method: 'POST',
+      });
+      setNotice(
+        res.message ||
+          'Upgraded to Listing + Software! Your hostel listing stays free and software tools are unlocked.'
+      );
+      await Promise.all([refreshSession(), refresh()]);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Upgrade failed. Please try again.');
+    } finally {
+      setUpgradingTier(false);
+    }
+  };
+
+  if (organization?.accountTier === 'LISTING_ONLY') {
+    return (
+      <DashboardLayout title="Subscription Billing" breadcrumb="Home / Subscription billing">
+        <div className="mx-auto max-w-3xl space-y-6">
+          <div className="pg-card-static p-6 sm:p-8">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-cyan-500/15 px-3 py-1 text-xs font-bold text-cyan-800 dark:text-cyan-300">
+              <Sparkles className="h-3.5 w-3.5" /> Listing-Only Plan Active
+            </span>
+            <h2 className="mt-3 font-display text-2xl font-bold text-slate-900 dark:text-white">
+              Upgrade to Listing + Software &amp; Keep Your Hostel Listing Free
+            </h2>
+            <p className="mt-2 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
+              With Listing + Software, your hostel directory listing is included completely free while unlocking the full bed map, student portal, verified badges on search cards, and automated WhatsApp rent reminders &amp; receipts (30-Day Free Trial, then ₹50/hostel + ₹1/occupied bed/month).
+            </p>
+            <ul className="mt-4 grid gap-2 text-xs font-medium text-slate-700 sm:grid-cols-2 dark:text-slate-200">
+              <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-[#10B981]" /> Free Hostel Directory Listing &amp; Leads</li>
+              <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-[#10B981]" /> Automated WhatsApp Alerts (150 free/mo)</li>
+              <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-[#10B981]" /> Digital UPI Proof &amp; Instant Receipts</li>
+              <li className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-[#10B981]" /> Verified Software Badges on Near-Me Search</li>
+            </ul>
+            {error && <p role="alert" className="mt-4 text-xs font-medium text-rose-600 dark:text-rose-400">{error}</p>}
+            {notice && <p role="status" className="mt-4 text-xs font-medium text-emerald-700 dark:text-emerald-300">{notice}</p>}
+            <div className="mt-6 flex flex-wrap gap-3">
+              <button
+                type="button"
+                disabled={upgradingTier}
+                onClick={() => void handleUpgradeFromListing()}
+                className="pg-btn-primary min-h-[46px] px-5 py-2.5 text-sm"
+              >
+                <span>{upgradingTier ? 'Activating Software…' : 'Unlock Listing + Software (30-Day Free Trial)'}</span>
+                <ArrowRight className="h-4 w-4" />
+              </button>
+              <Link to="/dashboard/properties" className="pg-btn-secondary min-h-[46px] px-4 py-2.5 text-sm">
+                Manage My Listing
+              </Link>
+            </div>
+          </div>
         </div>
       </DashboardLayout>
     );

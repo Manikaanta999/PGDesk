@@ -1,15 +1,30 @@
 import { Router } from 'express';
-import { and, eq, gt, inArray, isNull, ne, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
 import { db, schema } from '../../db/index.ts';
 import { ensureSeeded } from '../../db/seed.ts';
+import {
+  computeSoftwareBadges,
+  haversineDistanceKm,
+  lookupCityOrAreaCenter,
+  mergeRoomPricing,
+  resolvePropertyCoordinates,
+  sortPublicListings,
+  type DirectorySortMode,
+} from '../../lib/geoRanking.ts';
 import { checkRateLimit, isDemoModeEnabled } from '../../lib/security.ts';
 import { PLATFORM_ORG_SLUG } from '../../lib/platformAuth.ts';
-import { platformDemoRequestSchema, publicEnquirySchema } from '../../lib/validation.ts';
+import {
+  platformDemoRequestSchema,
+  publicEnquirySchema,
+  publicPropertyReviewSchema,
+} from '../../lib/validation.ts';
+import { resolveAuthUser } from '../../middleware/auth.ts';
 import { isPublicEnquiryEligible } from './authorization.ts';
 import { emailTemplates, resolvePublicAppOrigin } from '../emailTemplates.ts';
 import { validateEmailForAccountFlow } from '../emailValidation.ts';
 import { isEmailDeliveryConfigured, sendTransactionalEmail } from '../mailer.ts';
+import { getActivePlatformSettings } from '../platformSettings.ts';
 import { logServerError } from '../safeLogger.ts';
 
 export const publicRouter = Router();
@@ -54,6 +69,7 @@ publicRouter.post('/demo-requests', async (req, res) => {
         city: parsed.data.city, estimatedBedCount: parsed.data.estimatedBedCount,
         contactPreference: parsed.data.contactPreference, status: 'NEW', followUpStatus: 'PENDING',
         internalNotes: noteLines.join('\n'),
+        requestedAccountTier: parsed.data.requestedAccountTier,
         source: parsed.data.source || 'PUBLIC_DEMO_FORM', submissionFingerprint: fingerprint,
       }).returning({ id: schema.platformDemoLeads.id });
       if (leadRow) {
@@ -126,6 +142,24 @@ publicRouter.post('/demo-requests', async (req, res) => {
   }
 });
 
+publicRouter.get('/listing-offer', async (_req, res) => {
+  try {
+    const settings = await getActivePlatformSettings();
+    return res.json({
+      showListingPricePublicly: settings.showListingPricePublicly,
+      listingMonthlyPricePaise: settings.showListingPricePublicly
+        ? settings.listingMonthlyPricePaise
+        : null,
+    });
+  } catch (err) {
+    logServerError('public.listing_offer_failed', err, { res });
+    return res.json({
+      showListingPricePublicly: false,
+      listingMonthlyPricePaise: null,
+    });
+  }
+});
+
 publicRouter.get('/properties', async (req, res) => {
   try {
     await ensureSeeded();
@@ -134,6 +168,8 @@ publicRouter.get('/properties', async (req, res) => {
       .select({
         property: schema.properties,
         orgSlug: schema.organizations.slug,
+        accountTier: schema.organizations.accountTier,
+        subscriptionStatus: schema.organizations.subscriptionStatus,
       })
       .from(schema.properties)
       .innerJoin(schema.organizations, eq(schema.properties.organizationId, schema.organizations.id))
@@ -153,23 +189,103 @@ publicRouter.get('/properties', async (req, res) => {
               ne(schema.organizations.slug, 'sharma-residency')
             )
       );
-    const props = rawProps.map((r) => r.property);
-    const propIds = props.map((p) => p.id);
+    const propIds = rawProps.map((r) => r.property.id);
 
-    const allRooms = propIds.length > 0
-      ? await db.select().from(schema.rooms).where(inArray(schema.rooms.propertyId, propIds))
-      : [];
-    const allBeds = propIds.length > 0
-      ? await db.select().from(schema.beds).where(inArray(schema.beds.propertyId, propIds))
-      : [];
+    const [allRooms, allBeds, allReviews] = propIds.length > 0
+      ? await Promise.all([
+          db.select().from(schema.rooms).where(inArray(schema.rooms.propertyId, propIds)),
+          db.select().from(schema.beds).where(inArray(schema.beds.propertyId, propIds)),
+          db
+            .select({
+              propertyId: schema.propertyReviews.propertyId,
+              rating: schema.propertyReviews.rating,
+            })
+            .from(schema.propertyReviews)
+            .where(
+              and(
+                inArray(schema.propertyReviews.propertyId, propIds),
+                eq(schema.propertyReviews.moderationStatus, 'APPROVED')
+              )
+            ),
+        ])
+      : [[], [], []];
 
-    const payload = props.map((p) => {
+    const latRaw = typeof req.query.lat === 'string' ? Number(req.query.lat) : NaN;
+    const lngRaw = typeof req.query.lng === 'string' ? Number(req.query.lng) : NaN;
+    const cityFilter = typeof req.query.city === 'string' ? req.query.city.trim().toLowerCase() : '';
+    const genderFilter = typeof req.query.gender === 'string' ? req.query.gender.trim().toUpperCase() : '';
+    const queryFilter = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
+    const radiusKmRaw = typeof req.query.radiusKm === 'string' ? Number(req.query.radiusKm) : NaN;
+    const sortParam = typeof req.query.sort === 'string' ? req.query.sort.trim().toLowerCase() : '';
+
+    const hasUserCoords =
+      Number.isFinite(latRaw) &&
+      latRaw >= -90 &&
+      latRaw <= 90 &&
+      Number.isFinite(lngRaw) &&
+      lngRaw >= -180 &&
+      lngRaw <= 180;
+    const referencePoint = hasUserCoords
+      ? { latitude: latRaw, longitude: lngRaw }
+      : lookupCityOrAreaCenter(queryFilter || cityFilter);
+
+    const payload = rawProps.map(({ property: p, accountTier, subscriptionStatus }) => {
       const pRooms = allRooms.filter((r) => r.propertyId === p.id);
       const pBeds = allBeds.filter((b) => b.propertyId === p.id);
-      const vacantBeds = pBeds.filter((b) => b.status === 'VACANT').length;
-      const rents = pRooms.map((r) => r.rentPerBed);
-      const minRent = rents.length ? Math.min(...rents) : 0;
-      const maxRent = rents.length ? Math.max(...rents) : 0;
+      const inventorySummary = Array.from(
+        pRooms.reduce((map, r) => {
+          const rBeds = pBeds.filter((b) => b.roomId === r.id);
+          const rVacant = rBeds.filter((b) => b.status === 'VACANT').length;
+          const prev = map.get(r.roomType);
+          if (!prev) {
+            map.set(r.roomType, {
+              roomType: r.roomType,
+              rentPerBed: r.rentPerBed,
+              isAc: r.isAc,
+              vacantBeds: rVacant,
+              totalBeds: rBeds.length,
+            });
+          } else {
+            prev.rentPerBed = Math.min(prev.rentPerBed, r.rentPerBed);
+            prev.isAc = prev.isAc || r.isAc;
+            prev.vacantBeds += rVacant;
+            prev.totalBeds += rBeds.length;
+          }
+          return map;
+        }, new Map<string, { roomType: string; rentPerBed: number; isAc: boolean; vacantBeds: number; totalBeds: number }>()).values()
+      );
+
+      const pricing = mergeRoomPricing(
+        inventorySummary,
+        Array.isArray(p.roomPricingSummary) ? p.roomPricingSummary : []
+      );
+      const pReviews = allReviews.filter((rev) => rev.propertyId === p.id);
+      const reviewCount = pReviews.length;
+      const avgRating =
+        reviewCount > 0
+          ? Math.round((pReviews.reduce((acc, r) => acc + r.rating, 0) / reviewCount) * 10) / 10
+          : null;
+
+      const resolvedCoords = resolvePropertyCoordinates({
+        latitude: p.latitude,
+        longitude: p.longitude,
+        locality: p.locality,
+        city: p.city,
+      });
+      const distanceKm =
+        referencePoint && resolvedCoords.latitude !== null && resolvedCoords.longitude !== null
+          ? haversineDistanceKm(
+              referencePoint.latitude,
+              referencePoint.longitude,
+              resolvedCoords.latitude,
+              resolvedCoords.longitude
+            )
+          : null;
+
+      const softwareFeatures = computeSoftwareBadges({
+        accountTier,
+        subscriptionStatus,
+      });
 
       return {
         id: p.id,
@@ -178,23 +294,31 @@ publicRouter.get('/properties', async (req, res) => {
         address: p.address,
         locality: p.locality,
         city: p.city,
+        latitude: resolvedCoords.latitude,
+        longitude: resolvedCoords.longitude,
+        distanceKm,
+        nearbyLandmarks: Array.isArray(p.nearbyLandmarks) ? p.nearbyLandmarks : [],
         genderType: p.genderType,
         amenities: p.amenities,
         photos: p.photos,
         description: p.description,
-        totalBeds: pBeds.length,
-        vacantBeds,
-        minRent,
-        maxRent,
+        totalBeds: pricing.totalBeds,
+        vacantBeds: pricing.vacantBeds,
+        minRent: pricing.minRent,
+        maxRent: pricing.maxRent,
+        roomSummary: pricing.roomSummary,
+        avgRating,
+        reviewCount,
+        softwareFeatures,
       };
     });
 
-    const cityFilter = typeof req.query.city === 'string' ? req.query.city.trim().toLowerCase() : '';
-    const genderFilter = typeof req.query.gender === 'string' ? req.query.gender.trim().toUpperCase() : '';
-    const queryFilter = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
-
     const filteredPayload = payload.filter((item) => {
-      if (cityFilter && !item.city.toLowerCase().includes(cityFilter) && !item.locality.toLowerCase().includes(cityFilter)) {
+      if (
+        cityFilter &&
+        !item.city.toLowerCase().includes(cityFilter) &&
+        !item.locality.toLowerCase().includes(cityFilter)
+      ) {
         return false;
       }
       if (
@@ -204,15 +328,38 @@ publicRouter.get('/properties', async (req, res) => {
         return false;
       }
       if (queryFilter) {
-        const haystack = `${item.name} ${item.locality} ${item.city} ${item.address} ${item.description}`.toLowerCase();
+        const landmarkText = item.nearbyLandmarks.join(' ');
+        const haystack = `${item.name} ${item.locality} ${item.city} ${item.address} ${item.description} ${landmarkText}`.toLowerCase();
         if (!haystack.includes(queryFilter)) {
           return false;
         }
       }
+      if (
+        hasUserCoords &&
+        Number.isFinite(radiusKmRaw) &&
+        radiusKmRaw > 0 &&
+        item.distanceKm !== null &&
+        item.distanceKm > radiusKmRaw
+      ) {
+        return false;
+      }
       return true;
     });
 
-    return res.json({ properties: filteredPayload });
+    const sortMode: DirectorySortMode =
+      sortParam === 'nearest' ||
+      sortParam === 'rating' ||
+      sortParam === 'price_low' ||
+      sortParam === 'recommended'
+        ? sortParam
+        : hasUserCoords
+          ? 'nearest'
+          : 'recommended';
+
+    return res.json({
+      properties: sortPublicListings(filteredPayload, sortMode),
+      locationMatched: Boolean(referencePoint),
+    });
   } catch (err) {
     logServerError('public.properties_list_failed', err, { req, res });
     return res.status(500).json({ error: 'Failed to load public listings' });
@@ -245,6 +392,8 @@ publicRouter.get('/properties/:slug', async (req, res) => {
         slug: schema.organizations.slug,
         phone: schema.organizations.phone,
         brandColor: schema.organizations.brandColor,
+        accountTier: schema.organizations.accountTier,
+        subscriptionStatus: schema.organizations.subscriptionStatus,
       })
       .from(schema.organizations)
       .where(eq(schema.organizations.id, prop.organizationId))
@@ -254,14 +403,30 @@ publicRouter.get('/properties/:slug', async (req, res) => {
       return res.status(404).json({ error: 'Property listing not found' });
     }
 
-    const pRooms = await db
-      .select()
-      .from(schema.rooms)
-      .where(eq(schema.rooms.propertyId, prop.id));
-    const pBeds = await db
-      .select()
-      .from(schema.beds)
-      .where(eq(schema.beds.propertyId, prop.id));
+    const [pRooms, pBeds, reviews] = await Promise.all([
+      db.select().from(schema.rooms).where(eq(schema.rooms.propertyId, prop.id)),
+      db.select().from(schema.beds).where(eq(schema.beds.propertyId, prop.id)),
+      db
+        .select({
+          id: schema.propertyReviews.id,
+          reviewerName: schema.propertyReviews.reviewerName,
+          stayDurationLabel: schema.propertyReviews.stayDurationLabel,
+          rating: schema.propertyReviews.rating,
+          title: schema.propertyReviews.title,
+          comment: schema.propertyReviews.comment,
+          isVerifiedStay: schema.propertyReviews.isVerifiedStay,
+          createdAt: schema.propertyReviews.createdAt,
+        })
+        .from(schema.propertyReviews)
+        .where(
+          and(
+            eq(schema.propertyReviews.propertyId, prop.id),
+            eq(schema.propertyReviews.moderationStatus, 'APPROVED')
+          )
+        )
+        .orderBy(desc(schema.propertyReviews.createdAt))
+        .limit(40),
+    ]);
 
     const roomTypesMap = new Map<string, { roomType: string; minRent: number; vacantBeds: number; totalBeds: number; acAvailable: boolean }>();
     for (const r of pRooms) {
@@ -284,7 +449,30 @@ publicRouter.get('/properties/:slug', async (req, res) => {
       }
     }
 
-    const rents = pRooms.map((r) => r.rentPerBed);
+    const pricing = mergeRoomPricing(
+      Array.from(roomTypesMap.values()).map((r) => ({
+        roomType: r.roomType,
+        rentPerBed: r.minRent,
+        isAc: r.acAvailable,
+        vacantBeds: r.vacantBeds,
+        totalBeds: r.totalBeds,
+      })),
+      Array.isArray(prop.roomPricingSummary) ? prop.roomPricingSummary : []
+    );
+
+    const reviewCount = reviews.length;
+    const avgRating =
+      reviewCount > 0
+        ? Math.round((reviews.reduce((sum, r) => sum + r.rating, 0) / reviewCount) * 10) / 10
+        : null;
+    const resolvedCoords = resolvePropertyCoordinates({
+      latitude: prop.latitude,
+      longitude: prop.longitude,
+      locality: prop.locality,
+      city: prop.city,
+    });
+    const softwareFeatures = computeSoftwareBadges(org ?? null);
+
     return res.json({
       property: {
         id: prop.id,
@@ -293,6 +481,9 @@ publicRouter.get('/properties/:slug', async (req, res) => {
         address: prop.address,
         locality: prop.locality,
         city: prop.city,
+        latitude: resolvedCoords.latitude,
+        longitude: resolvedCoords.longitude,
+        nearbyLandmarks: Array.isArray(prop.nearbyLandmarks) ? prop.nearbyLandmarks : [],
         genderType: prop.genderType,
         amenities: prop.amenities,
         photos: prop.photos,
@@ -300,18 +491,114 @@ publicRouter.get('/properties/:slug', async (req, res) => {
         contactName: prop.contactName,
         contactPhone: prop.contactPhone,
         description: prop.description,
-        totalBeds: pBeds.length,
-        vacantBeds: pBeds.filter((b) => b.status === 'VACANT').length,
-        minRent: rents.length ? Math.min(...rents) : 0,
-        maxRent: rents.length ? Math.max(...rents) : 0,
-        roomSummary: Array.from(roomTypesMap.values()),
+        totalBeds: pricing.totalBeds,
+        vacantBeds: pricing.vacantBeds,
+        minRent: pricing.minRent,
+        maxRent: pricing.maxRent,
+        roomSummary: pricing.roomSummary,
+        avgRating,
+        reviewCount,
+        softwareFeatures,
+        reviews,
       },
-      organization: org || null,
+      organization: org
+        ? {
+            name: org.name,
+            slug: org.slug,
+            phone: org.phone,
+            brandColor: org.brandColor,
+          }
+        : null,
       appUrl: (process.env.APP_URL || '').replace(/\/$/, ''),
     });
   } catch (err) {
     logServerError('public.property_details_failed', err, { req, res });
     return res.status(500).json({ error: 'Failed to load property details' });
+  }
+});
+
+publicRouter.post('/properties/:slug/reviews', async (req, res) => {
+  try {
+    const ip = req.ip || 'unknown';
+    if (!(await checkRateLimit(`property-review:${ip}:${req.params.slug}`, 5, 60 * 60 * 1000))) {
+      return res.status(429).json({ error: 'Too many reviews submitted. Please try again later.' });
+    }
+    const parsed = publicPropertyReviewSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid review data.' });
+    }
+    if (parsed.data.website.trim()) {
+      return res.status(202).json({ message: 'Thank you for your feedback.' });
+    }
+
+    const [prop] = await db
+      .select({
+        id: schema.properties.id,
+        organizationId: schema.properties.organizationId,
+      })
+      .from(schema.properties)
+      .where(
+        and(
+          eq(schema.properties.slug, req.params.slug),
+          eq(schema.properties.isPublic, true),
+          eq(schema.properties.recordStatus, 'ACTIVE'),
+          isNull(schema.properties.deletedAt)
+        )
+      )
+      .limit(1);
+    if (!prop) {
+      return res.status(404).json({ error: 'Property listing not found' });
+    }
+
+    let reviewerUserId: number | null = null;
+    let isVerifiedStay = false;
+    try {
+      const authRes = await resolveAuthUser(req);
+      if (authRes && 'user' in authRes && authRes.user) {
+        reviewerUserId = authRes.user.id;
+        if (
+          authRes.user.role === 'TENANT' &&
+          authRes.user.organizationId === prop.organizationId
+        ) {
+          isVerifiedStay = true;
+        }
+      }
+    } catch {
+      // Anonymous public review remains allowed under rate limit
+    }
+
+    const [created] = await db
+      .insert(schema.propertyReviews)
+      .values({
+        organizationId: prop.organizationId,
+        propertyId: prop.id,
+        reviewerUserId,
+        reviewerName: parsed.data.reviewerName,
+        stayDurationLabel: parsed.data.stayDurationLabel || 'Hostel Resident',
+        rating: parsed.data.rating,
+        title: parsed.data.title || '',
+        comment: parsed.data.comment,
+        isVerifiedStay,
+        moderationStatus: 'APPROVED',
+      })
+      .returning({
+        id: schema.propertyReviews.id,
+        reviewerName: schema.propertyReviews.reviewerName,
+        stayDurationLabel: schema.propertyReviews.stayDurationLabel,
+        rating: schema.propertyReviews.rating,
+        title: schema.propertyReviews.title,
+        comment: schema.propertyReviews.comment,
+        isVerifiedStay: schema.propertyReviews.isVerifiedStay,
+        createdAt: schema.propertyReviews.createdAt,
+      });
+
+    return res.status(201).json({
+      review: created,
+      message: 'Review published! Thank you for helping future students choose safely.',
+    });
+  } catch (err) {
+    logServerError('public.property_review_create_failed', err, { req, res });
+    return res.status(500).json({ error: 'Could not save review right now.' });
   }
 });
 

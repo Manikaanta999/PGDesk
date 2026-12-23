@@ -127,6 +127,8 @@ function createInMemorySettingsRepo(store: InMemoryStore): PlatformSettingsRepos
                 string,
                 unknown
               >,
+              listingMonthlyPricePaise: values.listingMonthlyPricePaise ?? 0,
+              showListingPricePublicly: values.showListingPricePublicly ?? false,
               createdByUserId: values.createdByUserId,
               reason: values.reason ?? '',
               effectiveFrom: values.effectiveFrom ?? new Date(),

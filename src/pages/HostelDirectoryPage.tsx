@@ -6,10 +6,12 @@ import {
   Building2,
   CheckCircle2,
   GraduationCap,
+  LocateFixed,
   MapPin,
   Search,
   ShieldCheck,
   Sparkles,
+  Star,
 } from 'lucide-react';
 import { PublicFooter } from '../components/public/PublicFooter';
 import { PublicNavbar } from '../components/public/PublicNavbar';
@@ -31,6 +33,8 @@ interface PublicPropertyCard {
   address: string;
   locality: string;
   city: string;
+  distanceKm?: number | null;
+  nearbyLandmarks?: string[];
   genderType: 'BOYS' | 'GIRLS' | 'COED';
   amenities: string[];
   photos: string[];
@@ -39,6 +43,14 @@ interface PublicPropertyCard {
   vacantBeds: number;
   minRent: number;
   maxRent: number;
+  avgRating?: number | null;
+  reviewCount?: number;
+  softwareFeatures?: {
+    isSoftwarePowered: boolean;
+    hasWhatsappAlerts: boolean;
+    hasDigitalReceipts: boolean;
+    hasStudentPortal: boolean;
+  };
 }
 
 export function HostelDirectoryPage() {
@@ -56,6 +68,11 @@ export function HostelDirectoryPage() {
     const raw = (searchParams.get('gender') || '').toUpperCase();
     return raw === 'BOYS' || raw === 'GIRLS' || raw === 'COED' ? raw : 'ALL';
   });
+  const [sortBy, setSortBy] = useState<'recommended' | 'nearest' | 'rating' | 'price_low'>('recommended');
+  const [radiusKm, setRadiusKm] = useState<string>('');
+  const [userCoords, setUserCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [locating, setLocating] = useState(false);
+  const [locationNotice, setLocationNotice] = useState<string | null>(null);
   const [listings, setListings] = useState<PublicPropertyCard[]>([]);
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
@@ -63,6 +80,30 @@ export function HostelDirectoryPage() {
   useEffect(() => {
     setQuery(searchParams.get('q') || '');
   }, [locationSlug, searchParams]);
+
+  const requestNearMeLocation = () => {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setLocationNotice('Location access is not available in this browser. Search by college or city instead.');
+      return;
+    }
+    setLocating(true);
+    setLocationNotice(null);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setUserCoords({
+          lat: Math.round(pos.coords.latitude * 10000) / 10000,
+          lng: Math.round(pos.coords.longitude * 10000) / 10000,
+        });
+        setSortBy('nearest');
+        setLocating(false);
+      },
+      () => {
+        setLocationNotice('Could not read GPS coordinates. You can pick your city or college area below.');
+        setLocating(false);
+      },
+      { enableHighAccuracy: false, timeout: 8000, maximumAge: 300000 }
+    );
+  };
 
   useEffect(() => {
     let active = true;
@@ -72,6 +113,12 @@ export function HostelDirectoryPage() {
     if (activeLocation) params.set('city', activeLocation.city);
     if (gender !== 'ALL') params.set('gender', gender);
     if (query.trim()) params.set('q', query.trim());
+    if (userCoords) {
+      params.set('lat', String(userCoords.lat));
+      params.set('lng', String(userCoords.lng));
+      if (radiusKm) params.set('radiusKm', radiusKm);
+    }
+    if (sortBy) params.set('sort', sortBy);
 
     const qs = params.toString();
     apiFetch<{ properties: PublicPropertyCard[] }>(`/api/public/properties${qs ? `?${qs}` : ''}`)
@@ -88,7 +135,7 @@ export function HostelDirectoryPage() {
     return () => {
       active = false;
     };
-  }, [activeLocation, gender, query]);
+  }, [activeLocation, gender, query, userCoords, radiusKm, sortBy]);
 
   const groupedRegions = useMemo(() => getSeoLocationsByRegion(), []);
 
@@ -155,7 +202,7 @@ export function HostelDirectoryPage() {
   };
 
   return (
-    <div className="min-h-screen bg-[#FAFCFB] text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+    <div className="min-h-screen bg-[#FAFCFB] text-slate-900 dark:bg-[#030712] dark:text-slate-100">
       <SeoHead
         title={pageTitle}
         description={pageDescription}
@@ -213,7 +260,7 @@ export function HostelDirectoryPage() {
           </div>
 
           <div className="mt-6 grid gap-3 md:grid-cols-12">
-            <div className="relative md:col-span-6">
+            <div className="relative md:col-span-5">
               <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
               <input
                 type="search"
@@ -222,19 +269,35 @@ export function HostelDirectoryPage() {
                 placeholder={
                   activeLocation
                     ? `Search areas in ${activeLocation.city} (e.g. ${activeLocation.famousAreas[0]})`
-                    : 'Search hostel name, college area, locality, or city'
+                    : 'Search hostel, landmark, college or city'
                 }
                 aria-label="Search hostels and college areas"
-                className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-[#FAFCFB] pl-10 pr-4 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-[#FAFCFB] pl-10 pr-4 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 dark:border-slate-800 dark:bg-[#050A14] dark:text-white"
               />
             </div>
 
-            <div className="md:col-span-3">
+            <div className="md:col-span-2">
+              <button
+                type="button"
+                onClick={requestNearMeLocation}
+                disabled={locating}
+                className={`inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors ${
+                  userCoords
+                    ? 'border-emerald-500 bg-emerald-500/10 text-[#065F46] dark:border-emerald-400 dark:text-emerald-300'
+                    : 'border-slate-200 bg-[#FAFCFB] text-slate-700 hover:border-emerald-500/50 dark:border-slate-800 dark:bg-[#050A14] dark:text-slate-200'
+                }`}
+              >
+                <LocateFixed className="h-3.5 w-3.5 shrink-0" />
+                <span>{locating ? 'Locating…' : userCoords ? 'Near Me On' : 'Near Me (GPS)'}</span>
+              </button>
+            </div>
+
+            <div className="md:col-span-2">
               <Select
                 aria-label="Select city"
                 value={activeLocation?.slug ?? ''}
                 onChange={(e) => navigate(e.target.value ? `/hostels/${e.target.value}` : '/hostels')}
-                className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-[#FAFCFB] px-3 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-[#FAFCFB] px-3 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 dark:border-slate-800 dark:bg-[#050A14] dark:text-white"
               >
                 <option value="">All Cities (India)</option>
                 {SEO_LOCATIONS.map((loc) => (
@@ -261,6 +324,44 @@ export function HostelDirectoryPage() {
                 </button>
               ))}
             </div>
+          </div>
+
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3.5 text-xs dark:border-slate-800/80">
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                <span>Sort:</span>
+                <Select
+                  aria-label="Sort hostel listings"
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+                  className="min-h-[34px] rounded-lg border border-slate-200 bg-[#FAFCFB] px-2.5 text-xs font-semibold dark:border-slate-800 dark:bg-[#050A14]"
+                >
+                  <option value="recommended">Recommended</option>
+                  <option value="nearest">Nearest First</option>
+                  <option value="rating">Top Rated</option>
+                  <option value="price_low">Lowest Monthly Rent</option>
+                </Select>
+              </label>
+              {userCoords && (
+                <label className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                  <span>Radius:</span>
+                  <Select
+                    aria-label="Filter distance radius"
+                    value={radiusKm}
+                    onChange={(e) => setRadiusKm(e.target.value)}
+                    className="min-h-[34px] rounded-lg border border-slate-200 bg-[#FAFCFB] px-2.5 text-xs font-semibold dark:border-slate-800 dark:bg-[#050A14]"
+                  >
+                    <option value="">Any distance</option>
+                    <option value="5">Within 5 km</option>
+                    <option value="10">Within 10 km</option>
+                    <option value="25">Within 25 km</option>
+                  </Select>
+                </label>
+              )}
+            </div>
+            {locationNotice && (
+              <p className="text-xs text-amber-700 dark:text-amber-300">{locationNotice}</p>
+            )}
           </div>
 
           {activeLocation && (
@@ -360,30 +461,65 @@ export function HostelDirectoryPage() {
                   </div>
                   <div className="flex flex-1 flex-col justify-between p-5">
                     <div>
-                      <div className="flex items-center justify-between gap-2 text-xs font-semibold">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold">
                         <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[#065F46] dark:bg-emerald-950/60 dark:text-emerald-300">
                           {pg.genderType === 'BOYS' ? 'Boys Hostel' : pg.genderType === 'GIRLS' ? 'Girls Hostel' : 'Co-Ed Hostel'}
                         </span>
-                        <span className="font-mono text-emerald-700 tabular-nums dark:text-emerald-400">
-                          {pg.vacantBeds} {pg.vacantBeds === 1 ? 'bed' : 'beds'} free
-                        </span>
+                        <div className="flex items-center gap-2">
+                          {typeof pg.distanceKm === 'number' && (
+                            <span className="rounded-full bg-cyan-500/10 px-2 py-0.5 font-mono text-[11px] font-bold text-cyan-700 dark:text-cyan-300">
+                              {pg.distanceKm} km away
+                            </span>
+                          )}
+                          <span className="font-mono text-emerald-700 tabular-nums dark:text-emerald-400">
+                            {pg.vacantBeds} {pg.vacantBeds === 1 ? 'bed' : 'beds'} free
+                          </span>
+                        </div>
                       </div>
-                      <h3 className="mt-2.5 font-display text-lg font-bold text-slate-900 dark:text-white">
-                        {pg.name}
-                      </h3>
+                      <div className="mt-2.5 flex items-start justify-between gap-2">
+                        <h3 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+                          {pg.name}
+                        </h3>
+                        {typeof pg.avgRating === 'number' && (pg.reviewCount ?? 0) > 0 && (
+                          <span className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-amber-500/10 px-2 py-0.5 text-xs font-bold text-amber-700 dark:text-amber-300">
+                            <Star className="h-3 w-3 fill-current" />
+                            <span>{pg.avgRating.toFixed(1)}</span>
+                            <span className="font-normal opacity-75">({pg.reviewCount})</span>
+                          </span>
+                        )}
+                      </div>
                       <p className="mt-1 flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
                         <MapPin className="h-3.5 w-3.5 shrink-0" />
                         <span>{pg.locality}, {pg.city}</span>
                       </p>
+                      {Array.isArray(pg.nearbyLandmarks) && pg.nearbyLandmarks.length > 0 && (
+                        <p className="mt-1.5 truncate text-[11px] font-medium text-emerald-700 dark:text-emerald-300/90">
+                          Near: {pg.nearbyLandmarks.slice(0, 2).join(' · ')}
+                        </p>
+                      )}
                       <p className="mt-2 line-clamp-2 text-sm text-slate-600 dark:text-slate-300">
                         {pg.description}
                       </p>
+
+                      {pg.softwareFeatures?.isSoftwarePowered && (
+                        <div className="mt-3 flex flex-wrap gap-1.5 border-t border-slate-100 pt-2.5 dark:border-slate-800/80">
+                          <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-[#065F46] dark:text-emerald-300">
+                            <CheckCircle2 className="h-3 w-3" /> WhatsApp Alerts
+                          </span>
+                          <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-[#065F46] dark:text-emerald-300">
+                            <CheckCircle2 className="h-3 w-3" /> Digital Receipts
+                          </span>
+                          <span className="inline-flex items-center gap-1 rounded-md bg-cyan-500/10 px-2 py-0.5 text-[10px] font-semibold text-cyan-800 dark:text-cyan-300">
+                            <CheckCircle2 className="h-3 w-3" /> Student Portal
+                          </span>
+                        </div>
+                      )}
                     </div>
                     <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-4 dark:border-slate-800">
                       <div>
                         <span className="text-[11px] text-slate-500 dark:text-slate-400">Starting from</span>
                         <p className="font-mono text-base font-bold tabular-nums text-slate-900 dark:text-white">
-                          {formatINR(pg.minRent)}/mo
+                          {pg.minRent > 0 ? `${formatINR(pg.minRent)}/mo` : 'Call for tariff'}
                         </p>
                       </div>
                       <Link

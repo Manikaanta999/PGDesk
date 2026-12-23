@@ -6,9 +6,14 @@ import { db, schema } from '../../db/index.ts';
 import { PLATFORM_ORG_SLUG } from '../../lib/platformAuth.ts';
 import { checkRateLimit } from '../../lib/security.ts';
 import {
+  listingSettingsUpdateSchema,
   platformOrganizationInvitationSchema,
   platformOwnerInvitationSchema,
 } from '../../lib/validation.ts';
+import {
+  getActivePlatformSettings,
+  publishPlatformSettingsVersion,
+} from '../platformSettings.ts';
 import { AuthRequest, requireAuth, requirePlatformAdmin } from '../../middleware/auth.ts';
 import {
   createInvitation,
@@ -55,6 +60,70 @@ platformRouter.get('/organizations', createOrganizationDirectoryHandler());
 platformRouter.get('/invitations', createPlatformInvitationListHandler());
 const integrationsHandlers = createPlatformIntegrationsHandlers();
 platformRouter.get('/integrations/health', integrationsHandlers.health);
+platformRouter.get('/listing-settings', async (req: AuthRequest, res: Response) => {
+  try {
+    const active = await getActivePlatformSettings();
+    return res.json({
+      listingMonthlyPricePaise: active.listingMonthlyPricePaise,
+      showListingPricePublicly: active.showListingPricePublicly,
+      versionNumber: active.versionNumber,
+      reason: active.reason,
+      updatedAt: active.createdAt,
+    });
+  } catch (err) {
+    logServerError('platform.listing_settings_get_failed', err, { req, res, actorId: req.user?.id });
+    return res.status(500).json({ error: 'Listing settings are unavailable.' });
+  }
+});
+platformRouter.put('/listing-settings', async (req: AuthRequest, res: Response) => {
+  const actor = req.user!;
+  const parsed = listingSettingsUpdateSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid listing settings.' });
+  }
+  try {
+    const current = await getActivePlatformSettings();
+    const published = await publishPlatformSettingsVersion({
+      input: {
+        trialDurationDays: current.trialDurationDays,
+        gracePeriodDays: current.gracePeriodDays,
+        defaultBillingPeriod: current.defaultBillingPeriod,
+        commercialRuleConfirmed: current.commercialRuleConfirmed,
+        introEligibilityUnit: current.introEligibilityUnit,
+        introEligibilityThreshold: current.introEligibilityThreshold,
+        paymentRetryMaxAttempts: current.paymentRetryMaxAttempts,
+        paymentRetryBackoffHours: current.paymentRetryBackoffHours,
+        expiryBehavior: current.expiryBehavior,
+        suspensionPolicy: current.suspensionPolicy,
+        walletLowBalanceThresholdPaise: current.walletLowBalanceThresholdPaise,
+        walletInsufficientBalancePolicy: current.walletInsufficientBalancePolicy,
+        planEntitlementsJson: current.planEntitlementsJson,
+        notificationFundingPolicyJson: current.notificationFundingPolicyJson,
+        commercialDescriptionsJson: current.commercialDescriptionsJson,
+        listingMonthlyPricePaise: parsed.data.listingMonthlyPricePaise,
+        showListingPricePublicly: parsed.data.showListingPricePublicly,
+        reason: parsed.data.reason,
+      },
+      actor: {
+        id: actor.id,
+        organizationId: actor.organizationId,
+        name: actor.name,
+        role: actor.role,
+      },
+    });
+    return res.json({
+      listingMonthlyPricePaise: published.listingMonthlyPricePaise,
+      showListingPricePublicly: published.showListingPricePublicly,
+      versionNumber: published.versionNumber,
+      reason: published.reason,
+      updatedAt: published.createdAt,
+      message: 'Listing tier pricing settings updated.',
+    });
+  } catch (err) {
+    logServerError('platform.listing_settings_update_failed', err, { req, res, actorId: actor.id });
+    return res.status(500).json({ error: 'Could not update listing settings.' });
+  }
+});
 platformRouter.post('/integrations/test-email', integrationsHandlers.testEmail);
 platformRouter.post('/integrations/test-whatsapp', integrationsHandlers.testWhatsApp);
 platformRouter.post(
@@ -202,6 +271,7 @@ platformRouter.post('/organizations', async (req: AuthRequest, res: Response) =>
         onboardingIdempotencyKey,
         upiPayeeName: organizationName,
         planTier: 'STARTER',
+        accountTier: req.body?.accountTier === 'LISTING_ONLY' ? 'LISTING_ONLY' : 'LISTING_AND_SOFTWARE',
         phone: normalizeOptionalPhone(parsed.data.ownerPhone),
         email: parsed.data.ownerEmail.trim().toLowerCase(),
         address: '',

@@ -46,6 +46,7 @@ import { emailTemplates } from '../emailTemplates.ts';
 import { validateEmailForAccountFlow } from '../emailValidation.ts';
 import { enqueueOutboxNotificationSafe, formatIstTimestamp } from '../transactionalOutbox.ts';
 import { logServerError } from '../safeLogger.ts';
+import { activateOwnerTrialIfEligibleTx, createDbSubscriptionTx } from '../subscriptions.ts';
 import { countOrgWhatsAppMonthlyUsage } from '../notificationCommerce.ts';
 import { estimateNotificationCampaign, getCandidatePricingCategories, isChargeableHostelCategory, resolveNotificationPricing, subscriptionAllowsPaidNotificationCharge, type NotificationPricingCandidate } from '../notificationCommercePolicy.ts';
 import { isEmailChannelAllowedForCategory } from '../notificationPolicy.ts';
@@ -1770,6 +1771,87 @@ export function createAccountRouter(deps: AccountRouterDeps = {}) {
         organizationId: req.user?.organizationId,
       });
       return res.status(500).json({ error: 'Failed to revoke all sessions' });
+    }
+  });
+
+  router.post('/upgrade-to-software', authMiddleware, async (req: AuthRequest, res) => {
+    try {
+      const authUser = req.user!;
+      if (authUser.role !== 'OWNER') {
+        return res.status(403).json({ error: 'Only the hostel owner can upgrade the organization tier.' });
+      }
+      const now = getNow();
+      const result = await database.transaction(async (tx) => {
+        const [lockedOrg] = await tx
+          .select()
+          .from(schema.organizations)
+          .where(eq(schema.organizations.id, authUser.organizationId))
+          .for('update')
+          .limit(1);
+        if (!lockedOrg) return null;
+
+        if (lockedOrg.accountTier === 'LISTING_AND_SOFTWARE') {
+          return { organization: lockedOrg, alreadyUpgraded: true as const };
+        }
+
+        const [updatedOrg] = await tx
+          .update(schema.organizations)
+          .set({
+            accountTier: 'LISTING_AND_SOFTWARE',
+            updatedAt: now,
+          })
+          .where(eq(schema.organizations.id, authUser.organizationId))
+          .returning();
+
+        let finalOrg = updatedOrg;
+        if (updatedOrg) {
+          try {
+            const activation = await activateOwnerTrialIfEligibleTx(createDbSubscriptionTx(tx), {
+              organizationId: updatedOrg.id,
+              actorUserId: authUser.id,
+              actorName: authUser.name,
+              now,
+            });
+            finalOrg = { ...updatedOrg, ...activation.organization };
+          } catch {
+            // Preserve PILOT / DEMO commercial state if not eligible for standard trial transition
+          }
+        }
+
+        await recordAuditTx(tx, {
+          organizationId: authUser.organizationId,
+          actorUserId: authUser.id,
+          actorName: authUser.name,
+          actorRole: authUser.role,
+          action: 'ACCOUNT_TIER_UPGRADED',
+          entityType: 'ORGANIZATION',
+          entityId: authUser.organizationId,
+          metadata: { fromTier: 'LISTING_ONLY', toTier: 'LISTING_AND_SOFTWARE' },
+        });
+
+        return { organization: finalOrg, alreadyUpgraded: false as const };
+      });
+
+      if (!result) {
+        return res.status(404).json({ error: 'Organization not found.' });
+      }
+
+      return res.json({
+        ok: true,
+        alreadyUpgraded: result.alreadyUpgraded,
+        organization: result.organization,
+        message: result.alreadyUpgraded
+          ? 'Your organization already has full Listing + Software access.'
+          : 'Upgraded to Listing + Software! Your hostel listing remains free with full software features unlocked.',
+      });
+    } catch (err) {
+      logServerError('account.upgrade_to_software_failed', err, {
+        req,
+        res,
+        actorId: req.user?.id,
+        organizationId: req.user?.organizationId,
+      });
+      return res.status(500).json({ error: 'Could not upgrade account right now.' });
     }
   });
 

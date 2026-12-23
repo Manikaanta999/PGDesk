@@ -39,6 +39,15 @@ interface PropertyItem {
   address: string;
   locality: string;
   city: string;
+  latitude?: number | null;
+  longitude?: number | null;
+  nearbyLandmarks?: string[];
+  roomPricingSummary?: Array<{
+    sharingType: 'SINGLE' | 'DOUBLE' | 'TRIPLE' | 'DORM';
+    monthlyRent: number;
+    acAvailable: boolean;
+    vacantBeds?: number;
+  }>;
   genderType: 'BOYS' | 'GIRLS' | 'COED';
   billingMode: 'FIXED_1ST' | 'JOIN_DATE';
   billingDay: number;
@@ -167,6 +176,11 @@ export function PropertiesPage() {
     address: '',
     locality: '',
     city: '',
+    latitude: '',
+    longitude: '',
+    nearbyLandmarksText: '',
+    doubleSharingRent: '',
+    tripleSharingRent: '',
     genderType: 'BOYS' as 'BOYS' | 'GIRLS' | 'COED',
     contactName: '',
     contactPhone: '',
@@ -273,6 +287,13 @@ export function PropertiesPage() {
       address: p.address,
       locality: p.locality,
       city: p.city,
+      latitude: p.latitude != null ? String(p.latitude) : '',
+      longitude: p.longitude != null ? String(p.longitude) : '',
+      nearbyLandmarksText: Array.isArray(p.nearbyLandmarks) ? p.nearbyLandmarks.join(', ') : '',
+      doubleSharingRent:
+        p.roomPricingSummary?.find((r) => r.sharingType === 'DOUBLE')?.monthlyRent?.toString() ?? '',
+      tripleSharingRent:
+        p.roomPricingSummary?.find((r) => r.sharingType === 'TRIPLE')?.monthlyRent?.toString() ?? '',
       genderType: p.genderType,
       contactName: p.contactName,
       contactPhone: p.contactPhone,
@@ -288,9 +309,38 @@ export function PropertiesPage() {
     if (!editingProp || savingPropEdit) return;
     setSavingPropEdit(true);
     try {
+      const landmarks = editPropForm.nearbyLandmarksText
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 12);
+      const roomPricingSummary = [
+        ...(Number(editPropForm.doubleSharingRent) >= 500
+          ? [{ sharingType: 'DOUBLE' as const, monthlyRent: Math.round(Number(editPropForm.doubleSharingRent)), acAvailable: true, vacantBeds: 0 }]
+          : []),
+        ...(Number(editPropForm.tripleSharingRent) >= 500
+          ? [{ sharingType: 'TRIPLE' as const, monthlyRent: Math.round(Number(editPropForm.tripleSharingRent)), acAvailable: false, vacantBeds: 0 }]
+          : []),
+      ];
       await apiFetch(`/api/properties/${editingProp.id}`, {
         method: 'PATCH',
-        body: JSON.stringify(editPropForm),
+        body: JSON.stringify({
+          name: editPropForm.name,
+          address: editPropForm.address,
+          locality: editPropForm.locality,
+          city: editPropForm.city,
+          latitude: editPropForm.latitude.trim() ? Number(editPropForm.latitude) : null,
+          longitude: editPropForm.longitude.trim() ? Number(editPropForm.longitude) : null,
+          nearbyLandmarks: landmarks,
+          ...(roomPricingSummary.length > 0 ? { roomPricingSummary } : {}),
+          genderType: editPropForm.genderType,
+          contactName: editPropForm.contactName,
+          contactPhone: editPropForm.contactPhone,
+          billingMode: editPropForm.billingMode,
+          billingDay: editPropForm.billingDay,
+          isPublic: editPropForm.isPublic,
+          description: editPropForm.description,
+        }),
       });
       showToast(`Updated "${editPropForm.name}"`);
       setEditingProp(null);
@@ -1181,6 +1231,76 @@ export function PropertiesPage() {
                   onChange={(e) => setEditPropForm({ ...editPropForm, contactPhone: e.target.value })}
                   className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
                 />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium">Nearby Colleges &amp; Landmarks (comma separated)</label>
+                <input
+                  value={editPropForm.nearbyLandmarksText}
+                  onChange={(e) => setEditPropForm({ ...editPropForm, nearbyLandmarksText: e.target.value })}
+                  placeholder="e.g., KL University Gate (500m), Benz Circle"
+                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium">2-Sharing Public Tariff (INR, optional)</label>
+                <input
+                  type="number"
+                  min={500}
+                  max={200000}
+                  value={editPropForm.doubleSharingRent}
+                  onChange={(e) => setEditPropForm({ ...editPropForm, doubleSharingRent: e.target.value })}
+                  placeholder="e.g., 7500"
+                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-sm dark:border-slate-700 dark:bg-slate-950"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium">3-Sharing Public Tariff (INR, optional)</label>
+                <input
+                  type="number"
+                  min={500}
+                  max={200000}
+                  value={editPropForm.tripleSharingRent}
+                  onChange={(e) => setEditPropForm({ ...editPropForm, tripleSharingRent: e.target.value })}
+                  placeholder="e.g., 6000"
+                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-sm dark:border-slate-700 dark:bg-slate-950"
+                />
+              </div>
+              <div className="sm:col-span-2 rounded-lg border border-slate-200/80 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/60">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold">GPS Location Pin (Near Me Search)</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (typeof navigator !== 'undefined' && navigator.geolocation) {
+                        navigator.geolocation.getCurrentPosition((pos) => {
+                          setEditPropForm((prev) => ({
+                            ...prev,
+                            latitude: pos.coords.latitude.toFixed(5),
+                            longitude: pos.coords.longitude.toFixed(5),
+                          }));
+                          showToast('Captured GPS coordinates for Near-Me directory.');
+                        });
+                      }
+                    }}
+                    className="text-xs font-semibold text-[#065F46] hover:underline dark:text-emerald-400"
+                  >
+                    Capture Current GPS
+                  </button>
+                </div>
+                <div className="mt-2 grid grid-cols-2 gap-2">
+                  <input
+                    value={editPropForm.latitude}
+                    onChange={(e) => setEditPropForm({ ...editPropForm, latitude: e.target.value })}
+                    placeholder="Latitude (e.g., 16.4419)"
+                    className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                  />
+                  <input
+                    value={editPropForm.longitude}
+                    onChange={(e) => setEditPropForm({ ...editPropForm, longitude: e.target.value })}
+                    placeholder="Longitude (e.g., 80.6226)"
+                    className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                  />
+                </div>
               </div>
               <div className="sm:col-span-2">
                 <label className="block text-xs font-medium">Description (Optional)</label>

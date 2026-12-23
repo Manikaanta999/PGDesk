@@ -15,6 +15,7 @@ import { PricingPublicationFlowModal } from './PricingPublicationFlowModal';
 import { PricingRetirementModal } from './PricingRetirementModal';
 import { PricingVersionDetailView } from './PricingVersionDetailView';
 import { PricingVersionHistoryPanel } from './PricingVersionHistoryPanel';
+import { PlatformListingSettingsCard } from './PlatformListingSettingsCard';
 
 type PricingWorkspaceMode = 'list' | 'detail' | 'create' | 'edit' | 'preview';
 
@@ -307,6 +308,12 @@ export function PricingCatalogWorkspace({
           defaultEffectiveDate={selectedVersion.effectiveFrom}
           onBack={() => setMode('detail')}
         />
+      )}
+
+      {mode === 'list' && (
+        <div className="mb-6">
+          <PlatformListingSettingsCard />
+        </div>
       )}
 
       <PricingPublicationFlowModal
