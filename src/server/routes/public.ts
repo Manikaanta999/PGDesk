@@ -22,6 +22,7 @@ import {
 import { resolveAuthUser } from '../../middleware/auth.ts';
 import { isPublicEnquiryEligible } from './authorization.ts';
 import { emailTemplates, resolvePublicAppOrigin } from '../emailTemplates.ts';
+import { geocodeIndianPlace, schedulePropertyCoordinateBackfill } from '../geocoding.ts';
 import { validateEmailForAccountFlow } from '../emailValidation.ts';
 import { isEmailDeliveryConfigured, sendTransactionalEmail } from '../mailer.ts';
 import { getActivePlatformSettings } from '../platformSettings.ts';
@@ -225,9 +226,19 @@ publicRouter.get('/properties', async (req, res) => {
       Number.isFinite(lngRaw) &&
       lngRaw >= -180 &&
       lngRaw <= 180;
-    const referencePoint = hasUserCoords
+    const searchAreaText = (queryFilter || cityFilter).trim();
+    let referencePoint = hasUserCoords
       ? { latitude: latRaw, longitude: lngRaw }
-      : lookupCityOrAreaCenter(queryFilter || cityFilter);
+      : lookupCityOrAreaCenter(searchAreaText);
+    if (!hasUserCoords && !referencePoint && searchAreaText.length >= 3) {
+      const geocodedSearch = await geocodeIndianPlace({ query: searchAreaText }).catch(() => null);
+      if (geocodedSearch) {
+        referencePoint = {
+          latitude: geocodedSearch.latitude,
+          longitude: geocodedSearch.longitude,
+        };
+      }
+    }
 
     const payload = rawProps.map(({ property: p, accountTier, subscriptionStatus }) => {
       const pRooms = allRooms.filter((r) => r.propertyId === p.id);
@@ -269,9 +280,23 @@ publicRouter.get('/properties', async (req, res) => {
       const resolvedCoords = resolvePropertyCoordinates({
         latitude: p.latitude,
         longitude: p.longitude,
+        address: p.address,
         locality: p.locality,
+        nearbyLandmarks: Array.isArray(p.nearbyLandmarks) ? p.nearbyLandmarks : [],
         city: p.city,
       });
+
+      // If database coordinates are still missing, queue sub-location / village geocoding once
+      if (p.latitude == null || p.longitude == null) {
+        schedulePropertyCoordinateBackfill({
+          id: p.id,
+          address: p.address,
+          locality: p.locality,
+          city: p.city,
+          nearbyLandmarks: Array.isArray(p.nearbyLandmarks) ? p.nearbyLandmarks : [],
+        });
+      }
+
       const distanceKm =
         referencePoint && resolvedCoords.latitude !== null && resolvedCoords.longitude !== null
           ? haversineDistanceKm(
@@ -296,6 +321,8 @@ publicRouter.get('/properties', async (req, res) => {
         city: p.city,
         latitude: resolvedCoords.latitude,
         longitude: resolvedCoords.longitude,
+        isExactPin: resolvedCoords.isExactPin,
+        coordinateSource: resolvedCoords.coordinateSource,
         distanceKm,
         nearbyLandmarks: Array.isArray(p.nearbyLandmarks) ? p.nearbyLandmarks : [],
         genderType: p.genderType,
@@ -363,6 +390,27 @@ publicRouter.get('/properties', async (req, res) => {
   } catch (err) {
     logServerError('public.properties_list_failed', err, { req, res });
     return res.status(500).json({ error: 'Failed to load public listings' });
+  }
+});
+
+publicRouter.get('/geocode', async (req, res) => {
+  try {
+    const ip = req.ip || 'unknown';
+    if (!(await checkRateLimit(`public-geocode:${ip}`, 40, 60 * 1000))) {
+      return res.status(429).json({ error: 'Too many location lookups. Please wait a moment.' });
+    }
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    if (q.length < 2 || q.length > 200) {
+      return res.status(400).json({ error: 'Enter at least 2 characters for village, college, or area name.' });
+    }
+    const result = await geocodeIndianPlace({ query: q });
+    if (!result) {
+      return res.status(404).json({ error: 'Location not found. Try adding your mandal or zilla name.' });
+    }
+    return res.json(result);
+  } catch (err) {
+    logServerError('public.geocode_failed', err, { req, res });
+    return res.status(500).json({ error: 'Unable to lookup location right now.' });
   }
 });
 

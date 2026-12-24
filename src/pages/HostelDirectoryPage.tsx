@@ -24,6 +24,7 @@ import {
 } from '../data/seoLocations';
 import { apiFetch } from '../lib/api';
 import { formatINR } from '../lib/format';
+import { formatDistanceLabel } from '../lib/geoRanking';
 import { resolveHostelPhotoSrc } from '../lib/hostelPhotos';
 
 interface PublicPropertyCard {
@@ -33,6 +34,8 @@ interface PublicPropertyCard {
   address: string;
   locality: string;
   city: string;
+  isExactPin?: boolean;
+  coordinateSource?: string;
   distanceKm?: number | null;
   nearbyLandmarks?: string[];
   genderType: 'BOYS' | 'GIRLS' | 'COED';
@@ -70,7 +73,7 @@ export function HostelDirectoryPage() {
   });
   const [sortBy, setSortBy] = useState<'recommended' | 'nearest' | 'rating' | 'price_low'>('recommended');
   const [radiusKm, setRadiusKm] = useState<string>('');
-  const [userCoords, setUserCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [userCoords, setUserCoords] = useState<{ lat: number; lng: number; label?: string } | null>(null);
   const [locating, setLocating] = useState(false);
   const [locationNotice, setLocationNotice] = useState<string | null>(null);
   const [listings, setListings] = useState<PublicPropertyCard[]>([]);
@@ -81,28 +84,63 @@ export function HostelDirectoryPage() {
     setQuery(searchParams.get('q') || '');
   }, [locationSlug, searchParams]);
 
+  const applyGpsCoords = (pos: GeolocationPosition) => {
+    const lat = Math.round(pos.coords.latitude * 100000) / 100000;
+    const lng = Math.round(pos.coords.longitude * 100000) / 100000;
+    setUserCoords({ lat, lng, label: 'GPS' });
+    setSortBy('nearest');
+    if (pos.coords.accuracy > 1500) {
+      setLocationNotice(
+        `Browser location is approximate (±${Math.round(pos.coords.accuracy / 1000)} km via network). Type your village or college and tap "Use Area Pin" for exact <1 km distance.`
+      );
+    } else {
+      setLocationNotice(null);
+    }
+    setLocating(false);
+  };
+
   const requestNearMeLocation = () => {
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
-      setLocationNotice('Location access is not available in this browser. Search by college or city instead.');
+      setLocationNotice('Location access is not available in this browser. Type your village, mandal, or college below.');
       return;
     }
     setLocating(true);
     setLocationNotice(null);
     navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setUserCoords({
-          lat: Math.round(pos.coords.latitude * 10000) / 10000,
-          lng: Math.round(pos.coords.longitude * 10000) / 10000,
-        });
-        setSortBy('nearest');
-        setLocating(false);
-      },
+      applyGpsCoords,
       () => {
-        setLocationNotice('Could not read GPS coordinates. You can pick your city or college area below.');
-        setLocating(false);
+        navigator.geolocation.getCurrentPosition(
+          applyGpsCoords,
+          () => {
+            setLocationNotice('Could not read GPS coordinates. Type your village, mandal, or college and tap "Use Area Pin".');
+            setLocating(false);
+          },
+          { enableHighAccuracy: false, timeout: 6000, maximumAge: 60000 }
+        );
       },
-      { enableHighAccuracy: false, timeout: 8000, maximumAge: 300000 }
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
     );
+  };
+
+  const handleUseTypedAreaPin = async () => {
+    const areaQuery = query.trim();
+    if (areaQuery.length < 2) {
+      setLocationNotice('Type a village, mandal, college, or town first (e.g., Vadlamudi, Vignan, Tenali).');
+      return;
+    }
+    setLocating(true);
+    setLocationNotice(null);
+    try {
+      const geo = await apiFetch<{ latitude: number; longitude: number; displayName: string }>(
+        `/api/public/geocode?q=${encodeURIComponent(areaQuery)}`
+      );
+      setUserCoords({ lat: geo.latitude, lng: geo.longitude, label: areaQuery });
+      setSortBy('nearest');
+    } catch {
+      setLocationNotice(`Could not pinpoint "${areaQuery}" automatically. Try adding the district or zilla name.`);
+    } finally {
+      setLocating(false);
+    }
   };
 
   useEffect(() => {
@@ -276,21 +314,35 @@ export function HostelDirectoryPage() {
               />
             </div>
 
-            <div className="md:col-span-2">
-              <button
-                type="button"
-                onClick={requestNearMeLocation}
-                disabled={locating}
-                className={`inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors ${
-                  userCoords
-                    ? 'border-emerald-500 bg-emerald-500/10 text-[#065F46] dark:border-emerald-400 dark:text-emerald-300'
-                    : 'border-slate-200 bg-[#FAFCFB] text-slate-700 hover:border-emerald-500/50 dark:border-slate-800 dark:bg-[#050A14] dark:text-slate-200'
-                }`}
-              >
-                <LocateFixed className="h-3.5 w-3.5 shrink-0" />
-                <span>{locating ? 'Locating…' : userCoords ? 'Near Me On' : 'Near Me (GPS)'}</span>
-              </button>
-            </div>
+              <div className="flex gap-1.5 md:col-span-2">
+                <button
+                  type="button"
+                  onClick={requestNearMeLocation}
+                  disabled={locating}
+                  className={`inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors ${
+                    userCoords
+                      ? 'border-emerald-500 bg-emerald-500/10 text-[#065F46] dark:border-emerald-400 dark:text-emerald-300'
+                      : 'border-slate-200 bg-[#FAFCFB] text-slate-700 hover:border-emerald-500/50 dark:border-slate-800 dark:bg-[#050A14] dark:text-slate-200'
+                  }`}
+                >
+                  <LocateFixed className="h-3.5 w-3.5 shrink-0" />
+                  <span>{locating ? 'Locating…' : userCoords ? `Near ${userCoords.label || 'Me'}` : 'Near Me (GPS)'}</span>
+                </button>
+                {userCoords && (
+                  <button
+                    type="button"
+                    aria-label="Clear location filter"
+                    onClick={() => {
+                      setUserCoords(null);
+                      setRadiusKm('');
+                      setLocationNotice(null);
+                    }}
+                    className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-slate-200 px-2.5 text-xs font-semibold text-slate-500 hover:text-slate-800 dark:border-slate-800 dark:text-slate-400"
+                  >
+                    ✕
+                  </button>
+                )}
+              </div>
 
             <div className="md:col-span-2">
               <Select
@@ -342,6 +394,17 @@ export function HostelDirectoryPage() {
                   <option value="price_low">Lowest Monthly Rent</option>
                 </Select>
               </label>
+              {query.trim().length >= 2 && (
+                <button
+                  type="button"
+                  onClick={handleUseTypedAreaPin}
+                  disabled={locating}
+                  className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-2.5 text-xs font-semibold text-cyan-800 hover:bg-cyan-500/20 dark:text-cyan-300"
+                >
+                  <MapPin className="h-3 w-3" />
+                  <span>Pin "{query.trim()}"</span>
+                </button>
+              )}
               {userCoords && (
                 <label className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
                   <span>Radius:</span>
@@ -352,6 +415,8 @@ export function HostelDirectoryPage() {
                     className="min-h-[34px] rounded-lg border border-slate-200 bg-[#FAFCFB] px-2.5 text-xs font-semibold dark:border-slate-800 dark:bg-[#050A14]"
                   >
                     <option value="">Any distance</option>
+                    <option value="1">Within 1 km</option>
+                    <option value="2">Within 2 km</option>
                     <option value="5">Within 5 km</option>
                     <option value="10">Within 10 km</option>
                     <option value="25">Within 25 km</option>
@@ -467,8 +532,16 @@ export function HostelDirectoryPage() {
                         </span>
                         <div className="flex items-center gap-2">
                           {typeof pg.distanceKm === 'number' && (
-                            <span className="rounded-full bg-cyan-500/10 px-2 py-0.5 font-mono text-[11px] font-bold text-cyan-700 dark:text-cyan-300">
-                              {pg.distanceKm} km away
+                            <span
+                              title={
+                                pg.coordinateSource === 'CITY_FALLBACK'
+                                  ? 'Approximate distance from city center (owner has not set exact pin yet)'
+                                  : 'Distance from your selected location'
+                              }
+                              className="rounded-full bg-cyan-500/10 px-2 py-0.5 font-mono text-[11px] font-bold text-cyan-700 dark:text-cyan-300"
+                            >
+                              {pg.coordinateSource === 'CITY_FALLBACK' ? '~' : ''}
+                              {formatDistanceLabel(pg.distanceKm)}
                             </span>
                           )}
                           <span className="font-mono text-emerald-700 tabular-nums dark:text-emerald-400">

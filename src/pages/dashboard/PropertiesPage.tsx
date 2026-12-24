@@ -24,6 +24,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { useToast } from '../../context/ToastContext';
 import { apiFetch } from '../../lib/api';
+import { extractCoordinatesFromMapUrl } from '../../lib/geoRanking';
 import {
   buildBedStatusBreakdown,
   formatBedStatus,
@@ -161,6 +162,9 @@ export function PropertiesPage() {
     address: '',
     locality: '',
     city: 'Guntur',
+    latitude: '',
+    longitude: '',
+    nearbyLandmarksText: '',
     genderType: 'BOYS' as 'BOYS' | 'GIRLS' | 'COED',
     contactName: '',
     contactPhone: '',
@@ -168,6 +172,7 @@ export function PropertiesPage() {
     billingDay: 1,
     description: '',
   });
+  const [resolvingCoords, setResolvingCoords] = useState(false);
 
   // Edit Hostel Modal
   const [editingProp, setEditingProp] = useState<PropertyItem | null>(null);
@@ -352,13 +357,112 @@ export function PropertiesPage() {
     }
   };
 
+  const applyCoordsToTarget = (
+    target: 'create' | 'edit',
+    latitude: number,
+    longitude: number
+  ) => {
+    const latStr = latitude.toFixed(5);
+    const lngStr = longitude.toFixed(5);
+    if (target === 'create') {
+      setPropForm((prev) => ({ ...prev, latitude: latStr, longitude: lngStr }));
+    } else {
+      setEditPropForm((prev) => ({ ...prev, latitude: latStr, longitude: lngStr }));
+    }
+  };
+
+  const captureHostelGpsPin = (target: 'create' | 'edit') => {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      showToast('GPS is not supported in this browser.', 'error');
+      return;
+    }
+    setResolvingCoords(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        applyCoordsToTarget(target, pos.coords.latitude, pos.coords.longitude);
+        setResolvingCoords(false);
+        showToast(
+          pos.coords.accuracy > 1500
+            ? 'Captured approximate browser location. If off, paste a Google Maps link or tap Auto-Find Pin.'
+            : 'Captured exact GPS coordinates for Near-Me directory.'
+        );
+      },
+      () => {
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            applyCoordsToTarget(target, pos.coords.latitude, pos.coords.longitude);
+            setResolvingCoords(false);
+            showToast('Captured GPS coordinates.');
+          },
+          () => {
+            setResolvingCoords(false);
+            showToast('Could not read GPS location. Paste a Google Maps link or click Auto-Find Pin.', 'error');
+          },
+          { enableHighAccuracy: false, timeout: 6000, maximumAge: 60000 }
+        );
+      },
+      { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }
+    );
+  };
+
+  const autoDetectHostelPin = async (
+    target: 'create' | 'edit',
+    fields: { address: string; locality: string; city: string; landmarks?: string }
+  ) => {
+    if (!fields.locality.trim() && !fields.address.trim() && !fields.city.trim()) {
+      showToast('Enter area, village, or city first.', 'error');
+      return;
+    }
+    setResolvingCoords(true);
+    try {
+      const qs = new URLSearchParams();
+      if (fields.address.trim()) qs.set('address', fields.address.trim());
+      if (fields.locality.trim()) qs.set('locality', fields.locality.trim());
+      if (fields.city.trim()) qs.set('city', fields.city.trim());
+      if (fields.landmarks?.trim()) qs.set('landmarks', fields.landmarks.trim());
+      const res = await apiFetch<{ latitude: number; longitude: number; displayName: string }>(
+        `/api/properties/geocode?${qs.toString()}`
+      );
+      applyCoordsToTarget(target, res.latitude, res.longitude);
+      showToast(`Pinned location: ${res.displayName}`);
+    } catch (err: any) {
+      showToast(err.message || 'Could not auto-detect coordinates.', 'error');
+    } finally {
+      setResolvingCoords(false);
+    }
+  };
+
+  const handleMapsPastePin = (target: 'create' | 'edit', rawText: string) => {
+    const parsed = extractCoordinatesFromMapUrl(rawText);
+    if (!parsed) return;
+    applyCoordsToTarget(target, parsed.latitude, parsed.longitude);
+    showToast('Extracted exact coordinates from Google Maps link!');
+  };
+
   const handleCreateProperty = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
+      const landmarks = propForm.nearbyLandmarksText
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 12);
       const res = await apiFetch<{ property: PropertyItem }>('/api/properties', {
         method: 'POST',
         body: JSON.stringify({
-          ...propForm,
+          name: propForm.name,
+          address: propForm.address,
+          locality: propForm.locality,
+          city: propForm.city,
+          latitude: propForm.latitude.trim() ? Number(propForm.latitude) : null,
+          longitude: propForm.longitude.trim() ? Number(propForm.longitude) : null,
+          nearbyLandmarks: landmarks,
+          genderType: propForm.genderType,
+          contactName: propForm.contactName,
+          contactPhone: propForm.contactPhone,
+          billingMode: propForm.billingMode,
+          billingDay: propForm.billingDay,
+          description: propForm.description,
           amenities: ['High-Speed Wi-Fi', 'Housekeeping', 'CCTV Security', 'Power Backup'],
           rules: ['30-day prior move-out notice required.'],
         }),
@@ -1266,38 +1370,110 @@ export function PropertiesPage() {
                 />
               </div>
               <div className="sm:col-span-2 rounded-lg border border-slate-200/80 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/60">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-semibold">GPS Location Pin (Near Me Search)</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (typeof navigator !== 'undefined' && navigator.geolocation) {
-                        navigator.geolocation.getCurrentPosition((pos) => {
-                          setEditPropForm((prev) => ({
-                            ...prev,
-                            latitude: pos.coords.latitude.toFixed(5),
-                            longitude: pos.coords.longitude.toFixed(5),
-                          }));
-                          showToast('Captured GPS coordinates for Near-Me directory.');
-                        });
+                  <div className="flex flex-wrap items-center gap-3">
+                    <button
+                      type="button"
+                      disabled={resolvingCoords}
+                      onClick={() =>
+                        autoDetectHostelPin('edit', {
+                          address: editPropForm.address,
+                          locality: editPropForm.locality,
+                          city: editPropForm.city,
+                          landmarks: editPropForm.nearbyLandmarksText,
+                        })
                       }
-                    }}
-                    className="text-xs font-semibold text-[#065F46] hover:underline dark:text-emerald-400"
-                  >
-                    Capture Current GPS
-                  </button>
+                      className="text-xs font-semibold text-cyan-700 hover:underline disabled:opacity-50 dark:text-cyan-400"
+                    >
+                      {resolvingCoords ? 'Finding...' : 'Auto-Find from Village / Address'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={resolvingCoords}
+                      onClick={() => captureHostelGpsPin('edit')}
+                      className="text-xs font-semibold text-[#065F46] hover:underline disabled:opacity-50 dark:text-emerald-400"
+                    >
+                      Capture Current GPS
+                    </button>
+                  </div>
                 </div>
+                <input
+                  type="text"
+                  placeholder="Optional: Paste Google Maps link or coordinates (e.g. .../@16.233,80.549)"
+                  onChange={(e) => handleMapsPastePin('edit', e.target.value)}
+                  className="mt-2 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                />
                 <div className="mt-2 grid grid-cols-2 gap-2">
                   <input
                     value={editPropForm.latitude}
                     onChange={(e) => setEditPropForm({ ...editPropForm, latitude: e.target.value })}
-                    placeholder="Latitude (e.g., 16.4419)"
+                    placeholder="Latitude (e.g., 16.2330)"
                     className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
                   />
                   <input
                     value={editPropForm.longitude}
                     onChange={(e) => setEditPropForm({ ...editPropForm, longitude: e.target.value })}
-                    placeholder="Longitude (e.g., 80.6226)"
+                    placeholder="Longitude (e.g., 80.5498)"
+                    className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                  />
+                </div>
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium">Nearby Colleges / Landmarks (comma-separated, optional)</label>
+                <input
+                  value={propForm.nearbyLandmarksText}
+                  onChange={(e) => setPropForm({ ...propForm, nearbyLandmarksText: e.target.value })}
+                  placeholder="e.g., Vignan University Main Gate, Vadlamudi Bus Stop"
+                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                />
+              </div>
+              <div className="sm:col-span-2 rounded-lg border border-slate-200/80 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/60">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold">Exact Location Pin (Near Me Search)</span>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <button
+                      type="button"
+                      disabled={resolvingCoords}
+                      onClick={() =>
+                        autoDetectHostelPin('create', {
+                          address: propForm.address,
+                          locality: propForm.locality,
+                          city: propForm.city,
+                          landmarks: propForm.nearbyLandmarksText,
+                        })
+                      }
+                      className="text-xs font-semibold text-cyan-700 hover:underline disabled:opacity-50 dark:text-cyan-400"
+                    >
+                      {resolvingCoords ? 'Finding...' : 'Auto-Find from Village / Address'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={resolvingCoords}
+                      onClick={() => captureHostelGpsPin('create')}
+                      className="text-xs font-semibold text-[#065F46] hover:underline disabled:opacity-50 dark:text-emerald-400"
+                    >
+                      Capture Current GPS
+                    </button>
+                  </div>
+                </div>
+                <input
+                  type="text"
+                  placeholder="Optional: Paste Google Maps link (auto-extracts pin) — or leave blank to auto-detect on save"
+                  onChange={(e) => handleMapsPastePin('create', e.target.value)}
+                  className="mt-2 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                />
+                <div className="mt-2 grid grid-cols-2 gap-2">
+                  <input
+                    value={propForm.latitude}
+                    onChange={(e) => setPropForm({ ...propForm, latitude: e.target.value })}
+                    placeholder="Latitude (optional)"
+                    className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                  />
+                  <input
+                    value={propForm.longitude}
+                    onChange={(e) => setPropForm({ ...propForm, longitude: e.target.value })}
+                    placeholder="Longitude (optional)"
                     className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
                   />
                 </div>
@@ -1601,6 +1777,65 @@ export function PropertiesPage() {
                   placeholder="+91 98765 43210"
                   className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
                 />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium">Nearby Colleges / Landmarks (comma-separated, optional)</label>
+                <input
+                  value={propForm.nearbyLandmarksText}
+                  onChange={(e) => setPropForm({ ...propForm, nearbyLandmarksText: e.target.value })}
+                  placeholder="e.g., Vignan University Main Gate, Vadlamudi Bus Stop"
+                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                />
+              </div>
+              <div className="sm:col-span-2 rounded-lg border border-slate-200/80 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/60">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold">Exact Location Pin (Near Me Search)</span>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <button
+                      type="button"
+                      disabled={resolvingCoords}
+                      onClick={() =>
+                        autoDetectHostelPin('create', {
+                          address: propForm.address,
+                          locality: propForm.locality,
+                          city: propForm.city,
+                          landmarks: propForm.nearbyLandmarksText,
+                        })
+                      }
+                      className="text-xs font-semibold text-cyan-700 hover:underline disabled:opacity-50 dark:text-cyan-400"
+                    >
+                      {resolvingCoords ? 'Finding...' : 'Auto-Find from Village / Address'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={resolvingCoords}
+                      onClick={() => captureHostelGpsPin('create')}
+                      className="text-xs font-semibold text-[#065F46] hover:underline disabled:opacity-50 dark:text-emerald-400"
+                    >
+                      Capture Current GPS
+                    </button>
+                  </div>
+                </div>
+                <input
+                  type="text"
+                  placeholder="Optional: Paste Google Maps link (auto-extracts pin) — or leave blank to auto-detect on save"
+                  onChange={(e) => handleMapsPastePin('create', e.target.value)}
+                  className="mt-2 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                />
+                <div className="mt-2 grid grid-cols-2 gap-2">
+                  <input
+                    value={propForm.latitude}
+                    onChange={(e) => setPropForm({ ...propForm, latitude: e.target.value })}
+                    placeholder="Latitude (optional)"
+                    className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                  />
+                  <input
+                    value={propForm.longitude}
+                    onChange={(e) => setPropForm({ ...propForm, longitude: e.target.value })}
+                    placeholder="Longitude (optional)"
+                    className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                  />
+                </div>
               </div>
               <div className="sm:col-span-2">
                 <label className="block text-xs font-medium">Description (Optional)</label>

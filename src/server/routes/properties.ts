@@ -28,6 +28,7 @@ import {
   type UploadedFileReferenceRecord,
 } from './authorization.ts';
 import { logAudit, recordAuditTx } from '../audit.ts';
+import { geocodeIndianPlace } from '../geocoding.ts';
 import { addRoomBeds, bedLabelForNumber, RoomCapacityError, setRoomCapacity } from '../roomCapacity.ts';
 import {
   activateLogbookSetup,
@@ -323,6 +324,21 @@ export function createPropertyWriteHandlers(deps: PropertyAttachmentDeps = {}) {
       const baseSlug = slugify(parsed.data.name) || 'pg-property';
       const slug = `${baseSlug}-${Date.now().toString().slice(-4)}`;
 
+      let resolvedLat = parsed.data.latitude ?? null;
+      let resolvedLng = parsed.data.longitude ?? null;
+      if (resolvedLat === null || resolvedLng === null) {
+        const autoGeo = await geocodeIndianPlace({
+          address: parsed.data.address,
+          locality: parsed.data.locality,
+          landmarks: parsed.data.nearbyLandmarks,
+          city: parsed.data.city,
+        }).catch(() => null);
+        if (autoGeo) {
+          resolvedLat = autoGeo.latitude;
+          resolvedLng = autoGeo.longitude;
+        }
+      }
+
       const txResult = await database.transaction(async (tx) => {
         if (parsed.data.photos.length > 0) {
           const photoCheck = await validatePropertyPhotos(user, parsed.data.photos, [], tx, true);
@@ -340,8 +356,8 @@ export function createPropertyWriteHandlers(deps: PropertyAttachmentDeps = {}) {
             address: parsed.data.address,
             locality: parsed.data.locality,
             city: parsed.data.city,
-            latitude: parsed.data.latitude ?? null,
-            longitude: parsed.data.longitude ?? null,
+            latitude: resolvedLat,
+            longitude: resolvedLng,
             nearbyLandmarks: parsed.data.nearbyLandmarks ?? [],
             roomPricingSummary: parsed.data.roomPricingSummary ?? [],
             genderType: parsed.data.genderType,
@@ -411,6 +427,22 @@ export function createPropertyWriteHandlers(deps: PropertyAttachmentDeps = {}) {
       };
       if (parsed.data.contactPhone) {
         updatePayload.contactPhone = parsed.data.contactPhone.replace(/\D/g, '').slice(-10);
+      }
+
+      const needsAutoGeocode =
+        (parsed.data.latitude == null || parsed.data.longitude == null) &&
+        Boolean(parsed.data.address || parsed.data.locality || parsed.data.city || parsed.data.nearbyLandmarks);
+      if (needsAutoGeocode) {
+        const autoGeo = await geocodeIndianPlace({
+          address: parsed.data.address,
+          locality: parsed.data.locality,
+          landmarks: parsed.data.nearbyLandmarks,
+          city: parsed.data.city,
+        }).catch(() => null);
+        if (autoGeo) {
+          updatePayload.latitude = autoGeo.latitude;
+          updatePayload.longitude = autoGeo.longitude;
+        }
       }
 
       const txResult = await database.transaction(async (tx) => {
@@ -527,6 +559,41 @@ export function createPropertyWriteHandlers(deps: PropertyAttachmentDeps = {}) {
 }
 
 const propertyWriteHandlers = createPropertyWriteHandlers();
+
+propertiesRouter.get('/geocode', requireAuth, requireRole('OWNER', 'MANAGER'), async (req: AuthRequest, res) => {
+  try {
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    const address = typeof req.query.address === 'string' ? req.query.address.trim() : '';
+    const locality = typeof req.query.locality === 'string' ? req.query.locality.trim() : '';
+    const city = typeof req.query.city === 'string' ? req.query.city.trim() : '';
+    const landmarksRaw = typeof req.query.landmarks === 'string' ? req.query.landmarks : '';
+    const landmarks = landmarksRaw
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    if (!q && !locality && !address && !city) {
+      return res.status(400).json({ error: 'Enter village, area, landmark, or city to look up GPS pin.' });
+    }
+
+    const result = await geocodeIndianPlace({
+      query: q || undefined,
+      address: address || undefined,
+      locality: locality || undefined,
+      landmarks: landmarks.length > 0 ? landmarks : undefined,
+      city: city || undefined,
+    });
+    if (!result) {
+      return res.status(404).json({
+        error: 'Could not auto-detect exact coordinates. Paste a Google Maps link or capture GPS at your hostel.',
+      });
+    }
+    return res.json(result);
+  } catch (err) {
+    logServerError('properties.geocode_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
+    return res.status(500).json({ error: 'Failed to look up location coordinates.' });
+  }
+});
 
 propertiesRouter.post('/', requireAuth, requireRole('OWNER'), propertyWriteHandlers.createPropertyHandler);
 

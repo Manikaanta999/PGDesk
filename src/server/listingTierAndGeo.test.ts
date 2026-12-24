@@ -3,12 +3,15 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
   computeSoftwareBadges,
+  extractCoordinatesFromMapUrl,
+  formatDistanceLabel,
   haversineDistanceKm,
   lookupCityOrAreaCenter,
   mergeRoomPricing,
   resolvePropertyCoordinates,
   sortPublicListings,
 } from '../lib/geoRanking.ts';
+import { geocodeIndianPlace } from './geocoding.ts';
 import {
   listingSettingsUpdateSchema,
   platformDemoRequestSchema,
@@ -166,4 +169,56 @@ test('migration 0032 SQL and journal integrity checks pass', () => {
   const last = journal.entries[journal.entries.length - 1];
   assert.equal(last.tag, '0032_listing_tier_near_me_reviews');
   assert.equal(last.idx, 32);
+});
+
+test('Vadlamudi Vignan and South India sub-locations resolve under 1km instead of falling back to Guntur center', async () => {
+  // Real-world owner input from Sri TCH Naidus: address & locality mention Vignan, city says Guntur
+  const hostelCoords = resolvePropertyCoordinates({
+    address: '2nd lane Vignan',
+    locality: 'Opp to main gate vignan',
+    city: 'Guntur',
+  });
+  assert.equal(hostelCoords.coordinateSource, 'SUBLOCATION_MATCH');
+  assert.ok(hostelCoords.latitude !== null && hostelCoords.longitude !== null);
+
+  // User physically at Vadlamudi / Vignan main gate
+  const distFromVadlamudi = haversineDistanceKm(
+    16.2345,
+    80.5512,
+    hostelCoords.latitude!,
+    hostelCoords.longitude!
+  );
+  assert.ok(
+    distFromVadlamudi < 1,
+    `Expected < 1 km distance at Vadlamudi Vignan, got ${distFromVadlamudi} km`
+  );
+  assert.equal(formatDistanceLabel(0.3), '300 m away');
+  assert.equal(formatDistanceLabel(0.05), '< 100 m away');
+  assert.equal(formatDistanceLabel(2.4), '2.4 km away');
+
+  // Verify Google Maps URL / coordinate extractor
+  assert.deepEqual(
+    extractCoordinatesFromMapUrl('https://www.google.com/maps/@16.23302,80.54981,17z'),
+    { latitude: 16.23302, longitude: 80.54981 }
+  );
+  assert.deepEqual(
+    extractCoordinatesFromMapUrl('https://maps.google.com/?q=16.4419,80.6226'),
+    { latitude: 16.4419, longitude: 80.6226 }
+  );
+
+  // Verify AP, TS, TN, KA & KL regional sublocations resolve offline even in test mode
+  for (const spot of [
+    'vadlamudi',
+    'chebrolu',
+    'tenali',
+    'bhimavaram',
+    'siddipet',
+    'bachupally',
+    'hosur',
+    'manipal',
+    'thrissur',
+  ]) {
+    const res = await geocodeIndianPlace({ query: spot });
+    assert.ok(res !== null, `Expected coordinates for ${spot}`);
+  }
 });
