@@ -16,6 +16,8 @@ import {
   ArrowRight,
   BedDouble,
   CheckCircle2,
+  ExternalLink,
+  ImagePlus,
   Inbox,
   IndianRupee,
   Info,
@@ -500,6 +502,50 @@ export function OverviewPage() {
                   </span>
                 </span>
               </Link>
+            </div>
+
+            {/* 1-Click Public Listing, Photos, Video & Student Leads Card (both Listing+Software and Listing-Only) */}
+            <div className="mt-3 flex flex-col justify-between gap-3 rounded-2xl border border-emerald-200/80 bg-gradient-to-r from-emerald-50/80 via-white to-cyan-50/60 p-4 sm:flex-row sm:items-center dark:border-emerald-900/50 dark:from-emerald-950/30 dark:via-[#0E1A24] dark:to-cyan-950/20">
+              <div className="flex min-w-0 items-start gap-3">
+                <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-600/15 text-[#065F46] dark:bg-emerald-500/20 dark:text-emerald-300">
+                  <ImagePlus className="h-5 w-5" />
+                </span>
+                <div className="min-w-0">
+                  <p className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                    Public Hostel Listing, Photos, Walkthrough Video &amp; Near-Me Pin
+                  </p>
+                  <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
+                    Update real hostel photos, YouTube/Reel/MP4 walkthrough videos, and exact GPS location so students near your PG find and enquire with you directly.
+                  </p>
+                </div>
+              </div>
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
+                <Link
+                  to={
+                    selectedPropertyId
+                      ? `/dashboard/properties?edit=${encodeURIComponent(selectedPropertyId)}`
+                      : '/dashboard/properties?editPublic=1'
+                  }
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#065F46] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#064E3B]"
+                >
+                  <ImagePlus className="h-3.5 w-3.5" />
+                  <span>Edit Listing &amp; Media</span>
+                </Link>
+                <Link
+                  to="/dashboard/leads"
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                >
+                  <span>Student Leads ({data.kpis.newLeads})</span>
+                </Link>
+                <Link
+                  to="/hostels"
+                  target="_blank"
+                  className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                >
+                  <span>Near-Me Directory</span>
+                  <ExternalLink className="h-3 w-3" />
+                </Link>
+              </div>
             </div>
           </section>
 

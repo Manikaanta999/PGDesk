@@ -197,3 +197,46 @@ export function mergePhotosAndVideos(
   const cleanVideos = videos.map((s) => s.trim()).filter(Boolean);
   return Array.from(new Set([...cleanPhotos, ...cleanVideos]));
 }
+
+export interface PublicListingReadiness {
+  isPublic: boolean;
+  realPhotoCount: number;
+  videoCount: number;
+  hasRealPhotos: boolean;
+  hasVideo: boolean;
+  hasExactPin: boolean;
+  readyScore: number;
+}
+
+export function computePublicListingReadiness(input: {
+  isPublic?: boolean;
+  photos?: readonly string[] | null;
+  videos?: readonly string[] | null;
+  latitude?: number | null;
+  longitude?: number | null;
+}): PublicListingReadiness {
+  const realPhotos = (Array.isArray(input.photos) ? input.photos : []).filter(
+    (u) => Boolean(u) && !u.includes('hero_pg_coliving')
+  );
+  const realVideos = Array.isArray(input.videos) ? input.videos.filter(Boolean) : [];
+  const hasRealPhotos = realPhotos.length > 0;
+  const hasVideo = realVideos.length > 0;
+  const hasExactPin =
+    typeof input.latitude === 'number' &&
+    Number.isFinite(input.latitude) &&
+    typeof input.longitude === 'number' &&
+    Number.isFinite(input.longitude);
+  const isPublic = Boolean(input.isPublic);
+  const readyScore =
+    (isPublic ? 1 : 0) + (hasRealPhotos ? 1 : 0) + (hasVideo ? 1 : 0) + (hasExactPin ? 1 : 0);
+
+  return {
+    isPublic,
+    realPhotoCount: realPhotos.length,
+    videoCount: realVideos.length,
+    hasRealPhotos,
+    hasVideo,
+    hasExactPin,
+    readyScore,
+  };
+}

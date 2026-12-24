@@ -42,7 +42,7 @@ interface DashboardLayoutProps {
 
 const NAV_ITEMS = [
   { id: 'dashboard', to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
-  { id: 'hostels', to: '/dashboard/properties', label: 'My Hostels', icon: Building2 },
+  { id: 'hostels', to: '/dashboard/properties', label: 'My Hostels & Listing', icon: Building2 },
   { id: 'students', to: '/dashboard/tenants', label: 'Students', icon: Users },
   { id: 'rooms', to: '/dashboard/properties?tab=rooms', label: 'Rooms & Beds', icon: BedDouble },
   { id: 'billing', to: '/dashboard/billing', label: 'Rent & Payments', icon: CreditCard },
@@ -69,7 +69,7 @@ export interface MoreMenuItem {
 }
 
 export const MORE_MENU_ITEMS: readonly MoreMenuItem[] = [
-  { id: 'hostels', to: '/dashboard/properties', label: 'Hostels', sub: 'Manage hostel details', icon: Building2 },
+  { id: 'hostels', to: '/dashboard/properties', label: 'Hostels & Listing', sub: 'Public listing, photos, video & rooms', icon: Building2 },
   {
     id: 'rooms',
     to: '/dashboard/properties?tab=rooms',
@@ -563,12 +563,20 @@ export function DashboardLayout({ title, breadcrumb, actions, children }: Dashbo
                   Upgrade to Listing + Software to keep your hostel listing free and unlock the Bed Map, automated WhatsApp Rent Alerts &amp; Digital Receipts (30-Day Free Trial).
                 </p>
               </div>
-              <Link
-                to="/dashboard/subscription-billing"
-                className="pg-btn-primary min-h-[38px] shrink-0 px-4 py-1.5 text-xs"
-              >
-                Unlock Software + Free Listing
-              </Link>
+              <div className="flex flex-wrap items-center gap-2">
+                <Link
+                  to="/dashboard/properties?editPublic=1"
+                  className="inline-flex min-h-[38px] shrink-0 items-center rounded-xl border border-emerald-600/40 bg-white px-3.5 py-1.5 text-xs font-semibold text-[#065F46] hover:bg-emerald-50 dark:border-emerald-700/60 dark:bg-slate-900 dark:text-emerald-300"
+                >
+                  Edit Public Listing &amp; Media
+                </Link>
+                <Link
+                  to="/dashboard/subscription-billing"
+                  className="pg-btn-primary min-h-[38px] shrink-0 px-4 py-1.5 text-xs"
+                >
+                  Unlock Software + Free Listing
+                </Link>
+              </div>
             </div>
           )}
           {children}

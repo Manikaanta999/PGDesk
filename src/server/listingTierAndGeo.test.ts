@@ -14,6 +14,7 @@ import {
 import { geocodeIndianPlace } from './geocoding.ts';
 import { MAX_VIDEO_BYTES, validateFileMetadata } from '../lib/fileValidation.ts';
 import {
+  computePublicListingReadiness,
   mergePhotosAndVideos,
   resolveExternalVideoEmbed,
   splitPropertyMedia,
@@ -294,4 +295,29 @@ test('Hostel photos and walkthrough videos (upload + external YouTube/Reel/Drive
   const publicSplit = splitPropertyMedia(combined, metaMap, true);
   assert.deepEqual(publicSplit.photos, ['/api/public/media/10', '/api/public/media/11']);
   assert.deepEqual(publicSplit.videos, ['/api/public/media/45', 'https://youtu.be/dQw4w9WgXcQ']);
+
+  const partialReadiness = computePublicListingReadiness({
+    isPublic: true,
+    photos: ['/src/assets/images/hero_pg_coliving_1794584162558.jpg'],
+    videos: [],
+    latitude: null,
+    longitude: null,
+  });
+  assert.equal(partialReadiness.hasRealPhotos, false);
+  assert.equal(partialReadiness.hasVideo, false);
+  assert.equal(partialReadiness.hasExactPin, false);
+  assert.equal(partialReadiness.readyScore, 1);
+
+  const completeReadiness = computePublicListingReadiness({
+    isPublic: true,
+    photos: ['/api/public/media/10', '/api/public/media/11'],
+    videos: ['https://youtu.be/dQw4w9WgXcQ'],
+    latitude: 16.233,
+    longitude: 80.5498,
+  });
+  assert.equal(completeReadiness.hasRealPhotos, true);
+  assert.equal(completeReadiness.realPhotoCount, 2);
+  assert.equal(completeReadiness.hasVideo, true);
+  assert.equal(completeReadiness.hasExactPin, true);
+  assert.equal(completeReadiness.readyScore, 4);
 });
