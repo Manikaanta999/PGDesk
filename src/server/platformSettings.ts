@@ -2,6 +2,7 @@ import { desc, eq, lte } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, schema } from '../db/index.ts';
 import { FUTURE_PLAN_ENTITLEMENTS } from '../lib/entitlements.ts';
+import { DEFAULT_LEAD_MONETIZATION_CONFIG, resolveLeadMonetizationConfig } from '../lib/leadMonetization.ts';
 import { recordAuditTx, type AuditTxExecutor } from './audit.ts';
 import { checkedNumber } from './pricing/annualDiscount.ts';
 import { PG_INT4_MAX } from './pricing/pricingVersionDrafts.ts';
@@ -74,7 +75,13 @@ export const DEFAULT_COMMERCIAL_DESCRIPTIONS: Record<string, unknown> = {
   trialSummary: '30-day full trial starts on owner account activation.',
   whatsappBillingSummary: 'WhatsApp charges apply only on confirmed DELIVERED messages.',
   emailAllowanceSummary: '10 free emails per billable bed per month; overage pricing unconfirmed.',
+  leadMonetization: structuredClone(DEFAULT_LEAD_MONETIZATION_CONFIG),
 };
+
+export async function getActiveLeadMonetizationConfig() {
+  const active = await getActivePlatformSettings();
+  return resolveLeadMonetizationConfig(active.commercialDescriptionsJson);
+}
 
 const safeNonNegInt = z
   .number()

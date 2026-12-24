@@ -17,6 +17,7 @@ import { resolveStorageProvider } from '../../lib/storage.ts';
 import { loadUploadedMediaMetaMap, splitPropertyMedia } from '../propertyMediaDb.ts';
 import { checkRateLimit, isDemoModeEnabled } from '../../lib/security.ts';
 import { PLATFORM_ORG_SLUG } from '../../lib/platformAuth.ts';
+import { resolveLeadMonetizationConfig } from '../../lib/leadMonetization.ts';
 import {
   platformDemoRequestSchema,
   publicEnquirySchema,
@@ -149,17 +150,20 @@ publicRouter.post('/demo-requests', async (req, res) => {
 publicRouter.get('/listing-offer', async (_req, res) => {
   try {
     const settings = await getActivePlatformSettings();
+    const leadMonetization = resolveLeadMonetizationConfig(settings.commercialDescriptionsJson);
     return res.json({
       showListingPricePublicly: settings.showListingPricePublicly,
       listingMonthlyPricePaise: settings.showListingPricePublicly
         ? settings.listingMonthlyPricePaise
         : null,
+      leadMonetization,
     });
   } catch (err) {
     logServerError('public.listing_offer_failed', err, { res });
     return res.json({
       showListingPricePublicly: false,
       listingMonthlyPricePaise: null,
+      leadMonetization: resolveLeadMonetizationConfig(null),
     });
   }
 });

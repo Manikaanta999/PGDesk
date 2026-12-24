@@ -58,6 +58,10 @@ export const publicPropertyReviewSchema = z.object({
 export const listingSettingsUpdateSchema = z.object({
   listingMonthlyPricePaise: z.coerce.number().int().min(0).max(5000000),
   showListingPricePublicly: z.boolean(),
+  leadMonetizationEnabled: z.boolean().optional(),
+  freeLeadsPerMonth: z.coerce.number().int().min(0).max(100).optional(),
+  leadPackCredits: z.coerce.number().int().min(1).max(200).optional(),
+  leadPackPricePaise: z.coerce.number().int().min(100).max(500000).optional(),
   reason: z.string().trim().min(3, 'Enter a short audit reason (min 3 characters)').max(300),
 });
 

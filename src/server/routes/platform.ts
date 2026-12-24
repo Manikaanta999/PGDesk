@@ -14,6 +14,7 @@ import {
   getActivePlatformSettings,
   publishPlatformSettingsVersion,
 } from '../platformSettings.ts';
+import { resolveLeadMonetizationConfig } from '../../lib/leadMonetization.ts';
 import { AuthRequest, requireAuth, requirePlatformAdmin } from '../../middleware/auth.ts';
 import {
   createInvitation,
@@ -63,9 +64,11 @@ platformRouter.get('/integrations/health', integrationsHandlers.health);
 platformRouter.get('/listing-settings', async (req: AuthRequest, res: Response) => {
   try {
     const active = await getActivePlatformSettings();
+    const leadMonetization = resolveLeadMonetizationConfig(active.commercialDescriptionsJson);
     return res.json({
       listingMonthlyPricePaise: active.listingMonthlyPricePaise,
       showListingPricePublicly: active.showListingPricePublicly,
+      leadMonetization,
       versionNumber: active.versionNumber,
       reason: active.reason,
       updatedAt: active.createdAt,
@@ -83,6 +86,14 @@ platformRouter.put('/listing-settings', async (req: AuthRequest, res: Response) 
   }
   try {
     const current = await getActivePlatformSettings();
+    const currentLead = resolveLeadMonetizationConfig(current.commercialDescriptionsJson);
+    const nextLead = {
+      leadMonetizationEnabled:
+        parsed.data.leadMonetizationEnabled ?? currentLead.leadMonetizationEnabled,
+      freeLeadsPerMonth: parsed.data.freeLeadsPerMonth ?? currentLead.freeLeadsPerMonth,
+      leadPackCredits: parsed.data.leadPackCredits ?? currentLead.leadPackCredits,
+      leadPackPricePaise: parsed.data.leadPackPricePaise ?? currentLead.leadPackPricePaise,
+    };
     const published = await publishPlatformSettingsVersion({
       input: {
         trialDurationDays: current.trialDurationDays,
@@ -99,7 +110,10 @@ platformRouter.put('/listing-settings', async (req: AuthRequest, res: Response) 
         walletInsufficientBalancePolicy: current.walletInsufficientBalancePolicy,
         planEntitlementsJson: current.planEntitlementsJson,
         notificationFundingPolicyJson: current.notificationFundingPolicyJson,
-        commercialDescriptionsJson: current.commercialDescriptionsJson,
+        commercialDescriptionsJson: {
+          ...current.commercialDescriptionsJson,
+          leadMonetization: nextLead,
+        },
         listingMonthlyPricePaise: parsed.data.listingMonthlyPricePaise,
         showListingPricePublicly: parsed.data.showListingPricePublicly,
         reason: parsed.data.reason,
@@ -114,10 +128,11 @@ platformRouter.put('/listing-settings', async (req: AuthRequest, res: Response) 
     return res.json({
       listingMonthlyPricePaise: published.listingMonthlyPricePaise,
       showListingPricePublicly: published.showListingPricePublicly,
+      leadMonetization: resolveLeadMonetizationConfig(published.commercialDescriptionsJson),
       versionNumber: published.versionNumber,
       reason: published.reason,
       updatedAt: published.createdAt,
-      message: 'Listing tier pricing settings updated.',
+      message: 'Listing & lead monetization settings updated.',
     });
   } catch (err) {
     logServerError('platform.listing_settings_update_failed', err, { req, res, actorId: actor.id });

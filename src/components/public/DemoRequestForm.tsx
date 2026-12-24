@@ -40,8 +40,9 @@ const BED_SIZE_OPTIONS = [
 
 const LISTING_ONLY_FEATURES = [
   'Appear in "Hostels Near Me" student location searches',
-  'Direct student phone & WhatsApp enquiry leads',
-  'Publish hostel photos, sharing rents, landmarks & reviews',
+  '2 free student leads/month (all leads free right now during launch)',
+  'Extra leads anytime at ₹100 for 5 leads (₹20/lead) with zero lock-in',
+  'Publish hostel photos, video, sharing rents, landmarks & reviews',
 ] as const;
 
 const SOFTWARE_FULL_FEATURES = [

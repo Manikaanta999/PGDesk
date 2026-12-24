@@ -98,6 +98,7 @@ interface NewEnquiryItem {
   sharingPreference?: string;
   expectedMoveIn?: string | null;
   createdAt: string;
+  isMasked?: boolean;
 }
 
 interface MaintenanceBedItem {
@@ -839,7 +840,12 @@ export function OverviewPage() {
                       </p>
                       <p className="mt-0.5 font-semibold text-slate-900 dark:text-white">{formatTitleCase(eq.name)}</p>
                       <p className="text-xs text-slate-500 dark:text-slate-400">
-                        {eq.phone ? formatIndianPhone(eq.phone) : eq.email || 'Contact on file'} · {eq.propertyName}
+                        {eq.isMasked
+                          ? `${eq.phone || 'Contact locked'} (Unlock in Room Enquiries)`
+                          : eq.phone
+                            ? formatIndianPhone(eq.phone)
+                            : eq.email || 'Contact on file'}{' '}
+                        · {eq.propertyName}
                         {eq.sharingPreference ? ` · ${eq.sharingPreference}` : ''}
                       </p>
                     </div>

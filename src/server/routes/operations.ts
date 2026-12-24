@@ -43,6 +43,16 @@ import {
   isActiveHostelProperty,
   isHistoricalTenantRecord,
 } from '../historicalLogbookPolicy.ts';
+import { applyEnquiryMasking, DEFAULT_LEAD_MONETIZATION_CONFIG, type LeadMonetizationConfig } from '../../lib/leadMonetization.ts';
+import {
+  buildOrgLeadAccessContext,
+  confirmLeadPackCheckoutOrder,
+  createLeadPackCheckoutOrder,
+  LeadCreditError,
+  resolveEffectiveLeadConfig,
+  unlockEnquiryWithLeadCredit,
+} from '../leadCredits.ts';
+import { getSubscriptionPaymentAdapter, type SubscriptionPaymentAdapter } from '../paymentAdapter.ts';
 
 export const operationsRouter = Router();
 
@@ -689,44 +699,202 @@ operationsRouter.delete('/notices/:id', requireAuth, requireRole('OWNER', 'MANAG
 });
 
 // ---------- ENQUIRIES / LEADS ----------
-operationsRouter.get('/enquiries', requireAuth, requireRole('OWNER', 'MANAGER'), async (req: AuthRequest, res) => {
-  try {
-    const user = req.user!;
-    const props = await db
-      .select()
-      .from(schema.properties)
-      .where(and(eq(schema.properties.organizationId, user.organizationId), isNull(schema.properties.deletedAt)));
-    const allowedIds = getAllowedPropertyIds(user, props.map((p) => p.id));
-    if (allowedIds.length === 0) return res.json({ enquiries: [] });
+export interface EnquiriesHandlerDeps {
+  database?: typeof db;
+  paymentAdapter?: SubscriptionPaymentAdapter;
+  leadConfig?: LeadMonetizationConfig;
+}
 
-    const rows = await db
-      .select()
-      .from(schema.enquiries)
-      .where(
-        and(
-          eq(schema.enquiries.organizationId, user.organizationId),
-          inArray(schema.enquiries.propertyId, allowedIds)
+export function createGetEnquiriesHandler(deps: EnquiriesHandlerDeps = {}) {
+  const database = deps.database ?? db;
+  return async (req: AuthRequest, res: Response) => {
+    try {
+      const user = req.user!;
+      const [props, ctx] = await Promise.all([
+        database
+          .select()
+          .from(schema.properties)
+          .where(and(eq(schema.properties.organizationId, user.organizationId), isNull(schema.properties.deletedAt))),
+        buildOrgLeadAccessContext({
+          executor: database,
+          organizationId: user.organizationId,
+          config: deps.leadConfig,
+        }),
+      ]);
+      const allowedIds = getAllowedPropertyIds(user, props.map((p) => p.id));
+      if (allowedIds.length === 0) {
+        return res.json({ enquiries: [], leadMonetizationSummary: ctx.summary });
+      }
+
+      const rows = await database
+        .select()
+        .from(schema.enquiries)
+        .where(
+          and(
+            eq(schema.enquiries.organizationId, user.organizationId),
+            inArray(schema.enquiries.propertyId, allowedIds)
+          )
         )
-      )
-      .orderBy(desc(schema.enquiries.createdAt));
+        .orderBy(desc(schema.enquiries.createdAt));
 
-    const propMap = new Map(props.map((p) => [p.id, p]));
-    return res.json({
-      enquiries: rows.map((e) => ({
-        ...e,
-        propertyName: propMap.get(e.propertyId)?.name || '',
-      })),
-    });
-  } catch (err) {
-    logServerError('operations.enquiries_list_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
-    return res.status(500).json({ error: 'Failed to load enquiries' });
-  }
-});
+      const propMap = new Map(props.map((p) => [p.id, p]));
+      const fallbackConfig = deps.leadConfig ?? DEFAULT_LEAD_MONETIZATION_CONFIG;
+      return res.json({
+        enquiries: rows.map((e) => {
+          const access = ctx.accessByEnquiryId.get(e.id) ?? {
+            enquiryId: e.id,
+            monthKey: ctx.summary.monthKey,
+            isUnlocked: !ctx.summary.leadMonetizationEnabled,
+            isMasked: ctx.summary.leadMonetizationEnabled,
+            accessReason: ctx.summary.leadMonetizationEnabled ? ('LOCKED' as const) : ('FREE_LAUNCH' as const),
+          };
+          return applyEnquiryMasking(
+            {
+              ...e,
+              propertyName: propMap.get(e.propertyId)?.name || '',
+            },
+            access
+          );
+        }),
+        leadMonetizationSummary: {
+          ...ctx.summary,
+          leadPackCredits: ctx.summary.leadPackCredits ?? fallbackConfig.leadPackCredits,
+        },
+      });
+    } catch (err) {
+      logServerError('operations.enquiries_list_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
+      return res.status(500).json({ error: 'Failed to load enquiries' });
+    }
+  };
+}
 
-operationsRouter.patch('/enquiries/:id', requireAuth, requireRole('OWNER', 'MANAGER'),  async (req: AuthRequest, res) => {
+export function createUnlockEnquiryHandler(deps: EnquiriesHandlerDeps = {}) {
+  const database = deps.database ?? db;
+  return async (req: AuthRequest, res: Response) => {
+    try {
+      const user = req.user!;
+      const id = Number(req.params.id);
+      if (!Number.isSafeInteger(id) || id < 1) {
+        return res.status(400).json({ error: 'Invalid enquiry ID' });
+      }
+      const props = await database
+        .select({ id: schema.properties.id, name: schema.properties.name })
+        .from(schema.properties)
+        .where(and(eq(schema.properties.organizationId, user.organizationId), isNull(schema.properties.deletedAt)));
+      const allowedIds = getAllowedPropertyIds(user, props.map((p) => p.id));
+
+      const result = await unlockEnquiryWithLeadCredit({
+        database,
+        organizationId: user.organizationId,
+        enquiryId: id,
+        allowedPropertyIds: allowedIds,
+        actor: { id: user.id, name: user.name, role: user.role },
+        config: deps.leadConfig,
+      });
+
+      const propName = props.find((p) => p.id === result.enquiry.propertyId)?.name || '';
+      return res.json({
+        alreadyUnlocked: result.alreadyUnlocked,
+        enquiry: { ...result.enquiry, propertyName: propName },
+        leadMonetizationSummary: result.summary,
+      });
+    } catch (err) {
+      if (err instanceof LeadCreditError) {
+        const cfg = await resolveEffectiveLeadConfig(deps.leadConfig).catch(
+          () => DEFAULT_LEAD_MONETIZATION_CONFIG
+        );
+        return res.status(err.statusCode).json({
+          code: err.code,
+          error: err.message,
+          leadPackCredits: cfg.leadPackCredits,
+          leadPackPricePaise: cfg.leadPackPricePaise,
+        });
+      }
+      logServerError('operations.enquiry_unlock_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
+      return res.status(500).json({ error: 'Could not unlock lead contact right now' });
+    }
+  };
+}
+
+export function createLeadPackCheckoutHandler(deps: EnquiriesHandlerDeps = {}) {
+  const database = deps.database ?? db;
+  return async (req: AuthRequest, res: Response) => {
+    try {
+      const user = req.user!;
+      const adapter = deps.paymentAdapter ?? getSubscriptionPaymentAdapter('RAZORPAY');
+      const result = await createLeadPackCheckoutOrder({
+        database,
+        organizationId: user.organizationId,
+        actor: { id: user.id, name: user.name, role: user.role },
+        idempotencyKey: req.header('idempotency-key') ?? undefined,
+        adapter,
+        config: deps.leadConfig,
+      });
+      return res.status(201).json(result);
+    } catch (err) {
+      if (err instanceof LeadCreditError) {
+        return res.status(err.statusCode).json({ code: err.code, error: err.message });
+      }
+      logServerError('operations.lead_pack_checkout_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
+      return res.status(500).json({ error: 'Could not start lead pack checkout' });
+    }
+  };
+}
+
+export function createLeadPackConfirmHandler(deps: EnquiriesHandlerDeps = {}) {
+  const database = deps.database ?? db;
+  return async (req: AuthRequest, res: Response) => {
+    try {
+      const user = req.user!;
+      const providerOrderId =
+        typeof req.body?.razorpay_order_id === 'string' ? req.body.razorpay_order_id.trim() : '';
+      const providerPaymentId =
+        typeof req.body?.razorpay_payment_id === 'string' ? req.body.razorpay_payment_id.trim() : '';
+      const signature =
+        typeof req.body?.razorpay_signature === 'string' ? req.body.razorpay_signature.trim() : '';
+      if (!providerOrderId || !providerPaymentId || !signature) {
+        return res.status(400).json({ error: 'Razorpay payment confirmation details are required.' });
+      }
+      const adapter = deps.paymentAdapter ?? getSubscriptionPaymentAdapter('RAZORPAY');
+      const result = await confirmLeadPackCheckoutOrder({
+        database,
+        organizationId: user.organizationId,
+        actor: { id: user.id, name: user.name, role: user.role },
+        providerOrderId,
+        providerPaymentId,
+        signature,
+        adapter,
+        config: deps.leadConfig,
+      });
+      return res.json({
+        alreadyCredited: result.alreadyCredited,
+        creditsAdded: result.creditsAdded,
+        amountPaise: result.amountPaise,
+        leadMonetizationSummary: result.summary,
+        message: result.alreadyCredited
+          ? 'Lead pack credits were already added to your account.'
+          : `${result.creditsAdded} lead unlock credits added to your account.`,
+      });
+    } catch (err) {
+      if (err instanceof LeadCreditError) {
+        return res.status(err.statusCode).json({ code: err.code, error: err.message });
+      }
+      logServerError('operations.lead_pack_confirm_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
+      return res.status(500).json({ error: 'Could not verify lead pack payment' });
+    }
+  };
+}
+
+operationsRouter.get('/enquiries', requireAuth, requireRole('OWNER', 'MANAGER'), createGetEnquiriesHandler());
+operationsRouter.post('/enquiries/lead-pack/checkout', requireAuth, requireRole('OWNER'), createLeadPackCheckoutHandler());
+operationsRouter.post('/enquiries/lead-pack/confirm', requireAuth, requireRole('OWNER'), createLeadPackConfirmHandler());
+operationsRouter.post('/enquiries/:id/unlock', requireAuth, requireRole('OWNER', 'MANAGER'), createUnlockEnquiryHandler());
+
+operationsRouter.patch('/enquiries/:id', requireAuth, requireRole('OWNER', 'MANAGER'), async (req: AuthRequest, res) => {
   try {
     const user = req.user!;
     const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id) || id < 1) return res.status(400).json({ error: 'Invalid enquiry ID' });
     const parsed = updateEnquirySchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid enquiry update' });
@@ -750,7 +918,19 @@ operationsRouter.patch('/enquiries/:id', requireAuth, requireRole('OWNER', 'MANA
       .where(eq(schema.enquiries.id, id))
       .returning();
 
-    return res.json({ enquiry: updated });
+    const ctx = await buildOrgLeadAccessContext({
+      executor: db,
+      organizationId: user.organizationId,
+    });
+    const access = ctx.accessByEnquiryId.get(updated.id) ?? {
+      enquiryId: updated.id,
+      monthKey: ctx.summary.monthKey,
+      isUnlocked: !ctx.summary.leadMonetizationEnabled,
+      isMasked: ctx.summary.leadMonetizationEnabled,
+      accessReason: ctx.summary.leadMonetizationEnabled ? ('LOCKED' as const) : ('FREE_LAUNCH' as const),
+    };
+
+    return res.json({ enquiry: applyEnquiryMasking(updated, access) });
   } catch (err) {
     logServerError('operations.enquiry_update_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
     return res.status(500).json({ error: 'Failed to update enquiry' });

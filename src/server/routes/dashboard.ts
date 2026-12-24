@@ -12,6 +12,8 @@ import {
 } from '../historicalLogbookPolicy.ts';
 import { resolvePropertyFilter } from './authorization.ts';
 import { logServerError } from '../safeLogger.ts';
+import { applyEnquiryMasking } from '../../lib/leadMonetization.ts';
+import { buildOrgLeadAccessContext, resolveEffectiveLeadConfig } from '../leadCredits.ts';
 
 export interface DashboardRouterDeps {
   database?: typeof db;
@@ -318,18 +320,46 @@ export function createDashboardRouter(deps: DashboardRouterDeps = {}) {
         return pDiff !== 0 ? pDiff : new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
       });
 
-    const newEnquiries = allEnquiries
+    const rawNewEnquiries = allEnquiries
       .filter((e) => e.status === 'NEW_ENQUIRY')
-      .map((e) => ({
-        id: e.id,
-        name: e.name,
-        phone: e.phone,
-        propertyName: propMap.get(e.propertyId)?.name || '',
-        sharingPreference: e.preferredRoomType,
-        expectedMoveIn: e.moveInDate,
-        createdAt: e.createdAt,
-      }))
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+    let newEnquiries = rawNewEnquiries.map((e) => ({
+      id: e.id,
+      name: e.name,
+      phone: e.phone,
+      propertyName: propMap.get(e.propertyId)?.name || '',
+      sharingPreference: e.preferredRoomType,
+      expectedMoveIn: e.moveInDate,
+      createdAt: e.createdAt,
+      isMasked: false,
+    }));
+
+    if (rawNewEnquiries.length > 0 && !deps.database) {
+      const leadConfig = await resolveEffectiveLeadConfig().catch(() => null);
+      if (leadConfig?.leadMonetizationEnabled) {
+        const ctx = await buildOrgLeadAccessContext({
+          executor: database,
+          organizationId: orgId,
+          config: leadConfig,
+        });
+        newEnquiries = rawNewEnquiries.map((e) => {
+          const access = ctx.accessByEnquiryId.get(e.id);
+          const base = {
+            id: e.id,
+            name: e.name,
+            phone: e.phone,
+            propertyName: propMap.get(e.propertyId)?.name || '',
+            sharingPreference: e.preferredRoomType,
+            expectedMoveIn: e.moveInDate,
+            createdAt: e.createdAt,
+          };
+          if (!access) return { ...base, isMasked: false };
+          const masked = applyEnquiryMasking(base, access);
+          return { ...base, phone: masked.phone, isMasked: masked.isMasked };
+        });
+      }
+    }
 
     const maintenanceBedsList = allBeds
       .filter((b) => b.status === 'MAINTENANCE')
