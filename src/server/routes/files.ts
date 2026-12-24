@@ -14,6 +14,7 @@ import {
 } from '../../lib/encryption.ts';
 import {
   FILE_CATEGORIES,
+  FILE_CATEGORY_POLICIES,
   folderToCategory,
   isPrivateCategory,
   MAX_FILE_BYTES,
@@ -1855,9 +1856,12 @@ export function createFilesRouter(deps: FilesRouterDeps = {}): Router {
         return res.status(400).json({ error: 'Uploaded object not found in storage.' });
       }
 
-      if (head.sizeBytes === undefined || head.sizeBytes <= 0 || head.sizeBytes > MAX_FILE_BYTES) {
+      const maxAllowedBytes =
+        FILE_CATEGORY_POLICIES[file.category as FileCategory]?.maxBytes ?? MAX_FILE_BYTES;
+      if (head.sizeBytes === undefined || head.sizeBytes <= 0 || head.sizeBytes > maxAllowedBytes) {
+        const maxMb = Math.round(maxAllowedBytes / (1024 * 1024));
         await abandonPendingUploadAndDeleteStorage(file);
-        return res.status(400).json({ error: 'Uploaded file size is invalid or exceeds 5 MB limit.' });
+        return res.status(400).json({ error: `Uploaded file size is invalid or exceeds ${maxMb} MB limit.` });
       }
       const actualSizeBytes = head.sizeBytes;
 

@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { PublicFooter } from '../components/public/PublicFooter';
 import { PublicNavbar } from '../components/public/PublicNavbar';
+import { HostelVideoPlayer } from '../components/public/HostelVideoPlayer';
 import { SeoHead } from '../components/seo/SeoHead';
 import { ImageWithFallback } from '../components/ui/ImageWithFallback';
 import { useToast } from '../context/ToastContext';
@@ -54,6 +55,7 @@ interface PublicPropertyDetail {
   genderType: 'BOYS' | 'GIRLS' | 'COED';
   amenities: string[];
   photos: string[];
+  videos?: string[];
   rules: string[];
   contactName: string;
   contactPhone: string;
@@ -387,6 +389,12 @@ export function PublicListingPage() {
             </div>
           ))}
         </div>
+
+        <HostelVideoPlayer
+          videos={property.videos ?? []}
+          hostelName={property.name}
+          posterUrl={resolveHostelPhotoSrc(property.photos[0], 0) ?? undefined}
+        />
 
         {/* Details + Enquiry Split */}
         <div className="mt-10 grid gap-8 lg:grid-cols-12">

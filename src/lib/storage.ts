@@ -230,6 +230,19 @@ export function validateBufferMagicBytes(buffer: Buffer, mimeType: string): bool
       );
     case 'application/pdf':
       return buffer.length >= 5 && buffer.subarray(0, 5).toString('ascii') === '%PDF-';
+    case 'video/mp4':
+    case 'video/quicktime':
+      // ISO Base Media File Format: box size (4 bytes) + 'ftyp' (bytes 4..8)
+      return buffer.length >= 12 && buffer.subarray(4, 8).toString('ascii') === 'ftyp';
+    case 'video/webm':
+      // EBML Matroska/WebM magic bytes
+      return (
+        buffer.length >= 4 &&
+        buffer[0] === 0x1a &&
+        buffer[1] === 0x45 &&
+        buffer[2] === 0xdf &&
+        buffer[3] === 0xa3
+      );
     default:
       return false;
   }

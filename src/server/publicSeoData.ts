@@ -7,6 +7,7 @@ import {
 } from '../data/seoSchemas.ts';
 import type { LlmsPropertySummary } from '../lib/llmsTxt.ts';
 import { PLATFORM_ORG_SLUG } from '../lib/platformAuth.ts';
+import { loadUploadedMediaMetaMap, splitPropertyMedia } from './propertyMediaDb.ts';
 import {
   normalizePublicPath,
   type InjectPublicRouteMetadataOptions,
@@ -205,7 +206,10 @@ export async function resolveDynamicPublicRouteSeo(
     (prop.description?.trim() ? `${prop.description.trim()} ` : '') +
     `Verified ${genderLabel} in ${locationLabel}.${rentSummary}${bedsSummary} View amenities, photos, and genuine stay reviews on PGMantra.`;
 
-  const firstPhoto = Array.isArray(prop.photos) && prop.photos.length > 0 ? prop.photos[0] : undefined;
+  const firstPhotoRaw = Array.isArray(prop.photos) ? prop.photos : [];
+  const mediaMeta = await loadUploadedMediaMetaMap([firstPhotoRaw]);
+  const { photos: cleanImages } = splitPropertyMedia(firstPhotoRaw, mediaMeta, true);
+  const firstPhoto = cleanImages.length > 0 ? cleanImages[0] : undefined;
 
   return {
     overrideMeta: {
@@ -230,7 +234,7 @@ export async function resolveDynamicPublicRouteSeo(
         latitude: prop.latitude,
         longitude: prop.longitude,
         amenities: Array.isArray(prop.amenities) ? prop.amenities : [],
-        photos: Array.isArray(prop.photos) ? prop.photos : [],
+        photos: cleanImages,
         reviewCount,
         averageRating,
       }),

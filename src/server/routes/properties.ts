@@ -29,6 +29,11 @@ import {
 } from './authorization.ts';
 import { logAudit, recordAuditTx } from '../audit.ts';
 import { geocodeIndianPlace } from '../geocoding.ts';
+import {
+  mergePhotosAndVideos,
+  resolveExternalVideoEmbed,
+} from '../../lib/propertyMedia.ts';
+import { loadUploadedMediaMetaMap, splitPropertyMedia } from '../propertyMediaDb.ts';
 import { addRoomBeds, bedLabelForNumber, RoomCapacityError, setRoomCapacity } from '../roomCapacity.ts';
 import {
   activateLogbookSetup,
@@ -193,7 +198,7 @@ propertiesRouter.get('/', requireAuth, requireRole('OWNER', 'MANAGER'), async (r
       return res.json({ properties: [], archivedProperties: [] });
     }
 
-    const [allBeds, allRooms, historicalTenantCounts] = await Promise.all([
+    const [allBeds, allRooms, historicalTenantCounts, mediaMetaMap] = await Promise.all([
       db
         .select()
         .from(schema.beds)
@@ -227,14 +232,18 @@ propertiesRouter.get('/', requireAuth, requireRole('OWNER', 'MANAGER'), async (r
           )
         )
         .groupBy(schema.tenants.propertyId),
+      loadUploadedMediaMetaMap(visibleProps.map((p) => (Array.isArray(p.photos) ? p.photos : []))),
     ]);
     const historicalCountByProp = new Map(historicalTenantCounts.map((row) => [row.propertyId, Number(row.total)]));
 
     const enriched = visibleProps.map((p) => {
       const pBeds = allBeds.filter((b) => b.propertyId === p.id);
       const pRooms = allRooms.filter((r) => r.propertyId === p.id);
+      const split = splitPropertyMedia(Array.isArray(p.photos) ? p.photos : [], mediaMetaMap, false);
       return {
         ...p,
+        photos: split.photos,
+        videos: split.videos,
         stats: {
           totalRooms: pRooms.length,
           totalBeds: pBeds.length,
@@ -339,12 +348,24 @@ export function createPropertyWriteHandlers(deps: PropertyAttachmentDeps = {}) {
         }
       }
 
+      const videosList = parsed.data.videos ?? [];
+      for (const vidUrl of videosList) {
+        if (!isUploadedFileReference(vidUrl) && resolveExternalVideoEmbed(vidUrl) === null) {
+          return res.status(400).json({
+            error: 'Video must be an uploaded MP4/WebM/MOV file or a supported YouTube, Instagram Reel, Vimeo, Google Drive, or MP4 link.',
+          });
+        }
+      }
+
+      const initialPhotos = parsed.data.photos.length
+        ? parsed.data.photos
+        : ['/src/assets/images/hero_pg_coliving_1794584162558.jpg'];
+      const combinedMedia = mergePhotosAndVideos(initialPhotos, videosList);
+
       const txResult = await database.transaction(async (tx) => {
-        if (parsed.data.photos.length > 0) {
-          const photoCheck = await validatePropertyPhotos(user, parsed.data.photos, [], tx, true);
-          if (!photoCheck.ok) {
-            return { errorStatus: photoCheck.status, error: photoCheck.error };
-          }
+        const mediaCheck = await validatePropertyPhotos(user, combinedMedia, [], tx, true);
+        if (!mediaCheck.ok) {
+          return { errorStatus: mediaCheck.status, error: mediaCheck.error };
         }
 
         const [created] = await tx
@@ -363,9 +384,7 @@ export function createPropertyWriteHandlers(deps: PropertyAttachmentDeps = {}) {
             genderType: parsed.data.genderType,
             amenities: parsed.data.amenities,
             rules: parsed.data.rules,
-            photos: parsed.data.photos.length
-              ? parsed.data.photos
-              : ['/src/assets/images/hero_pg_coliving_1794584162558.jpg'],
+            photos: combinedMedia,
             contactName: parsed.data.contactName,
             contactPhone: parsed.data.contactPhone.replace(/\D/g, '').slice(-10),
             description: parsed.data.description,
@@ -401,7 +420,13 @@ export function createPropertyWriteHandlers(deps: PropertyAttachmentDeps = {}) {
         return res.status(txResult.errorStatus).json({ error: txResult.error });
       }
 
-      return res.status(201).json({ property: txResult.created });
+      return res.status(201).json({
+        property: {
+          ...txResult.created,
+          photos: initialPhotos,
+          videos: videosList,
+        },
+      });
     } catch (err) {
       logServerError('properties.create_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
       return res.status(500).json({ error: 'Failed to create property' });
@@ -421,10 +446,21 @@ export function createPropertyWriteHandlers(deps: PropertyAttachmentDeps = {}) {
         return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid update payload' });
       }
 
+      if (parsed.data.videos !== undefined) {
+        for (const vidUrl of parsed.data.videos) {
+          if (!isUploadedFileReference(vidUrl) && resolveExternalVideoEmbed(vidUrl) === null) {
+            return res.status(400).json({
+              error: 'Video must be an uploaded MP4/WebM/MOV file or a supported YouTube, Instagram Reel, Vimeo, Google Drive, or MP4 link.',
+            });
+          }
+        }
+      }
+
       const updatePayload: Record<string, unknown> = {
         ...parsed.data,
         updatedAt: new Date(),
       };
+      delete updatePayload.videos;
       if (parsed.data.contactPhone) {
         updatePayload.contactPhone = parsed.data.contactPhone.replace(/\D/g, '').slice(-10);
       }
@@ -445,16 +481,21 @@ export function createPropertyWriteHandlers(deps: PropertyAttachmentDeps = {}) {
         }
       }
 
+      const incomingMediaCandidates = [
+        ...(parsed.data.photos ?? []),
+        ...(parsed.data.videos ?? []),
+      ];
+
       const txResult = await database.transaction(async (tx) => {
         // Lock referenced uploaded_files first (ascending by ID) before locking property row
-        let lockedFileMap: Map<number, UploadedFileReferenceRecord> | null = null;
-        if (parsed.data.photos !== undefined && parsed.data.photos.length > 0) {
+        let lockedFileMap: Map<number, UploadedFileReferenceRecord & { category?: string | null; mimeType?: string | null }> | null = null;
+        if (incomingMediaCandidates.length > 0) {
           const requestedFileIds: number[] = [];
-          for (const photo of parsed.data.photos) {
-            if (!isUploadedFileReference(photo)) continue;
-            const fileId = parseUploadedFileId(photo);
+          for (const item of incomingMediaCandidates) {
+            if (!isUploadedFileReference(item)) continue;
+            const fileId = parseUploadedFileId(item);
             if (fileId === null) {
-              return { errorStatus: 400 as const, error: 'Invalid property photo file URL' };
+              return { errorStatus: 400 as const, error: 'Invalid property media file URL' };
             }
             requestedFileIds.push(fileId);
           }
@@ -468,6 +509,8 @@ export function createPropertyWriteHandlers(deps: PropertyAttachmentDeps = {}) {
                 isPrivate: schema.uploadedFiles.isPrivate,
                 status: schema.uploadedFiles.status,
                 tenantId: schema.uploadedFiles.tenantId,
+                category: schema.uploadedFiles.category,
+                mimeType: schema.uploadedFiles.mimeType,
               })
               .from(schema.uploadedFiles)
               .where(inArray(schema.uploadedFiles.id, uniqueIds))
@@ -500,16 +543,29 @@ export function createPropertyWriteHandlers(deps: PropertyAttachmentDeps = {}) {
           };
         }
 
-        if (parsed.data.photos !== undefined) {
-          const photoCheck = validatePropertyPhotoReferences(
+        const existingMeta = await loadUploadedMediaMetaMap([existing.photos], tx);
+        const existingSplit = splitPropertyMedia(existing.photos, existingMeta, false);
+        const nextPhotos =
+          parsed.data.photos !== undefined
+            ? parsed.data.photos.length > 0
+              ? parsed.data.photos
+              : ['/src/assets/images/hero_pg_coliving_1794584162558.jpg']
+            : existingSplit.photos;
+        const nextVideos =
+          parsed.data.videos !== undefined ? parsed.data.videos : existingSplit.videos;
+
+        if (parsed.data.photos !== undefined || parsed.data.videos !== undefined) {
+          const combinedNext = mergePhotosAndVideos(nextPhotos, nextVideos);
+          const mediaCheck = validatePropertyPhotoReferences(
             user,
-            parsed.data.photos,
+            combinedNext,
             lockedFileMap ?? new Map<number, UploadedFileReferenceRecord>(),
             existing.photos
           );
-          if (!photoCheck.ok) {
-            return { errorStatus: photoCheck.status, error: photoCheck.error };
+          if (!mediaCheck.ok) {
+            return { errorStatus: mediaCheck.status, error: mediaCheck.error };
           }
+          updatePayload.photos = combinedNext;
         }
 
         const [updated] = await tx
@@ -538,7 +594,7 @@ export function createPropertyWriteHandlers(deps: PropertyAttachmentDeps = {}) {
           entityId: updated.id,
         });
 
-        return { updated };
+        return { updated, nextPhotos, nextVideos };
       });
 
       if ('notFound' in txResult && txResult.notFound) {
@@ -548,7 +604,13 @@ export function createPropertyWriteHandlers(deps: PropertyAttachmentDeps = {}) {
         return res.status(txResult.errorStatus).json({ error: txResult.error });
       }
 
-      return res.json({ property: txResult.updated });
+      return res.json({
+        property: {
+          ...txResult.updated,
+          photos: txResult.nextPhotos,
+          videos: txResult.nextVideos,
+        },
+      });
     } catch (err) {
       logServerError('properties.update_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
       return res.status(500).json({ error: 'Failed to update property' });

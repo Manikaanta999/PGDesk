@@ -79,6 +79,7 @@ async function startServer() {
     '/api/webhooks/subscription-payments',
     createSubscriptionWebhookRouter()
   );
+  app.use('/api/files/upload', express.json({ limit: '28mb' }));
   app.use(express.json({ limit: '8mb' }));
   app.use(cookieParser());
   app.use('/api', createCsrfOriginGuard());

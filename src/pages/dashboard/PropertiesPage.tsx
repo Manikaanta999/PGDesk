@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
+import { HostelMediaEditor } from '../../components/properties/HostelMediaEditor';
 import { AccessibleModal } from '../../components/ui/AccessibleModal';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { ErrorRetryCard } from '../../components/ui/ErrorRetryCard';
@@ -55,6 +56,8 @@ interface PropertyItem {
   contactName: string;
   contactPhone: string;
   description: string;
+  photos?: string[];
+  videos?: string[];
   isPublic: boolean;
   recordStatus?: 'ACTIVE' | 'ARCHIVED';
   automationEnabled: boolean;
@@ -171,6 +174,8 @@ export function PropertiesPage() {
     billingMode: 'FIXED_1ST' as 'FIXED_1ST' | 'JOIN_DATE',
     billingDay: 1,
     description: '',
+    photos: [] as string[],
+    videos: [] as string[],
   });
   const [resolvingCoords, setResolvingCoords] = useState(false);
 
@@ -193,6 +198,8 @@ export function PropertiesPage() {
     billingDay: 1,
     isPublic: true,
     description: '',
+    photos: [] as string[],
+    videos: [] as string[],
   });
   const [savingPropEdit, setSavingPropEdit] = useState(false);
 
@@ -306,6 +313,8 @@ export function PropertiesPage() {
       billingDay: p.billingDay,
       isPublic: p.isPublic,
       description: p.description || '',
+      photos: Array.isArray(p.photos) ? p.photos : [],
+      videos: Array.isArray(p.videos) ? p.videos : [],
     });
   };
 
@@ -345,6 +354,8 @@ export function PropertiesPage() {
           billingDay: editPropForm.billingDay,
           isPublic: editPropForm.isPublic,
           description: editPropForm.description,
+          photos: editPropForm.photos,
+          videos: editPropForm.videos,
         }),
       });
       showToast(`Updated "${editPropForm.name}"`);
@@ -463,6 +474,8 @@ export function PropertiesPage() {
           billingMode: propForm.billingMode,
           billingDay: propForm.billingDay,
           description: propForm.description,
+          photos: propForm.photos,
+          videos: propForm.videos,
           amenities: ['High-Speed Wi-Fi', 'Housekeeping', 'CCTV Security', 'Power Backup'],
           rules: ['30-day prior move-out notice required.'],
         }),
@@ -1419,65 +1432,18 @@ export function PropertiesPage() {
                   />
                 </div>
               </div>
-              <div className="sm:col-span-2">
-                <label className="block text-xs font-medium">Nearby Colleges / Landmarks (comma-separated, optional)</label>
-                <input
-                  value={propForm.nearbyLandmarksText}
-                  onChange={(e) => setPropForm({ ...propForm, nearbyLandmarksText: e.target.value })}
-                  placeholder="e.g., Vignan University Main Gate, Vadlamudi Bus Stop"
-                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
-                />
-              </div>
-              <div className="sm:col-span-2 rounded-lg border border-slate-200/80 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/60">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-semibold">Exact Location Pin (Near Me Search)</span>
-                  <div className="flex flex-wrap items-center gap-3">
-                    <button
-                      type="button"
-                      disabled={resolvingCoords}
-                      onClick={() =>
-                        autoDetectHostelPin('create', {
-                          address: propForm.address,
-                          locality: propForm.locality,
-                          city: propForm.city,
-                          landmarks: propForm.nearbyLandmarksText,
-                        })
-                      }
-                      className="text-xs font-semibold text-cyan-700 hover:underline disabled:opacity-50 dark:text-cyan-400"
-                    >
-                      {resolvingCoords ? 'Finding...' : 'Auto-Find from Village / Address'}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={resolvingCoords}
-                      onClick={() => captureHostelGpsPin('create')}
-                      className="text-xs font-semibold text-[#065F46] hover:underline disabled:opacity-50 dark:text-emerald-400"
-                    >
-                      Capture Current GPS
-                    </button>
-                  </div>
-                </div>
-                <input
-                  type="text"
-                  placeholder="Optional: Paste Google Maps link (auto-extracts pin) — or leave blank to auto-detect on save"
-                  onChange={(e) => handleMapsPastePin('create', e.target.value)}
-                  className="mt-2 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
-                />
-                <div className="mt-2 grid grid-cols-2 gap-2">
-                  <input
-                    value={propForm.latitude}
-                    onChange={(e) => setPropForm({ ...propForm, latitude: e.target.value })}
-                    placeholder="Latitude (optional)"
-                    className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
-                  />
-                  <input
-                    value={propForm.longitude}
-                    onChange={(e) => setPropForm({ ...propForm, longitude: e.target.value })}
-                    placeholder="Longitude (optional)"
-                    className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
-                  />
-                </div>
-              </div>
+              <HostelMediaEditor
+                photos={editPropForm.photos}
+                videos={editPropForm.videos}
+                onPhotosChange={(nextPhotos) =>
+                  setEditPropForm((prev) => ({ ...prev, photos: nextPhotos }))
+                }
+                onVideosChange={(nextVideos) =>
+                  setEditPropForm((prev) => ({ ...prev, videos: nextVideos }))
+                }
+                onNotify={showToast}
+                isPublicListing={editPropForm.isPublic}
+              />
               <div className="sm:col-span-2">
                 <label className="block text-xs font-medium">Description (Optional)</label>
                 <textarea
@@ -1837,6 +1803,18 @@ export function PropertiesPage() {
                   />
                 </div>
               </div>
+              <HostelMediaEditor
+                photos={propForm.photos}
+                videos={propForm.videos}
+                onPhotosChange={(nextPhotos) =>
+                  setPropForm((prev) => ({ ...prev, photos: nextPhotos }))
+                }
+                onVideosChange={(nextVideos) =>
+                  setPropForm((prev) => ({ ...prev, videos: nextVideos }))
+                }
+                onNotify={showToast}
+                isPublicListing={false}
+              />
               <div className="sm:col-span-2">
                 <label className="block text-xs font-medium">Description (Optional)</label>
                 <textarea

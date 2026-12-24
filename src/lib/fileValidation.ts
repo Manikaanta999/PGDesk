@@ -1,4 +1,5 @@
 export const MAX_FILE_BYTES = 5 * 1024 * 1024; // 5 MB
+export const MAX_VIDEO_BYTES = 20 * 1024 * 1024; // 20 MB for hostel walkthrough videos
 export const MAX_UPLOAD_BYTES = MAX_FILE_BYTES;
 
 export const FILE_CATEGORIES = [
@@ -6,6 +7,7 @@ export const FILE_CATEGORIES = [
   'PAYMENT_PROOF',
   'COMPLAINT_PHOTO',
   'PROPERTY_IMAGE',
+  'PROPERTY_VIDEO',
   'PROFILE_AVATAR',
   'OTHER',
 ] as const;
@@ -26,6 +28,7 @@ export type UploadFolder = (typeof LEGACY_UPLOAD_FOLDERS)[number];
 export type StorageFolder = UploadFolder;
 
 export const IMAGE_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
+export const VIDEO_MIME_TYPES = ['video/mp4', 'video/webm', 'video/quicktime'] as const;
 export const DOCUMENT_MIME_TYPES = [
   'image/jpeg',
   'image/png',
@@ -39,6 +42,9 @@ export const MIME_TO_EXTENSIONS: Record<string, readonly string[]> = {
   'image/png': ['png'],
   'image/webp': ['webp'],
   'application/pdf': ['pdf'],
+  'video/mp4': ['mp4', 'm4v'],
+  'video/webm': ['webm'],
+  'video/quicktime': ['mov'],
 };
 
 export const ALLOWED_MIME_EXT = MIME_TO_EXTENSIONS;
@@ -49,6 +55,10 @@ export const EXTENSION_TO_MIME: Record<string, string> = {
   png: 'image/png',
   webp: 'image/webp',
   pdf: 'application/pdf',
+  mp4: 'video/mp4',
+  m4v: 'video/mp4',
+  webm: 'video/webm',
+  mov: 'video/quicktime',
 };
 
 export const CATEGORY_TO_FOLDER: Record<FileCategory, UploadFolder> = {
@@ -56,6 +66,7 @@ export const CATEGORY_TO_FOLDER: Record<FileCategory, UploadFolder> = {
   PAYMENT_PROOF: 'receipts',
   COMPLAINT_PHOTO: 'complaints',
   PROPERTY_IMAGE: 'properties',
+  PROPERTY_VIDEO: 'properties',
   PROFILE_AVATAR: 'avatars',
   OTHER: 'id-docs',
 };
@@ -104,6 +115,13 @@ export const FILE_CATEGORY_POLICIES: Record<FileCategory, FileCategoryPolicy> = 
     accept: '.jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp',
     isPrivate: false,
     helperLabel: 'JPG, PNG, or WebP up to 5 MB',
+  },
+  PROPERTY_VIDEO: {
+    maxBytes: MAX_VIDEO_BYTES,
+    allowedMimeTypes: VIDEO_MIME_TYPES,
+    accept: '.mp4,.webm,.mov,video/mp4,video/webm,video/quicktime',
+    isPrivate: false,
+    helperLabel: 'MP4, WebM, or MOV up to 20 MB',
   },
   PROFILE_AVATAR: {
     maxBytes: MAX_FILE_BYTES,
@@ -210,11 +228,12 @@ export function validateFileMetadata(params: {
   const category = rawCategory as FileCategory;
   const policy = FILE_CATEGORY_POLICIES[category];
 
+  const maxMb = Math.round(policy.maxBytes / (1024 * 1024));
   if (!Number.isFinite(params.sizeBytes) || params.sizeBytes <= 0) {
-    return { valid: false, error: 'File must be non-empty and under 5 MB.' };
+    return { valid: false, error: `File must be non-empty and under ${maxMb} MB.` };
   }
   if (params.sizeBytes > policy.maxBytes) {
-    return { valid: false, error: 'File size exceeds the 5 MB limit.' };
+    return { valid: false, error: `File size exceeds the ${maxMb} MB limit.` };
   }
 
   const rawFileName = String(params.fileName || '').trim();

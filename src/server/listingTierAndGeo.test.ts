@@ -12,6 +12,13 @@ import {
   sortPublicListings,
 } from '../lib/geoRanking.ts';
 import { geocodeIndianPlace } from './geocoding.ts';
+import { MAX_VIDEO_BYTES, validateFileMetadata } from '../lib/fileValidation.ts';
+import {
+  mergePhotosAndVideos,
+  resolveExternalVideoEmbed,
+  splitPropertyMedia,
+} from '../lib/propertyMedia.ts';
+import { validateBufferMagicBytes } from '../lib/storage.ts';
 import {
   listingSettingsUpdateSchema,
   platformDemoRequestSchema,
@@ -221,4 +228,70 @@ test('Vadlamudi Vignan and South India sub-locations resolve under 1km instead o
     const res = await geocodeIndianPlace({ query: spot });
     assert.ok(res !== null, `Expected coordinates for ${spot}`);
   }
+});
+
+test('Hostel photos and walkthrough videos (upload + external YouTube/Reel/Drive/MP4) validate and render inline cleanly', () => {
+  const validMp4Header = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32]);
+  assert.equal(validateBufferMagicBytes(validMp4Header, 'video/mp4'), true);
+  assert.equal(validateBufferMagicBytes(Buffer.from('not a video'), 'video/mp4'), false);
+
+  const validWebmHeader = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81]);
+  assert.equal(validateBufferMagicBytes(validWebmHeader, 'video/webm'), true);
+
+  const okVideoMeta = validateFileMetadata({
+    fileName: 'hostel-tour.mp4',
+    mimeType: 'video/mp4',
+    sizeBytes: 12 * 1024 * 1024,
+    category: 'PROPERTY_VIDEO',
+  });
+  assert.equal(okVideoMeta.valid, true);
+
+  const tooBigVideo = validateFileMetadata({
+    fileName: 'hostel-tour.mp4',
+    mimeType: 'video/mp4',
+    sizeBytes: MAX_VIDEO_BYTES + 1,
+    category: 'PROPERTY_VIDEO',
+  });
+  assert.equal(tooBigVideo.valid, false);
+
+  // External & uploaded video embed rendering rules
+  const yt = resolveExternalVideoEmbed('https://youtu.be/dQw4w9WgXcQ');
+  assert.equal(yt?.kind, 'iframe');
+  assert.equal(yt?.embedUrl, 'https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?rel=0');
+
+  const shorts = resolveExternalVideoEmbed('https://www.youtube.com/shorts/abc123XYZ');
+  assert.equal(shorts?.kind, 'iframe');
+  assert.equal(shorts?.isVertical, true);
+
+  const igReel = resolveExternalVideoEmbed('https://www.instagram.com/reel/C8AbCdEf123/');
+  assert.equal(igReel?.kind, 'iframe');
+  assert.equal(igReel?.embedUrl, 'https://www.instagram.com/reel/C8AbCdEf123/embed/');
+  assert.equal(igReel?.isVertical, true);
+
+  const drive = resolveExternalVideoEmbed('https://drive.google.com/file/d/1AbCDefGhIjKlMnOp/view?usp=sharing');
+  assert.equal(drive?.kind, 'iframe');
+  assert.equal(drive?.embedUrl, 'https://drive.google.com/file/d/1AbCDefGhIjKlMnOp/preview');
+
+  const cdnMp4 = resolveExternalVideoEmbed('https://cdn.pgmantra.in/tours/room-tour.mp4');
+  assert.equal(cdnMp4?.kind, 'native_video');
+
+  const uploadedVid = resolveExternalVideoEmbed('/api/public/media/88');
+  assert.equal(uploadedVid?.kind, 'native_video');
+
+  assert.equal(resolveExternalVideoEmbed('javascript:alert(1)'), null);
+
+  // Split & public URL rewrite never leaks a video into photos[0]
+  const combined = mergePhotosAndVideos(
+    ['/api/files/10', '/api/files/11'],
+    ['/api/files/45', 'https://youtu.be/dQw4w9WgXcQ']
+  );
+  const metaMap = new Map([
+    [10, { category: 'PROPERTY_IMAGE', mimeType: 'image/jpeg' }],
+    [11, { category: 'PROPERTY_IMAGE', mimeType: 'image/png' }],
+    [45, { category: 'PROPERTY_VIDEO', mimeType: 'video/mp4' }],
+  ]);
+
+  const publicSplit = splitPropertyMedia(combined, metaMap, true);
+  assert.deepEqual(publicSplit.photos, ['/api/public/media/10', '/api/public/media/11']);
+  assert.deepEqual(publicSplit.videos, ['/api/public/media/45', 'https://youtu.be/dQw4w9WgXcQ']);
 });

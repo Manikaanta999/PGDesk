@@ -12,6 +12,8 @@ import {
   sortPublicListings,
   type DirectorySortMode,
 } from '../../lib/geoRanking.ts';
+import { resolveStorageProvider } from '../../lib/storage.ts';
+import { loadUploadedMediaMetaMap, splitPropertyMedia } from '../propertyMediaDb.ts';
 import { checkRateLimit, isDemoModeEnabled } from '../../lib/security.ts';
 import { PLATFORM_ORG_SLUG } from '../../lib/platformAuth.ts';
 import {
@@ -192,7 +194,7 @@ publicRouter.get('/properties', async (req, res) => {
       );
     const propIds = rawProps.map((r) => r.property.id);
 
-    const [allRooms, allBeds, allReviews] = propIds.length > 0
+    const [allRooms, allBeds, allReviews, uploadedMediaMeta] = propIds.length > 0
       ? await Promise.all([
           db.select().from(schema.rooms).where(inArray(schema.rooms.propertyId, propIds)),
           db.select().from(schema.beds).where(inArray(schema.beds.propertyId, propIds)),
@@ -208,8 +210,9 @@ publicRouter.get('/properties', async (req, res) => {
                 eq(schema.propertyReviews.moderationStatus, 'APPROVED')
               )
             ),
+          loadUploadedMediaMetaMap(rawProps.map((r) => (Array.isArray(r.property.photos) ? r.property.photos : []))),
         ])
-      : [[], [], []];
+      : [[], [], [], new Map()];
 
     const latRaw = typeof req.query.lat === 'string' ? Number(req.query.lat) : NaN;
     const lngRaw = typeof req.query.lng === 'string' ? Number(req.query.lng) : NaN;
@@ -312,6 +315,12 @@ publicRouter.get('/properties', async (req, res) => {
         subscriptionStatus,
       });
 
+      const media = splitPropertyMedia(
+        Array.isArray(p.photos) ? p.photos : [],
+        uploadedMediaMeta,
+        true
+      );
+
       return {
         id: p.id,
         name: p.name,
@@ -327,7 +336,8 @@ publicRouter.get('/properties', async (req, res) => {
         nearbyLandmarks: Array.isArray(p.nearbyLandmarks) ? p.nearbyLandmarks : [],
         genderType: p.genderType,
         amenities: p.amenities,
-        photos: p.photos,
+        photos: media.photos,
+        videos: media.videos,
         description: p.description,
         totalBeds: pricing.totalBeds,
         vacantBeds: pricing.vacantBeds,
@@ -414,6 +424,95 @@ publicRouter.get('/geocode', async (req, res) => {
   }
 });
 
+publicRouter.get('/media/:fileId', async (req, res) => {
+  try {
+    const rawId = String(req.params.fileId || '').trim();
+    if (!/^[1-9]\d*$/.test(rawId)) {
+      return res.status(400).json({ error: 'Invalid media ID' });
+    }
+    const fileId = Number(rawId);
+
+    const [file] = await db
+      .select()
+      .from(schema.uploadedFiles)
+      .where(
+        and(
+          eq(schema.uploadedFiles.id, fileId),
+          eq(schema.uploadedFiles.status, 'READY'),
+          eq(schema.uploadedFiles.isPrivate, false),
+          eq(schema.uploadedFiles.encryptionVersion, 0),
+          isNull(schema.uploadedFiles.deletedAt),
+          inArray(schema.uploadedFiles.category, ['PROPERTY_IMAGE', 'PROPERTY_VIDEO'])
+        )
+      )
+      .limit(1);
+
+    if (!file) {
+      return res.status(404).json({ error: 'Media not found' });
+    }
+
+    const expectedRef = `/api/files/${fileId}`;
+    const publicOrgProps = await db
+      .select({ id: schema.properties.id, photos: schema.properties.photos })
+      .from(schema.properties)
+      .where(
+        and(
+          eq(schema.properties.organizationId, file.organizationId),
+          eq(schema.properties.isPublic, true),
+          eq(schema.properties.recordStatus, 'ACTIVE'),
+          isNull(schema.properties.deletedAt)
+        )
+      );
+
+    const isAttachedToPublicProperty = publicOrgProps.some(
+      (p) => Array.isArray(p.photos) && p.photos.includes(expectedRef)
+    );
+    if (!isAttachedToPublicProperty) {
+      return res.status(404).json({ error: 'Media not found' });
+    }
+
+    const storage = resolveStorageProvider();
+    const isRemote = ['r2', 's3', 'gcs'].includes(file.provider);
+    if (isRemote && storage.getPresignedDownloadUrl) {
+      const signedUrl = await storage.getPresignedDownloadUrl(file.storageKey, 900);
+      if (signedUrl) {
+        return res.redirect(302, signedUrl);
+      }
+    }
+
+    const buffer = await storage.downloadObject(file.storageKey, file.contentBase64);
+    if (!buffer) {
+      return res.status(404).json({ error: 'Media content unavailable' });
+    }
+
+    res.setHeader('Content-Type', file.mimeType || 'application/octet-stream');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.setHeader('Accept-Ranges', 'bytes');
+
+    const rangeHeader = req.headers.range;
+    if (rangeHeader && /^bytes=\d*-\d*$/i.test(rangeHeader)) {
+      const total = buffer.length;
+      const [startStr, endStr] = rangeHeader.replace(/^bytes=/i, '').split('-');
+      const start = startStr ? Number(startStr) : 0;
+      const end = endStr ? Math.min(Number(endStr), total - 1) : total - 1;
+      if (Number.isInteger(start) && Number.isInteger(end) && start >= 0 && end >= start && start < total) {
+        const chunk = buffer.subarray(start, end + 1);
+        res.status(206);
+        res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
+        res.setHeader('Content-Length', String(chunk.length));
+        return res.send(chunk);
+      }
+      return res.status(416).setHeader('Content-Range', `bytes */${total}`).end();
+    }
+
+    res.setHeader('Content-Length', String(buffer.length));
+    return res.status(200).send(buffer);
+  } catch (err) {
+    logServerError('public.media_fetch_failed', err, { req, res });
+    return res.status(500).json({ error: 'Unable to load media' });
+  }
+});
+
 publicRouter.get('/properties/:slug', async (req, res) => {
   try {
     await ensureSeeded();
@@ -451,7 +550,7 @@ publicRouter.get('/properties/:slug', async (req, res) => {
       return res.status(404).json({ error: 'Property listing not found' });
     }
 
-    const [pRooms, pBeds, reviews] = await Promise.all([
+    const [pRooms, pBeds, reviews, uploadedMediaMeta] = await Promise.all([
       db.select().from(schema.rooms).where(eq(schema.rooms.propertyId, prop.id)),
       db.select().from(schema.beds).where(eq(schema.beds.propertyId, prop.id)),
       db
@@ -474,6 +573,7 @@ publicRouter.get('/properties/:slug', async (req, res) => {
         )
         .orderBy(desc(schema.propertyReviews.createdAt))
         .limit(40),
+      loadUploadedMediaMetaMap([Array.isArray(prop.photos) ? prop.photos : []]),
     ]);
 
     const roomTypesMap = new Map<string, { roomType: string; minRent: number; vacantBeds: number; totalBeds: number; acAvailable: boolean }>();
@@ -520,6 +620,11 @@ publicRouter.get('/properties/:slug', async (req, res) => {
       city: prop.city,
     });
     const softwareFeatures = computeSoftwareBadges(org ?? null);
+    const media = splitPropertyMedia(
+      Array.isArray(prop.photos) ? prop.photos : [],
+      uploadedMediaMeta,
+      true
+    );
 
     return res.json({
       property: {
@@ -534,7 +639,8 @@ publicRouter.get('/properties/:slug', async (req, res) => {
         nearbyLandmarks: Array.isArray(prop.nearbyLandmarks) ? prop.nearbyLandmarks : [],
         genderType: prop.genderType,
         amenities: prop.amenities,
-        photos: prop.photos,
+        photos: media.photos,
+        videos: media.videos,
         rules: prop.rules,
         contactName: prop.contactName,
         contactPhone: prop.contactPhone,
