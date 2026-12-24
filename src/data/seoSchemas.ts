@@ -127,18 +127,68 @@ export function buildPropertyLodgingJsonLd(params: {
   address: string;
   genderType: string;
   minRent?: number | null;
+  maxRent?: number | null;
+  vacantBeds?: number | null;
+  totalBeds?: number | null;
+  vacantBedsIsTenPlus?: boolean;
+  contactPhone?: string | null;
+  socialLinks?: {
+    instagramUrl?: string;
+    facebookUrl?: string;
+    youtubeUrl?: string;
+  };
+  nearbyLandmarks?: readonly string[];
   latitude?: number | null;
   longitude?: number | null;
   amenities?: readonly string[];
   photos?: readonly string[];
   reviewCount?: number;
   averageRating?: number | null;
+  reviews?: ReadonlyArray<{
+    reviewerName: string;
+    rating: number;
+    comment: string;
+    createdAt?: Date | string;
+  }>;
 }): Record<string, unknown> {
   const cleanBase = (params.baseUrl || 'https://pgmantra.in').replace(/\/$/, '');
   const url = `${cleanBase}/pg/${encodeURIComponent(params.slug)}`;
+  const additionalProperty: Array<Record<string, unknown>> = [];
+
+  if (typeof params.vacantBeds === 'number') {
+    additionalProperty.push({
+      '@type': 'PropertyValue',
+      name: 'Free Beds Available',
+      value: params.vacantBedsIsTenPlus ? '10+' : String(params.vacantBeds),
+    });
+  }
+  if (typeof params.totalBeds === 'number' && params.totalBeds > 0) {
+    additionalProperty.push({
+      '@type': 'PropertyValue',
+      name: 'Total Beds',
+      value: String(params.totalBeds),
+    });
+  }
+  if (params.nearbyLandmarks && params.nearbyLandmarks.length > 0) {
+    additionalProperty.push({
+      '@type': 'PropertyValue',
+      name: 'Nearby Colleges & Landmarks',
+      value: params.nearbyLandmarks.join(', '),
+    });
+  }
+
+  const sameAs = [
+    params.socialLinks?.instagramUrl,
+    params.socialLinks?.facebookUrl,
+    params.socialLinks?.youtubeUrl,
+  ].filter((u): u is string => typeof u === 'string' && /^https?:\/\//i.test(u));
+
+  const cleanDigits = (params.contactPhone ?? '').replace(/\D/g, '').slice(-10);
+
   const schema: Record<string, unknown> = {
     '@context': 'https://schema.org',
-    '@type': 'LodgingBusiness',
+    '@type': ['Hostel', 'LodgingBusiness'],
+    '@id': `${url}#hostel`,
     name: params.name,
     description: params.description,
     url,
@@ -153,6 +203,9 @@ export function buildPropertyLodgingJsonLd(params: {
       '@type': 'Audience',
       audienceType: params.genderType,
     },
+    ...(cleanDigits.length === 10 ? { telephone: `+91-${cleanDigits}` } : {}),
+    ...(sameAs.length > 0 ? { sameAs } : {}),
+    ...(additionalProperty.length > 0 ? { additionalProperty } : {}),
   };
 
   if (params.photos && params.photos.length > 0) {
@@ -164,7 +217,24 @@ export function buildPropertyLodgingJsonLd(params: {
   }
 
   if (typeof params.minRent === 'number' && params.minRent > 0) {
-    schema.priceRange = `₹${params.minRent.toLocaleString('en-IN')}+/month`;
+    const maxR =
+      typeof params.maxRent === 'number' && params.maxRent > params.minRent
+        ? params.maxRent
+        : params.minRent;
+    schema.priceRange =
+      maxR > params.minRent
+        ? `₹${params.minRent.toLocaleString('en-IN')}–₹${maxR.toLocaleString('en-IN')}/month`
+        : `₹${params.minRent.toLocaleString('en-IN')}+/month`;
+    schema.makesOffer = {
+      '@type': 'Offer',
+      price: String(params.minRent),
+      priceCurrency: 'INR',
+      availability:
+        typeof params.vacantBeds === 'number' && params.vacantBeds === 0
+          ? 'https://schema.org/OutOfStock'
+          : 'https://schema.org/InStock',
+      url,
+    };
   }
 
   if (
@@ -198,7 +268,121 @@ export function buildPropertyLodgingJsonLd(params: {
     };
   }
 
+  if (params.reviews && params.reviews.length > 0) {
+    schema.review = params.reviews.slice(0, 5).map((r) => ({
+      '@type': 'Review',
+      author: {
+        '@type': 'Person',
+        name: r.reviewerName,
+      },
+      reviewRating: {
+        '@type': 'Rating',
+        ratingValue: r.rating,
+        bestRating: 5,
+        worstRating: 1,
+      },
+      reviewBody: r.comment,
+      ...(r.createdAt
+        ? { datePublished: new Date(r.createdAt).toISOString().slice(0, 10) }
+        : {}),
+    }));
+  }
+
   return schema;
+}
+
+export interface DirectoryHostelSchemaItem {
+  slug: string;
+  name: string;
+  city: string;
+  locality: string;
+  address?: string;
+  genderType: string;
+  minRent?: number | null;
+  vacantBeds?: number;
+  totalBeds?: number;
+  vacantBedsIsTenPlus?: boolean;
+  averageRating?: number | null;
+  reviewCount?: number;
+  latitude?: number | null;
+  longitude?: number | null;
+}
+
+export function buildHostelDirectoryItemListJsonLd(params: {
+  baseUrl?: string;
+  name: string;
+  url: string;
+  hostels: readonly DirectoryHostelSchemaItem[];
+}): Record<string, unknown> {
+  const cleanBase = (params.baseUrl || 'https://pgmantra.in').replace(/\/$/, '');
+  return {
+    '@context': 'https://schema.org',
+    '@type': 'ItemList',
+    name: params.name,
+    url: params.url,
+    numberOfItems: params.hostels.length,
+    itemListElement: params.hostels.slice(0, 50).map((h, idx) => {
+      const hostelUrl = `${cleanBase}/pg/${encodeURIComponent(h.slug)}`;
+      const item: Record<string, unknown> = {
+        '@type': 'Hostel',
+        name: h.name,
+        url: hostelUrl,
+        address: {
+          '@type': 'PostalAddress',
+          ...(h.address ? { streetAddress: h.address } : {}),
+          addressLocality: h.locality || h.city,
+          addressRegion: h.city,
+          addressCountry: 'IN',
+        },
+        additionalProperty: [
+          {
+            '@type': 'PropertyValue',
+            name: 'Free Beds Available',
+            value: h.vacantBedsIsTenPlus
+              ? '10+'
+              : String(Math.max(0, h.vacantBeds ?? 0)),
+          },
+          ...(typeof h.totalBeds === 'number' && h.totalBeds > 0
+            ? [
+                {
+                  '@type': 'PropertyValue',
+                  name: 'Total Beds',
+                  value: String(h.totalBeds),
+                },
+              ]
+            : []),
+        ],
+      };
+
+      if (typeof h.minRent === 'number' && h.minRent > 0) {
+        item.priceRange = `₹${h.minRent.toLocaleString('en-IN')}+/month`;
+      }
+      if (h.reviewCount && h.reviewCount > 0 && h.averageRating) {
+        item.aggregateRating = {
+          '@type': 'AggregateRating',
+          ratingValue: h.averageRating,
+          reviewCount: h.reviewCount,
+          bestRating: 5,
+          worstRating: 1,
+        };
+      }
+      if (typeof h.latitude === 'number' && typeof h.longitude === 'number') {
+        item.geo = {
+          '@type': 'GeoCoordinates',
+          latitude: h.latitude,
+          longitude: h.longitude,
+        };
+      }
+
+      return {
+        '@type': 'ListItem',
+        position: idx + 1,
+        url: hostelUrl,
+        name: h.name,
+        item,
+      };
+    }),
+  };
 }
 
 export function buildFaqPageJsonLd(faqs: readonly FaqEntry[]): Record<string, unknown> {

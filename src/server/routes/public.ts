@@ -19,6 +19,10 @@ import { checkRateLimit, isDemoModeEnabled } from '../../lib/security.ts';
 import { PLATFORM_ORG_SLUG } from '../../lib/platformAuth.ts';
 import { resolveLeadMonetizationConfig } from '../../lib/leadMonetization.ts';
 import {
+  extractLocationHubsFromHostels,
+  matchHostelsByDatabaseLocation,
+} from '../../lib/autoLocationSeo.ts';
+import {
   EMPTY_PROPERTY_PUBLIC_EXTRAS,
   EMPTY_PROPERTY_SOCIAL_LINKS,
   extractIndianDialDigits,
@@ -231,6 +235,11 @@ publicRouter.get('/properties', async (req, res) => {
     const cityFilter = typeof req.query.city === 'string' ? req.query.city.trim().toLowerCase() : '';
     const genderFilter = typeof req.query.gender === 'string' ? req.query.gender.trim().toUpperCase() : '';
     const queryFilter = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
+    const termsRaw = typeof req.query.terms === 'string' ? req.query.terms : '';
+    const termsList = termsRaw
+      .split(',')
+      .map((t) => t.trim().toLowerCase())
+      .filter((t) => t.length >= 2);
     const radiusKmRaw = typeof req.query.radiusKm === 'string' ? Number(req.query.radiusKm) : NaN;
     const sortParam = typeof req.query.sort === 'string' ? req.query.sort.trim().toLowerCase() : '';
 
@@ -357,26 +366,35 @@ publicRouter.get('/properties', async (req, res) => {
       };
     });
 
-    const filteredPayload = payload.filter((item) => {
+    const hubs = extractLocationHubsFromHostels(payload).slice(0, 18);
+    const searchInputText = [queryFilter, termsList.join(' '), cityFilter].filter(Boolean).join(' ').trim();
+
+    let candidateList: typeof payload = payload;
+    let effectiveGender = genderFilter;
+    let inferredClusterFound = false;
+
+    if (searchInputText) {
+      const dbMatch = matchHostelsByDatabaseLocation(payload, {
+        queryOrSlug: searchInputText,
+        referenceCoords: referencePoint,
+        geoExpansionKm: Number.isFinite(radiusKmRaw) && radiusKmRaw > 0 ? radiusKmRaw : 10,
+      });
+      candidateList = dbMatch.results.map((r) => ({
+        ...r,
+        distanceKm: r.distanceKm ?? r.computedDistanceKm,
+      }));
+      inferredClusterFound = Boolean(dbMatch.clusterCenter);
+      if (!effectiveGender && dbMatch.inferredGender) {
+        effectiveGender = dbMatch.inferredGender;
+      }
+    }
+
+    const filteredPayload = candidateList.filter((item) => {
       if (
-        cityFilter &&
-        !item.city.toLowerCase().includes(cityFilter) &&
-        !item.locality.toLowerCase().includes(cityFilter)
+        (effectiveGender === 'BOYS' || effectiveGender === 'GIRLS' || effectiveGender === 'COED') &&
+        item.genderType !== effectiveGender
       ) {
         return false;
-      }
-      if (
-        (genderFilter === 'BOYS' || genderFilter === 'GIRLS' || genderFilter === 'COED') &&
-        item.genderType !== genderFilter
-      ) {
-        return false;
-      }
-      if (queryFilter) {
-        const landmarkText = item.nearbyLandmarks.join(' ');
-        const haystack = `${item.name} ${item.locality} ${item.city} ${item.address} ${item.description} ${landmarkText}`.toLowerCase();
-        if (!haystack.includes(queryFilter)) {
-          return false;
-        }
       }
       if (
         hasUserCoords &&
@@ -400,9 +418,15 @@ publicRouter.get('/properties', async (req, res) => {
           ? 'nearest'
           : 'recommended';
 
+    const finalProperties =
+      searchInputText && sortMode === 'recommended'
+        ? filteredPayload
+        : sortPublicListings(filteredPayload, sortMode);
+
     return res.json({
-      properties: sortPublicListings(filteredPayload, sortMode),
-      locationMatched: Boolean(referencePoint),
+      properties: finalProperties,
+      hubs,
+      locationMatched: Boolean(referencePoint) || inferredClusterFound,
     });
   } catch (err) {
     logServerError('public.properties_list_failed', err, { req, res });

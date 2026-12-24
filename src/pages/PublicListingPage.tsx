@@ -21,6 +21,7 @@ import { PublicFooter } from '../components/public/PublicFooter';
 import { PublicNavbar } from '../components/public/PublicNavbar';
 import { HostelVideoPlayer } from '../components/public/HostelVideoPlayer';
 import { SeoHead } from '../components/seo/SeoHead';
+import { buildPropertyLodgingJsonLd } from '../data/seoSchemas';
 import { ImageWithFallback } from '../components/ui/ImageWithFallback';
 import { useToast } from '../context/ToastContext';
 import { apiFetch } from '../lib/api';
@@ -262,32 +263,31 @@ export function PublicListingPage() {
         canonicalPath={`/pg/${property.slug}`}
         jsonLdId="pg-listing-jsonld"
         jsonLd={[
-          {
-            '@context': 'https://schema.org',
-            '@type': 'LodgingBusiness',
-            '@id': `${originForSchema}/pg/${property.slug}`,
-            url: `${originForSchema}/pg/${property.slug}`,
+          buildPropertyLodgingJsonLd({
+            baseUrl: originForSchema,
+            slug: property.slug,
             name: property.name,
             description: property.description,
-            address: {
-              '@type': 'PostalAddress',
-              streetAddress: property.address,
-              addressLocality: property.locality,
-              addressRegion: property.city,
-              addressCountry: 'IN',
-            },
-            telephone: property.contactPhone,
-            priceRange: `${formatINR(property.minRent)} - ${formatINR(property.maxRent)}`,
-            ...(typeof property.avgRating === 'number' && (property.reviewCount ?? 0) > 0
-              ? {
-                  aggregateRating: {
-                    '@type': 'AggregateRating',
-                    ratingValue: property.avgRating,
-                    reviewCount: property.reviewCount,
-                  },
-                }
-              : {}),
-          },
+            city: property.city,
+            locality: property.locality,
+            address: property.address,
+            genderType: property.genderType,
+            minRent: property.minRent,
+            maxRent: property.maxRent,
+            vacantBeds: property.vacantBeds,
+            totalBeds: property.totalBeds,
+            vacantBedsIsTenPlus: property.vacantBedsIsTenPlus,
+            contactPhone: property.contactPhone,
+            socialLinks: property.socialLinks,
+            nearbyLandmarks: property.nearbyLandmarks,
+            latitude: property.latitude,
+            longitude: property.longitude,
+            amenities: property.amenities,
+            photos: property.photos,
+            reviewCount: property.reviewCount,
+            averageRating: property.avgRating,
+            reviews: property.reviews,
+          }),
           {
             '@context': 'https://schema.org',
             '@type': 'BreadcrumbList',

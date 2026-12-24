@@ -1,4 +1,5 @@
 import { SEO_LOCATIONS } from '../data/seoLocations.ts';
+import { extractLocationHubsFromHostels } from './autoLocationSeo.ts';
 
 export interface LlmsPropertySummary {
   slug: string;
@@ -8,8 +9,13 @@ export interface LlmsPropertySummary {
   genderType: string;
   minRent?: number | null;
   vacantBeds?: number;
+  totalBeds?: number;
+  vacantBedsIsTenPlus?: boolean;
   averageRating?: number | null;
   reviewCount?: number;
+  nearbyLandmarks?: readonly string[];
+  amenities?: readonly string[];
+  contactPhone?: string | null;
 }
 
 export function buildLlmsTxt(baseUrl = 'https://pgmantra.in'): string {
@@ -106,22 +112,76 @@ export function buildLlmsFullTxt(
     }),
   ];
 
+  const autoHubs = liveProperties.length > 0
+    ? extractLocationHubsFromHostels(
+        liveProperties.map((p, idx) => ({
+          id: idx + 1,
+          slug: p.slug,
+          name: p.name,
+          address: '',
+          locality: p.locality,
+          city: p.city,
+          genderType: p.genderType,
+          nearbyLandmarks: p.nearbyLandmarks,
+          latitude: null,
+          longitude: null,
+          minRent: p.minRent,
+          vacantBeds: p.vacantBeds,
+          vacantBedsIsTenPlus: p.vacantBedsIsTenPlus,
+          averageRating: p.averageRating,
+          reviewCount: p.reviewCount,
+        }))
+      )
+    : [];
+
   const propertySection =
     liveProperties.length > 0
       ? [
+          ...(autoHubs.length > 0
+            ? [
+                '## Live Database Hostel Locations & Campuses',
+                ...autoHubs.slice(0, 40).map((hub) => {
+                  const rentRange = hub.minRent
+                    ? `from ₹${hub.minRent.toLocaleString('en-IN')}/mo`
+                    : 'contact for tariff';
+                  const bedsStr = hub.anyTenPlus
+                    ? '10+ free beds'
+                    : `${hub.vacantBedsTotal} free beds`;
+                  const ratingStr =
+                    hub.averageRating && hub.reviewCount > 0
+                      ? ` | Avg Rating ${hub.averageRating}/5`
+                      : '';
+                  return `- [${hub.label} Hostels (${hub.city})](${cleanBase}/hostels/${hub.slug}): ${hub.hostelCount} verified hostels | ${bedsStr} | ${rentRange}${ratingStr}`;
+                }),
+                '',
+              ]
+            : []),
           '## Live Verified Public Hostels Listed on PGMantra',
           ...liveProperties.map((p) => {
             const rentPart =
               typeof p.minRent === 'number' && p.minRent > 0
                 ? `Starting ₹${p.minRent.toLocaleString('en-IN')}/mo`
                 : 'Contact for tariff';
-            const bedsPart =
-              typeof p.vacantBeds === 'number' ? `${p.vacantBeds} beds available` : 'Live availability';
+            const bedsPart = p.vacantBedsIsTenPlus
+              ? '10+ beds available'
+              : typeof p.vacantBeds === 'number'
+                ? typeof p.totalBeds === 'number' && p.totalBeds > 0
+                  ? `${p.vacantBeds}/${p.totalBeds} beds available`
+                  : `${p.vacantBeds} beds available`
+                : 'Live availability';
             const ratingPart =
               p.reviewCount && p.reviewCount > 0 && p.averageRating
                 ? ` | Rating ${p.averageRating}/5 (${p.reviewCount} reviews)`
                 : '';
-            return `- [${p.name} — ${p.locality ? `${p.locality}, ` : ''}${p.city}](${cleanBase}/pg/${encodeURIComponent(p.slug)}): ${p.genderType} | ${rentPart} | ${bedsPart}${ratingPart}`;
+            const landmarksPart =
+              p.nearbyLandmarks && p.nearbyLandmarks.length > 0
+                ? ` | Near: ${p.nearbyLandmarks.slice(0, 4).join(', ')}`
+                : '';
+            const amenitiesPart =
+              p.amenities && p.amenities.length > 0
+                ? ` | Amenities: ${p.amenities.slice(0, 5).join(', ')}`
+                : '';
+            return `- [${p.name} — ${p.locality ? `${p.locality}, ` : ''}${p.city}](${cleanBase}/pg/${encodeURIComponent(p.slug)}): ${p.genderType} | ${rentPart} | ${bedsPart}${ratingPart}${landmarksPart}${amenitiesPart}`;
           }),
           '',
         ]

@@ -138,7 +138,8 @@ export function buildRobotsTxt(baseUrl = 'https://pgmantra.in'): string {
 
 export function buildSitemapXml(
   baseUrl = 'https://pgmantra.in',
-  properties: readonly SitemapPropertyEntry[] = []
+  properties: readonly SitemapPropertyEntry[] = [],
+  extraHubSlugs: readonly string[] = []
 ): string {
   const safeBaseUrl = escapeXml(baseUrl.replace(/\/$/, ''));
 
@@ -153,12 +154,20 @@ export function buildSitemapXml(
     return `<url><loc>${safeBaseUrl}${escapeXml(locPath)}</loc>${altLinks}<changefreq>${route.changefreq}</changefreq><priority>${route.priority}</priority></url>`;
   });
 
+  const staticHubSet = new Set(SEO_LOCATIONS.map((loc) => loc.slug));
   const citySeoUrls = SEO_LOCATIONS.map(
     (loc) =>
       `<url><loc>${safeBaseUrl}/hostels/${escapeXml(loc.slug)}</loc><changefreq>weekly</changefreq><priority>${
         loc.priority === 1 ? '0.9' : loc.priority === 2 ? '0.85' : '0.8'
       }</priority></url>`
   );
+
+  const discoveredHubUrls = Array.from(new Set(extraHubSlugs))
+    .filter((slug) => /^[a-z0-9-]+$/.test(slug) && !staticHubSet.has(slug))
+    .map(
+      (slug) =>
+        `<url><loc>${safeBaseUrl}/hostels/${escapeXml(slug)}</loc><changefreq>daily</changefreq><priority>0.85</priority></url>`
+    );
 
   const propertyUrls = properties.map(
     (prop) =>
@@ -172,6 +181,7 @@ export function buildSitemapXml(
     '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">',
     ...staticUrls,
     ...citySeoUrls,
+    ...discoveredHubUrls,
     ...propertyUrls,
     '</urlset>',
   ].join('');

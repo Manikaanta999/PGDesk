@@ -9,12 +9,21 @@ import {
   buildBreadcrumbJsonLd,
   buildCollectionPageJsonLd,
   buildFaqPageJsonLd,
+  buildHostelDirectoryItemListJsonLd,
   buildOrganizationJsonLd,
   buildPropertyLodgingJsonLd,
   buildSoftwareApplicationJsonLd,
   buildToolWebAppJsonLd,
 } from '../data/seoSchemas.ts';
-import { buildLlmsFullTxt, buildLlmsTxt } from './llmsTxt.ts';
+import { findSeoLocationBySlug } from '../data/seoLocations.ts';
+import {
+  buildLlmsFullTxt,
+  buildLlmsTxt,
+} from './llmsTxt.ts';
+import {
+  extractLocationHubsFromHostels,
+  matchHostelsByDatabaseLocation,
+} from './autoLocationSeo.ts';
 import { injectPublicRouteMetadata } from './publicRouteMeta.ts';
 import { HEADING_TRANSLATIONS } from './i18n.ts';
 import { createPublicHtmlRequestHandler } from '../server/publicHtml.ts';
@@ -430,4 +439,150 @@ test('Dynamic /pg/:slug SSR handler injects LodgingBusiness schema, og:image, an
   } finally {
     await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
   }
+});
+
+test('database-driven auto-location extraction and fuzzy/geo hostel search discover campus hubs without manual configuration', () => {
+  const dbHostels = [
+    {
+      id: 1,
+      slug: 'sri-sai-vignan-101',
+      name: 'Sri Sai Vignan Boys Hostel',
+      address: 'Near Vignan Gate, Vadlamudi',
+      locality: 'Vadlamudi',
+      city: 'Guntur',
+      genderType: 'BOYS',
+      description: 'Walking distance to Vignan University with Andhra mess.',
+      nearbyLandmarks: ['Vignan University Gate (300m)', 'Chebrolu'],
+      latitude: 16.2335,
+      longitude: 80.5498,
+      minRent: 6000,
+      vacantBeds: 10,
+      vacantBedsIsTenPlus: true,
+      averageRating: 4.8,
+      reviewCount: 22,
+    },
+    {
+      id: 2,
+      slug: 'green-valley-vadlamudi-102',
+      name: 'Green Valley Girls Hostel',
+      address: 'Tenali Road, Vadlamudi',
+      locality: 'Vadlamudi',
+      city: 'Guntur',
+      genderType: 'GIRLS',
+      description: 'Safe girls hostel 800m away.',
+      nearbyLandmarks: ['Tenali Road Junction'],
+      latitude: 16.237,
+      longitude: 80.553,
+      minRent: 6500,
+      vacantBeds: 4,
+      vacantBedsIsTenPlus: false,
+      averageRating: 4.6,
+      reviewCount: 11,
+    },
+    {
+      id: 3,
+      slug: 'vijayawada-luxury-pg-103',
+      name: 'Benz Circle Executive PG',
+      address: 'Benz Circle',
+      locality: 'Benz Circle',
+      city: 'Vijayawada',
+      genderType: 'COED',
+      description: 'AC rooms near Benz Circle',
+      nearbyLandmarks: ['Benz Circle'],
+      latitude: 16.5062,
+      longitude: 80.648,
+      minRent: 9000,
+      vacantBeds: 2,
+      vacantBedsIsTenPlus: false,
+      averageRating: 4.5,
+      reviewCount: 9,
+    },
+  ];
+
+  // 1. Auto-extract hubs directly from DB rows (no hardcoded campus list needed!)
+  const hubs = extractLocationHubsFromHostels(dbHostels);
+  const vadlamudiHub = hubs.find((h) => h.slug === 'vadlamudi');
+  const vignanGateHub = hubs.find((h) => h.slug === 'vignan-university-gate');
+  assert.ok(vadlamudiHub && vadlamudiHub.hostelCount === 2);
+  assert.ok(vadlamudiHub.anyTenPlus === true);
+  assert.ok(vignanGateHub && vignanGateHub.hostelCount === 1);
+
+  // 2. Natural search "girls hostel in vignan" finds Vignan + nearby Vadlamudi hostel via geo cluster & infers GIRLS
+  const vignanSearch = matchHostelsByDatabaseLocation(dbHostels, {
+    queryOrSlug: 'hostel in vignan',
+    geoExpansionKm: 5,
+  });
+  assert.ok(vignanSearch.results.some((r) => r.slug === 'sri-sai-vignan-101'));
+  // Second hostel 0.5km away in Vadlamudi is auto-included by DB centroid geo expansion!
+  assert.ok(vignanSearch.results.some((r) => r.slug === 'green-valley-vadlamudi-102'));
+  assert.equal(vignanSearch.results.some((r) => r.slug === 'vijayawada-luxury-pg-103'), false);
+
+  // 3. Typo tolerance ("vignaan") still matches DB hostel
+  const typoSearch = matchHostelsByDatabaseLocation(dbHostels, {
+    queryOrSlug: 'vignaan',
+  });
+  assert.equal(typoSearch.results[0]?.slug, 'sri-sai-vignan-101');
+
+  const sitemap = buildSitemapXml(
+    'https://pgmantra.in',
+    [{ slug: 'sri-sai-vignan-101', updatedAt: new Date('2026-12-24T00:00:00Z') }],
+    hubs.map((h) => h.slug)
+  );
+  assert.ok(sitemap.includes('/hostels/vadlamudi'));
+  assert.ok(sitemap.includes('/hostels/vignan-university-gate'));
+  assert.ok(sitemap.includes('/pg/sri-sai-vignan-101'));
+
+  const itemListSchema = buildHostelDirectoryItemListJsonLd({
+    baseUrl: 'https://pgmantra.in',
+    name: 'Hostels Near Vignan University',
+    url: 'https://pgmantra.in/hostels/vignan-university-gate',
+    hostels: [dbHostels[0]],
+  });
+  const listJson = JSON.stringify(itemListSchema);
+  assert.ok(listJson.includes('"ItemList"'));
+  assert.ok(listJson.includes('"ratingValue":4.8'));
+  assert.ok(listJson.includes('"value":"10+"'));
+
+  const propertyJsonLd = buildPropertyLodgingJsonLd({
+    baseUrl: 'https://pgmantra.in',
+    slug: 'sri-sai-vignan-101',
+    name: 'Sri Sai Vignan Boys Hostel',
+    description: 'Clean boys hostel near Vignan Main Gate.',
+    city: 'Guntur',
+    locality: 'Vadlamudi',
+    address: 'Near Vignan Gate, Vadlamudi',
+    genderType: 'Boys PG & Hostel',
+    minRent: 6000,
+    vacantBeds: 10,
+    vacantBedsIsTenPlus: true,
+    contactPhone: '9848012345',
+    socialLinks: { instagramUrl: 'https://www.instagram.com/srisaipg' },
+    nearbyLandmarks: ['Vignan University Gate', 'Chebrolu'],
+    amenities: ['Wi-Fi', '3-Time Meals'],
+    reviewCount: 22,
+    averageRating: 4.8,
+    reviews: [{ reviewerName: 'Kiran', rating: 5, comment: 'Very clean rooms near campus.' }],
+  });
+  const propJson = JSON.stringify(propertyJsonLd);
+  assert.ok(propJson.includes('"+91-9848012345"'));
+  assert.ok(propJson.includes('https://www.instagram.com/srisaipg'));
+  assert.ok(propJson.includes('"Free Beds Available"'));
+
+  const ssrHtml = injectPublicRouteMetadata(
+    '<!doctype html><html lang="en"><head><title>App</title></head><body><div id="root"></div></body></html>',
+    '/hostels/vignan-university-gate',
+    'https://pgmantra.in',
+    {
+      ssrBodyHtml: '<main><h1>Hostels Near Vignan University</h1><p>Sri Sai Vignan Boys Hostel · 10+ beds free · 4.8/5</p></main>',
+      jsonLd: [itemListSchema],
+    }
+  );
+  assert.ok(ssrHtml.includes('Hostels Near Vignan University'));
+  assert.ok(ssrHtml.includes('10+ beds free'));
+
+  const llmsFull = buildLlmsFullTxt('https://pgmantra.in', [dbHostels[0]]);
+  assert.ok(llmsFull.includes('10+ beds available'));
+  assert.ok(llmsFull.includes('Live Database Hostel Locations & Campuses'));
+  assert.ok(llmsFull.includes('/hostels/vignan-university-gate'));
+  assert.ok(llmsFull.includes('Rating 4.8/5 (22 reviews)'));
 });

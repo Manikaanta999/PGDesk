@@ -19,6 +19,7 @@ export interface PublicRouteMeta {
 export interface InjectPublicRouteMetadataOptions {
   overrideMeta?: PublicRouteMeta | null;
   jsonLd?: Record<string, unknown> | Array<Record<string, unknown>> | null;
+  ssrBodyHtml?: string | null;
 }
 
 const STATIC_PUBLIC_ROUTE_META: Record<string, PublicRouteMeta> = {
@@ -234,13 +235,27 @@ export function getPublicRouteMeta(requestPath: string): PublicRouteMeta | null 
   }
 
   if (normalized.startsWith('/hostels/')) {
-    const slug = normalized.slice('/hostels/'.length).split('/')[0];
+    const slug = normalized.slice('/hostels/'.length).split('/')[0]?.trim().toLowerCase();
     const location = findSeoLocationBySlug(slug);
     if (location) {
       return {
         canonicalPath: `/hostels/${location.slug}`,
         title: location.metaTitle,
         description: location.metaDescription,
+        ogType: 'website',
+        lang: 'en',
+      };
+    }
+    if (slug) {
+      const label = slug
+        .split('-')
+        .filter(Boolean)
+        .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+        .join(' ');
+      return {
+        canonicalPath: `/hostels/${slug}`,
+        title: `Hostels & PGs in ${label} | Ratings, Free Beds & Rent — PGMantra`,
+        description: `Browse verified Boys, Girls & Co-Ed hostels in ${label} with live vacant beds, monthly sharing rent, photos, and genuine stay reviews on PGMantra.`,
         ogType: 'website',
         lang: 'en',
       };
@@ -491,6 +506,14 @@ export function injectPublicRouteMetadata(
     /<script\b[^>]*\bid=["']pgmantra-ssr-jsonld["'][^>]*>[\s\S]*?<\/script>/i,
     jsonLdScript
   );
+
+  // Inject semantic HTML inside #root so Google, Chrome, and AI bots immediately see hostel listings, ratings & free beds before JS executes.
+  if (options?.ssrBodyHtml) {
+    updatedHtml = updatedHtml.replace(
+      /(<div\b[^>]*\bid=["']root["'][^>]*>)[\s\S]*?(<\/div>)/i,
+      (_match, openTag, closeTag) => `${openTag}${options.ssrBodyHtml}${closeTag}`
+    );
+  }
 
   return updatedHtml;
 }

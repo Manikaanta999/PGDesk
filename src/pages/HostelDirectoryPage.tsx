@@ -20,6 +20,9 @@ import { PublicNavbar } from '../components/public/PublicNavbar';
 import { SeoHead } from '../components/seo/SeoHead';
 import { ImageWithFallback } from '../components/ui/ImageWithFallback';
 import {
+  buildHostelDirectoryItemListJsonLd,
+} from '../data/seoSchemas';
+import {
   findSeoLocationBySlug,
   getSeoLocationsByRegion,
   SEO_LOCATIONS,
@@ -33,6 +36,7 @@ import {
   buildHostelWhatsAppHref,
   formatPublicBedAvailability,
 } from '../lib/socialLinks';
+import type { AutoExtractedLocationHub } from '../lib/autoLocationSeo';
 
 interface PublicPropertyCard {
   id: number;
@@ -91,6 +95,7 @@ export function HostelDirectoryPage() {
   const [locating, setLocating] = useState(false);
   const [locationNotice, setLocationNotice] = useState<string | null>(null);
   const [listings, setListings] = useState<PublicPropertyCard[]>([]);
+  const [dbHubs, setDbHubs] = useState<AutoExtractedLocationHub[]>([]);
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
 
@@ -162,7 +167,11 @@ export function HostelDirectoryPage() {
     setLoading(true);
     setFetchError(null);
     const params = new URLSearchParams();
-    if (activeLocation) params.set('city', activeLocation.city);
+    if (activeLocation) {
+      params.set('city', activeLocation.city);
+    } else if (locationSlug) {
+      params.set('terms', locationSlug.replace(/-/g, ' '));
+    }
     if (gender !== 'ALL') params.set('gender', gender);
     if (query.trim()) params.set('q', query.trim());
     if (userCoords) {
@@ -173,9 +182,16 @@ export function HostelDirectoryPage() {
     if (sortBy) params.set('sort', sortBy);
 
     const qs = params.toString();
-    apiFetch<{ properties: PublicPropertyCard[] }>(`/api/public/properties${qs ? `?${qs}` : ''}`)
+    apiFetch<{ properties: PublicPropertyCard[]; hubs?: AutoExtractedLocationHub[] }>(
+      `/api/public/properties${qs ? `?${qs}` : ''}`
+    )
       .then((res) => {
-        if (active) setListings(res.properties);
+        if (active) {
+          setListings(res.properties);
+          if (Array.isArray(res.hubs)) {
+            setDbHubs(res.hubs);
+          }
+        }
       })
       .catch((err) => {
         if (active) setFetchError(err instanceof Error ? err.message : 'Unable to load listings.');
@@ -191,19 +207,36 @@ export function HostelDirectoryPage() {
 
   const groupedRegions = useMemo(() => getSeoLocationsByRegion(), []);
 
+  const fallbackHubLabel = locationSlug
+    ? locationSlug
+        .split('-')
+        .filter(Boolean)
+        .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+        .join(' ')
+    : '';
+
   const pageTitle = activeLocation
     ? activeLocation.metaTitle
-    : 'Search Hostels & PGs across Andhra Pradesh, Telangana & India | PGMantra';
+    : fallbackHubLabel
+      ? `Hostels & PGs in ${fallbackHubLabel} | Ratings, Free Beds & Rent — PGMantra`
+      : 'Search Hostels & PGs across Andhra Pradesh, Telangana & India | PGMantra';
   const pageDescription = activeLocation
     ? activeLocation.metaDescription
-    : 'Explore Boys, Girls, and Co-Ed hostels near colleges and IT hubs in Guntur, Vijayawada, Visakhapatnam, Tirupati, Hyderabad, Bengaluru, Pune, Delhi NCR & across India on PGMantra.';
-  const canonicalPath = activeLocation ? `/hostels/${activeLocation.slug}` : '/hostels';
+    : fallbackHubLabel
+      ? `Compare Boys, Girls & Co-Ed hostels in ${fallbackHubLabel} with live vacant beds, monthly tariffs, and student ratings on PGMantra.`
+      : 'Explore Boys, Girls, and Co-Ed hostels near colleges and IT hubs in Guntur, Vijayawada, Visakhapatnam, Tirupati, Hyderabad, Bengaluru, Pune, Delhi NCR & across India on PGMantra.';
+  const canonicalPath = activeLocation
+    ? `/hostels/${activeLocation.slug}`
+    : locationSlug
+      ? `/hostels/${locationSlug}`
+      : '/hostels';
 
   const jsonLd = useMemo(() => {
     const origin =
       typeof window !== 'undefined' && window.location?.origin
         ? window.location.origin.replace(/\/$/, '')
         : 'https://pgmantra.in';
+    const currentUrl = `${origin}${canonicalPath}`;
     return [
       {
         '@context': 'https://schema.org',
@@ -211,13 +244,13 @@ export function HostelDirectoryPage() {
         itemListElement: [
           { '@type': 'ListItem', position: 1, name: 'Home', item: `${origin}/` },
           { '@type': 'ListItem', position: 2, name: 'Hostels', item: `${origin}/hostels` },
-          ...(activeLocation
+          ...(activeLocation || fallbackHubLabel
             ? [
                 {
                   '@type': 'ListItem',
                   position: 3,
-                  name: `${activeLocation.city} Hostels & PGs`,
-                  item: `${origin}/hostels/${activeLocation.slug}`,
+                  name: `${activeLocation ? activeLocation.city : fallbackHubLabel} Hostels & PGs`,
+                  item: currentUrl,
                 },
               ]
             : []),
@@ -228,13 +261,38 @@ export function HostelDirectoryPage() {
         '@type': 'CollectionPage',
         name: pageTitle,
         description: pageDescription,
-        url: `${origin}${canonicalPath}`,
+        url: currentUrl,
         about: activeLocation
           ? `${activeLocation.city}, ${activeLocation.state} student hostels and PGs`
-          : 'Indian student hostels and paying guest accommodations',
+          : fallbackHubLabel
+            ? `${fallbackHubLabel} student hostels and paying guest accommodations`
+            : 'Indian student hostels and paying guest accommodations',
       },
+      ...(listings.length > 0
+        ? [
+            buildHostelDirectoryItemListJsonLd({
+              baseUrl: origin,
+              name: pageTitle,
+              url: currentUrl,
+              hostels: listings.map((pg) => ({
+                slug: pg.slug,
+                name: pg.name,
+                city: pg.city,
+                locality: pg.locality,
+                address: pg.address,
+                genderType: pg.genderType,
+                minRent: pg.minRent,
+                vacantBeds: pg.vacantBeds,
+                totalBeds: pg.totalBeds,
+                vacantBedsIsTenPlus: pg.vacantBedsIsTenPlus,
+                averageRating: pg.avgRating,
+                reviewCount: pg.reviewCount,
+              })),
+            }),
+          ]
+        : []),
     ];
-  }, [activeLocation, canonicalPath, pageDescription, pageTitle]);
+  }, [activeLocation, canonicalPath, fallbackHubLabel, listings, pageDescription, pageTitle]);
 
   const applyAreaFilter = (area: string) => {
     const cleaned = area.replace(/\s*\([^)]*\)/g, '').trim();
@@ -467,6 +525,23 @@ export function HostelDirectoryPage() {
                   Clear filter
                 </button>
               )}
+            </div>
+          )}
+
+          {dbHubs.length > 0 && (
+            <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-4 dark:border-slate-800">
+              <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                Live Hostel Locations &amp; Colleges:
+              </span>
+              {dbHubs.slice(0, 12).map((hub) => (
+                <Link
+                  key={hub.slug}
+                  to={`/hostels/${hub.slug}`}
+                  className="rounded-full border border-emerald-600/30 bg-emerald-50/70 px-3 py-1 text-xs font-semibold text-[#065F46] transition-colors hover:bg-emerald-100 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-300"
+                >
+                  {hub.label} ({hub.hostelCount})
+                </Link>
+              ))}
             </div>
           )}
         </section>

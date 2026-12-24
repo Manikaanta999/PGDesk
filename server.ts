@@ -16,6 +16,7 @@ import {
   resolvePublicOriginFromRequest,
 } from './src/server/publicHtml.ts';
 import {
+  queryPublicHubSlugsForSitemap,
   queryPublicPropertiesForSitemap,
   queryPublicPropertySummariesForLlms,
   resolveDynamicPublicRouteSeo,
@@ -134,10 +135,13 @@ app.use('/api/notification-campaigns', notificationCampaignRouter);
   app.get('/sitemap.xml', async (req, res) => {
     const baseUrl = resolvePublicOriginFromRequest(req);
     try {
-      const props = await queryPublicPropertiesForSitemap();
+      const [props, hubSlugs] = await Promise.all([
+        queryPublicPropertiesForSitemap(),
+        queryPublicHubSlugsForSitemap(),
+      ]);
       res.setHeader('Content-Type', 'application/xml; charset=utf-8');
       res.setHeader('Cache-Control', 'public, max-age=3600, s-maxage=3600, stale-while-revalidate=86400');
-      res.send(buildSitemapXml(baseUrl, props));
+      res.send(buildSitemapXml(baseUrl, props, hubSlugs));
     } catch (err) {
       logServerError('sitemap.generation_failed', err, { req, res });
       res.setHeader('Content-Type', 'application/xml; charset=utf-8');
@@ -188,7 +192,11 @@ app.use('/api/notification-campaigns', notificationCampaignRouter);
         return next();
       }
       const baseUrl = resolvePublicOriginFromRequest(req);
-      const dynamicOptions = req.path.startsWith('/pg/')
+      const isDynamicSeoPath =
+        req.path.startsWith('/pg/') ||
+        req.path === '/hostels' ||
+        req.path.startsWith('/hostels/');
+      const dynamicOptions = isDynamicSeoPath
         ? await resolveDynamicPublicRouteSeo(req.path, baseUrl).catch(() => null)
         : null;
       if (!dynamicOptions && !getPublicRouteMeta(req.path)) {
