@@ -122,6 +122,7 @@ export function buildRobotsTxt(baseUrl = 'https://pgmantra.in'): string {
       'Allow: /hostel-management-software-vijayawada',
       'Allow: /hostel-management-software-guntur',
       'Allow: /pg/',
+      'Allow: /api/public/',
       'Disallow: /dashboard',
       'Disallow: /tenant',
       'Disallow: /platform-admin',

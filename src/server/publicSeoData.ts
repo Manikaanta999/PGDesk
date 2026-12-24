@@ -31,14 +31,39 @@ function buildVisiblePropertiesWhere(demoEnabled: boolean) {
       );
 }
 
+const SITEMAP_CACHE_TTL_MS = 10 * 60 * 1000;
+const SITEMAP_DB_TIMEOUT_MS = 2500;
+let cachedSitemapProps: { fetchedAt: number; entries: SitemapPropertyEntry[] } | null = null;
+
 export async function queryPublicPropertiesForSitemap(): Promise<SitemapPropertyEntry[]> {
-  await ensureSeeded();
-  const demoEnabled = isDemoModeEnabled();
-  return db
-    .select({ slug: schema.properties.slug, updatedAt: schema.properties.updatedAt })
-    .from(schema.properties)
-    .innerJoin(schema.organizations, eq(schema.properties.organizationId, schema.organizations.id))
-    .where(buildVisiblePropertiesWhere(demoEnabled));
+  const now = Date.now();
+  if (cachedSitemapProps && now - cachedSitemapProps.fetchedAt < SITEMAP_CACHE_TTL_MS) {
+    return cachedSitemapProps.entries;
+  }
+
+  try {
+    const entries = await Promise.race<SitemapPropertyEntry[]>([
+      (async () => {
+        await ensureSeeded();
+        const demoEnabled = isDemoModeEnabled();
+        return db
+          .select({ slug: schema.properties.slug, updatedAt: schema.properties.updatedAt })
+          .from(schema.properties)
+          .innerJoin(schema.organizations, eq(schema.properties.organizationId, schema.organizations.id))
+          .where(buildVisiblePropertiesWhere(demoEnabled));
+      })(),
+      new Promise<SitemapPropertyEntry[]>((_, reject) => {
+        const timer = setTimeout(() => reject(new Error('sitemap_db_timeout')), SITEMAP_DB_TIMEOUT_MS);
+        timer.unref?.();
+      }),
+    ]);
+
+    cachedSitemapProps = { fetchedAt: Date.now(), entries };
+    return entries;
+  } catch {
+    // Serve last cached entries or static sitemap immediately rather than stalling/failing crawler fetches
+    return cachedSitemapProps?.entries ?? [];
+  }
 }
 
 export async function queryPublicPropertySummariesForLlms(): Promise<LlmsPropertySummary[]> {

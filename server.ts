@@ -131,39 +131,45 @@ app.use('/api/notification-campaigns', notificationCampaignRouter);
 
   // SEO sitemap.xml, robots.txt, and AI llms.txt endpoints for search & generative engines
   app.get('/sitemap.xml', async (req, res) => {
+    const baseUrl = resolvePublicOriginFromRequest(req);
     try {
-      const baseUrl = resolvePublicOriginFromRequest(req);
       const props = await queryPublicPropertiesForSitemap();
       res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=3600, s-maxage=3600, stale-while-revalidate=86400');
       res.send(buildSitemapXml(baseUrl, props));
     } catch (err) {
       logServerError('sitemap.generation_failed', err, { req, res });
-      res.status(500).send('');
+      res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=300');
+      res.send(buildSitemapXml(baseUrl));
     }
   });
 
   app.get('/robots.txt', (req, res) => {
     const baseUrl = resolvePublicOriginFromRequest(req);
+    res.setHeader('Cache-Control', 'public, max-age=3600, s-maxage=3600, stale-while-revalidate=86400');
     res.type('text/plain; charset=utf-8');
     res.send(buildRobotsTxt(baseUrl));
   });
 
   app.get('/llms.txt', (req, res) => {
     const baseUrl = resolvePublicOriginFromRequest(req);
+    res.setHeader('Cache-Control', 'public, max-age=3600, s-maxage=3600, stale-while-revalidate=86400');
     res.type('text/plain; charset=utf-8');
     res.send(buildLlmsTxt(baseUrl));
   });
 
   app.get('/llms-full.txt', async (req, res) => {
+    const baseUrl = resolvePublicOriginFromRequest(req);
+    res.setHeader('Cache-Control', 'public, max-age=1800, s-maxage=1800, stale-while-revalidate=86400');
     try {
-      const baseUrl = resolvePublicOriginFromRequest(req);
       const summaries = await queryPublicPropertySummariesForLlms().catch(() => []);
       res.type('text/plain; charset=utf-8');
       res.send(buildLlmsFullTxt(baseUrl, summaries));
     } catch (err) {
       logServerError('llms_full.generation_failed', err, { req, res });
       res.type('text/plain; charset=utf-8');
-      res.send(buildLlmsFullTxt(resolvePublicOriginFromRequest(req)));
+      res.send(buildLlmsFullTxt(baseUrl));
     }
   });
 

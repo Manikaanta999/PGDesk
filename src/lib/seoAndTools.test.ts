@@ -334,6 +334,8 @@ test('buildRobotsTxt allows extended AI agents and llms.txt resources cleanly', 
   assert.ok(robots.includes('Allow: /llms.txt'));
   assert.ok(robots.includes('Allow: /llms-full.txt'));
   assert.ok(robots.includes('Allow: /hostels'));
+  assert.ok(robots.includes('Allow: /api/public/'));
+  assert.ok(robots.indexOf('Allow: /api/public/') < robots.indexOf('Disallow: /api'));
   assert.ok(robots.includes('Disallow: /login'));
 });
 
