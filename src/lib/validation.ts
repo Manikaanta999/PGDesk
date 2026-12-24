@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { validateMaskedIdNumber } from './billing.ts';
+import { normalizeSocialUrl } from './socialLinks.ts';
 import {
   newPasswordZodField,
   PASSWORD_MAX_LENGTH,
@@ -93,6 +94,32 @@ export const createPropertySchema = z.object({
   videos: z.array(z.string().trim().min(1)).max(4).optional().default([]),
   contactName: z.string().trim().min(2).max(80),
   contactPhone: indianPhoneSchema,
+  socialLinks: z
+    .object({
+      instagramUrl: z
+        .string()
+        .trim()
+        .max(250)
+        .refine((v) => !v || normalizeSocialUrl('instagram', v) !== null, 'Enter a valid Instagram URL or @handle')
+        .optional()
+        .default(''),
+      facebookUrl: z
+        .string()
+        .trim()
+        .max(250)
+        .refine((v) => !v || normalizeSocialUrl('facebook', v) !== null, 'Enter a valid Facebook URL or page name')
+        .optional()
+        .default(''),
+      youtubeUrl: z
+        .string()
+        .trim()
+        .max(250)
+        .refine((v) => !v || normalizeSocialUrl('youtube', v) !== null, 'Enter a valid YouTube channel/video URL or @handle')
+        .optional()
+        .default(''),
+    })
+    .optional(),
+  manualVacantBeds: z.coerce.number().int().min(0).max(10).nullable().optional(),
   description: z.string().trim().max(1200).default(''),
   isPublic: z.boolean().default(true),
   billingMode: z.enum(['FIXED_1ST', 'JOIN_DATE']).default('FIXED_1ST'),

@@ -8,10 +8,14 @@ import {
   ArrowLeft,
   CheckCircle2,
   ExternalLink,
+  Facebook,
+  Instagram,
   MapPin,
+  MessageCircle,
   Phone,
   ShieldCheck,
   Star,
+  Youtube,
 } from 'lucide-react';
 import { PublicFooter } from '../components/public/PublicFooter';
 import { PublicNavbar } from '../components/public/PublicNavbar';
@@ -20,8 +24,13 @@ import { SeoHead } from '../components/seo/SeoHead';
 import { ImageWithFallback } from '../components/ui/ImageWithFallback';
 import { useToast } from '../context/ToastContext';
 import { apiFetch } from '../lib/api';
-import { formatIndianPhone, formatINR } from '../lib/format';
+import { formatIndianPhone, formatINR, isExternalMessagingDisabled } from '../lib/format';
 import { resolveHostelPhotoSrc } from '../lib/hostelPhotos';
+import {
+  buildHostelTelHref,
+  buildHostelWhatsAppHref,
+  formatPublicBedAvailability,
+} from '../lib/socialLinks';
 
 interface RoomSummary {
   roomType: string;
@@ -62,9 +71,15 @@ interface PublicPropertyDetail {
   rules: string[];
   contactName: string;
   contactPhone: string;
+  socialLinks?: {
+    instagramUrl: string;
+    facebookUrl: string;
+    youtubeUrl: string;
+  };
   description: string;
   totalBeds: number;
   vacantBeds: number;
+  vacantBedsIsTenPlus?: boolean;
   minRent: number;
   maxRent: number;
   roomSummary: RoomSummary[];
@@ -308,7 +323,14 @@ export function PublicListingPage() {
                 : property.genderType === 'GIRLS'
                   ? 'Girls PG Residence'
                   : 'Co-Ed Residence'}{' '}
-              · {property.vacantBeds} beds available now
+              ·{' '}
+              {formatPublicBedAvailability({
+                vacantBeds: property.vacantBeds,
+                totalBeds: property.totalBeds,
+                vacantBedsIsTenPlus: property.vacantBedsIsTenPlus,
+                isSoftwarePowered: property.softwareFeatures?.isSoftwarePowered,
+                style: 'overview',
+              })}
             </p>
             <h1 className="mt-1.5 font-display text-3xl font-bold tracking-tight text-slate-900 sm:text-4xl dark:text-white">
               {property.name}
@@ -409,6 +431,73 @@ export function PublicListingPage() {
               <p className="mt-2 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
                 {property.description}
               </p>
+
+              {(property.contactPhone ||
+                property.socialLinks?.instagramUrl ||
+                property.socialLinks?.facebookUrl ||
+                property.socialLinks?.youtubeUrl) && (
+                <div className="mt-4 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-[#080F1E]">
+                  <p className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Direct Contact &amp; Hostel Social Pages
+                  </p>
+                  <div className="mt-3 flex flex-wrap items-center gap-2.5">
+                    {buildHostelTelHref(property.contactPhone) && (
+                      <a
+                        href={buildHostelTelHref(property.contactPhone)}
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
+                      >
+                        <Phone className="h-3.5 w-3.5 text-[#065F46] dark:text-emerald-400" />
+                        <span>Call {formatIndianPhone(property.contactPhone)}</span>
+                      </a>
+                    )}
+                    {buildHostelWhatsAppHref(property.contactPhone, property.name) &&
+                      !isExternalMessagingDisabled() && (
+                        <a
+                          href={buildHostelWhatsAppHref(property.contactPhone, property.name)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-600/35 bg-emerald-50 px-3.5 py-1.5 text-xs font-semibold text-[#065F46] hover:bg-emerald-100 dark:border-emerald-700/60 dark:bg-emerald-950/50 dark:text-emerald-300"
+                        >
+                          <MessageCircle className="h-3.5 w-3.5" />
+                          <span>WhatsApp Hostel</span>
+                        </a>
+                      )}
+                    {property.socialLinks?.instagramUrl && (
+                      <a
+                        href={property.socialLinks.instagramUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-pink-500/30 bg-pink-50/70 px-3.5 py-1.5 text-xs font-semibold text-pink-700 hover:bg-pink-100/80 dark:border-pink-800/50 dark:bg-pink-950/35 dark:text-pink-300"
+                      >
+                        <Instagram className="h-3.5 w-3.5" />
+                        <span>Instagram</span>
+                      </a>
+                    )}
+                    {property.socialLinks?.facebookUrl && (
+                      <a
+                        href={property.socialLinks.facebookUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-blue-500/30 bg-blue-50/70 px-3.5 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100/80 dark:border-blue-800/50 dark:bg-blue-950/35 dark:text-blue-300"
+                      >
+                        <Facebook className="h-3.5 w-3.5" />
+                        <span>Facebook</span>
+                      </a>
+                    )}
+                    {property.socialLinks?.youtubeUrl && (
+                      <a
+                        href={property.socialLinks.youtubeUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-rose-500/30 bg-rose-50/70 px-3.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100/80 dark:border-rose-800/50 dark:bg-rose-950/35 dark:text-rose-300"
+                      >
+                        <Youtube className="h-3.5 w-3.5" />
+                        <span>YouTube</span>
+                      </a>
+                    )}
+                  </div>
+                </div>
+              )}
             </section>
 
             <section>
@@ -662,6 +751,33 @@ export function PublicListingPage() {
                   {property.contactName} · {formatIndianPhone(property.contactPhone)}
                 </span>
               </p>
+              {(buildHostelTelHref(property.contactPhone) ||
+                (buildHostelWhatsAppHref(property.contactPhone, property.name) &&
+                  !isExternalMessagingDisabled())) && (
+                <div className="mt-3 grid grid-cols-2 gap-2">
+                  {buildHostelTelHref(property.contactPhone) && (
+                    <a
+                      href={buildHostelTelHref(property.contactPhone)}
+                      className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
+                    >
+                      <Phone className="h-3.5 w-3.5 text-[#065F46] dark:text-emerald-400" />
+                      <span>Call Now</span>
+                    </a>
+                  )}
+                  {buildHostelWhatsAppHref(property.contactPhone, property.name) &&
+                    !isExternalMessagingDisabled() && (
+                      <a
+                        href={buildHostelWhatsAppHref(property.contactPhone, property.name)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-emerald-600/35 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-[#065F46] hover:bg-emerald-100 dark:border-emerald-700/60 dark:bg-emerald-950/50 dark:text-emerald-300"
+                      >
+                        <MessageCircle className="h-3.5 w-3.5" />
+                        <span>WhatsApp</span>
+                      </a>
+                    )}
+                </div>
+              )}
 
               {submitted ? (
                 <div className="mt-5 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200">

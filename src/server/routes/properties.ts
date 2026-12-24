@@ -31,6 +31,17 @@ import { logAudit, recordAuditTx } from '../audit.ts';
 import { geocodeIndianPlace } from '../geocoding.ts';
 import { mergeRoomPricing, summarizeRoomsByType } from '../../lib/geoRanking.ts';
 import {
+  EMPTY_PROPERTY_PUBLIC_EXTRAS,
+  EMPTY_PROPERTY_SOCIAL_LINKS,
+  normalizeManualVacantBeds,
+  sanitizePropertySocialLinks,
+} from '../../lib/socialLinks.ts';
+import {
+  loadPropertyPublicExtrasMap,
+  PROPERTY_SOCIAL_ACTION,
+  PROPERTY_SOCIAL_ENTITY_TYPE,
+} from '../propertySocialLinks.ts';
+import {
   mergePhotosAndVideos,
   resolveExternalVideoEmbed,
 } from '../../lib/propertyMedia.ts';
@@ -199,7 +210,7 @@ propertiesRouter.get('/', requireAuth, requireRole('OWNER', 'MANAGER'), async (r
       return res.json({ properties: [], archivedProperties: [] });
     }
 
-    const [allBeds, allRooms, historicalTenantCounts, mediaMetaMap] = await Promise.all([
+    const [allBeds, allRooms, historicalTenantCounts, mediaMetaMap, extrasMap] = await Promise.all([
       db
         .select()
         .from(schema.beds)
@@ -234,6 +245,7 @@ propertiesRouter.get('/', requireAuth, requireRole('OWNER', 'MANAGER'), async (r
         )
         .groupBy(schema.tenants.propertyId),
       loadUploadedMediaMetaMap(visibleProps.map((p) => (Array.isArray(p.photos) ? p.photos : []))),
+      loadPropertyPublicExtrasMap(db, [...allowedIds]),
     ]);
     const historicalCountByProp = new Map(historicalTenantCounts.map((row) => [row.propertyId, Number(row.total)]));
 
@@ -245,10 +257,17 @@ propertiesRouter.get('/', requireAuth, requireRole('OWNER', 'MANAGER'), async (r
         summarizeRoomsByType(pRooms, pBeds),
         Array.isArray(p.roomPricingSummary) ? p.roomPricingSummary : []
       );
+      const extras = extrasMap.get(p.id) ?? EMPTY_PROPERTY_PUBLIC_EXTRAS;
       return {
         ...p,
         photos: split.photos,
         videos: split.videos,
+        socialLinks: {
+          instagramUrl: extras.instagramUrl || EMPTY_PROPERTY_SOCIAL_LINKS.instagramUrl,
+          facebookUrl: extras.facebookUrl || EMPTY_PROPERTY_SOCIAL_LINKS.facebookUrl,
+          youtubeUrl: extras.youtubeUrl || EMPTY_PROPERTY_SOCIAL_LINKS.youtubeUrl,
+        },
+        manualVacantBeds: extras.manualVacantBeds,
         roomSummary: pricing.roomSummary,
         stats: {
           totalRooms: pRooms.length,
@@ -419,7 +438,28 @@ export function createPropertyWriteHandlers(deps: PropertyAttachmentDeps = {}) {
           entityId: created.id,
         });
 
-        return { created };
+        const socialLinks = parsed.data.socialLinks
+          ? sanitizePropertySocialLinks(parsed.data.socialLinks)
+          : { ...EMPTY_PROPERTY_SOCIAL_LINKS };
+        const manualVacantBeds = normalizeManualVacantBeds(parsed.data.manualVacantBeds);
+        if (
+          (parsed.data.socialLinks &&
+            (socialLinks.instagramUrl || socialLinks.facebookUrl || socialLinks.youtubeUrl)) ||
+          manualVacantBeds !== null
+        ) {
+          await auditTxWriter(tx, {
+            organizationId: user.organizationId,
+            actorUserId: user.id,
+            actorName: user.name,
+            actorRole: user.role,
+            action: PROPERTY_SOCIAL_ACTION,
+            entityType: PROPERTY_SOCIAL_ENTITY_TYPE,
+            entityId: created.id,
+            metadata: { ...socialLinks, manualVacantBeds },
+          });
+        }
+
+        return { created, socialLinks, manualVacantBeds };
       });
 
       if ('errorStatus' in txResult && txResult.errorStatus !== undefined) {
@@ -431,6 +471,8 @@ export function createPropertyWriteHandlers(deps: PropertyAttachmentDeps = {}) {
           ...txResult.created,
           photos: initialPhotos,
           videos: videosList,
+          socialLinks: txResult.socialLinks,
+          manualVacantBeds: txResult.manualVacantBeds,
         },
       });
     } catch (err) {
@@ -467,6 +509,8 @@ export function createPropertyWriteHandlers(deps: PropertyAttachmentDeps = {}) {
         updatedAt: new Date(),
       };
       delete updatePayload.videos;
+      delete updatePayload.socialLinks;
+      delete updatePayload.manualVacantBeds;
       if (parsed.data.contactPhone) {
         updatePayload.contactPhone = parsed.data.contactPhone.replace(/\D/g, '').slice(-10);
       }
@@ -610,7 +654,42 @@ export function createPropertyWriteHandlers(deps: PropertyAttachmentDeps = {}) {
           entityId: updated.id,
         });
 
-        return { updated, nextPhotos, nextVideos };
+        const hasExtrasUpdate =
+          parsed.data.socialLinks !== undefined || parsed.data.manualVacantBeds !== undefined;
+        let updatedSocialLinks: typeof EMPTY_PROPERTY_SOCIAL_LINKS | undefined;
+        let updatedManualVacantBeds: number | null | undefined;
+        if (hasExtrasUpdate) {
+          const priorExtrasMap = await loadPropertyPublicExtrasMap(tx, [updated.id]);
+          const priorExtras = priorExtrasMap.get(updated.id) ?? EMPTY_PROPERTY_PUBLIC_EXTRAS;
+          updatedSocialLinks =
+            parsed.data.socialLinks !== undefined
+              ? sanitizePropertySocialLinks(parsed.data.socialLinks)
+              : {
+                  instagramUrl: priorExtras.instagramUrl,
+                  facebookUrl: priorExtras.facebookUrl,
+                  youtubeUrl: priorExtras.youtubeUrl,
+                };
+          updatedManualVacantBeds =
+            parsed.data.manualVacantBeds !== undefined
+              ? normalizeManualVacantBeds(parsed.data.manualVacantBeds)
+              : priorExtras.manualVacantBeds;
+
+          await auditTxWriter(tx, {
+            organizationId: user.organizationId,
+            actorUserId: user.id,
+            actorName: user.name,
+            actorRole: user.role,
+            action: PROPERTY_SOCIAL_ACTION,
+            entityType: PROPERTY_SOCIAL_ENTITY_TYPE,
+            entityId: updated.id,
+            metadata: {
+              ...updatedSocialLinks,
+              manualVacantBeds: updatedManualVacantBeds,
+            },
+          });
+        }
+
+        return { updated, nextPhotos, nextVideos, updatedSocialLinks, updatedManualVacantBeds };
       });
 
       if ('notFound' in txResult && txResult.notFound) {
@@ -625,6 +704,10 @@ export function createPropertyWriteHandlers(deps: PropertyAttachmentDeps = {}) {
           ...txResult.updated,
           photos: txResult.nextPhotos,
           videos: txResult.nextVideos,
+          ...(txResult.updatedSocialLinks ? { socialLinks: txResult.updatedSocialLinks } : {}),
+          ...(txResult.updatedManualVacantBeds !== undefined
+            ? { manualVacantBeds: txResult.updatedManualVacantBeds }
+            : {}),
         },
       });
     } catch (err) {

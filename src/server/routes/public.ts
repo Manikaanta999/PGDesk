@@ -19,6 +19,12 @@ import { checkRateLimit, isDemoModeEnabled } from '../../lib/security.ts';
 import { PLATFORM_ORG_SLUG } from '../../lib/platformAuth.ts';
 import { resolveLeadMonetizationConfig } from '../../lib/leadMonetization.ts';
 import {
+  EMPTY_PROPERTY_PUBLIC_EXTRAS,
+  EMPTY_PROPERTY_SOCIAL_LINKS,
+  extractIndianDialDigits,
+} from '../../lib/socialLinks.ts';
+import { loadPropertyPublicExtrasMap } from '../propertySocialLinks.ts';
+import {
   platformDemoRequestSchema,
   publicEnquirySchema,
   publicPropertyReviewSchema,
@@ -199,7 +205,7 @@ publicRouter.get('/properties', async (req, res) => {
       );
     const propIds = rawProps.map((r) => r.property.id);
 
-    const [allRooms, allBeds, allReviews, uploadedMediaMeta] = propIds.length > 0
+    const [allRooms, allBeds, allReviews, uploadedMediaMeta, extrasMap] = propIds.length > 0
       ? await Promise.all([
           db.select().from(schema.rooms).where(inArray(schema.rooms.propertyId, propIds)),
           db.select().from(schema.beds).where(inArray(schema.beds.propertyId, propIds)),
@@ -216,8 +222,9 @@ publicRouter.get('/properties', async (req, res) => {
               )
             ),
           loadUploadedMediaMetaMap(rawProps.map((r) => (Array.isArray(r.property.photos) ? r.property.photos : []))),
+          loadPropertyPublicExtrasMap(db, propIds),
         ])
-      : [[], [], [], new Map()];
+      : [[], [], [], new Map(), new Map()];
 
     const latRaw = typeof req.query.lat === 'string' ? Number(req.query.lat) : NaN;
     const lngRaw = typeof req.query.lng === 'string' ? Number(req.query.lng) : NaN;
@@ -305,6 +312,15 @@ publicRouter.get('/properties', async (req, res) => {
         true
       );
 
+      const extras = extrasMap.get(p.id) ?? EMPTY_PROPERTY_PUBLIC_EXTRAS;
+      const useManualAvailability =
+        accountTier === 'LISTING_ONLY' && extras.manualVacantBeds !== null;
+      const effectiveVacantBeds = useManualAvailability
+        ? extras.manualVacantBeds!
+        : pricing.vacantBeds;
+      const effectiveTotalBeds = useManualAvailability ? 0 : pricing.totalBeds;
+      const vacantBedsIsTenPlus = useManualAvailability && extras.manualVacantBeds! >= 10;
+
       return {
         id: p.id,
         name: p.name,
@@ -322,9 +338,16 @@ publicRouter.get('/properties', async (req, res) => {
         amenities: p.amenities,
         photos: media.photos,
         videos: media.videos,
+        contactPhone: extractIndianDialDigits(p.contactPhone),
+        socialLinks: {
+          instagramUrl: extras.instagramUrl || EMPTY_PROPERTY_SOCIAL_LINKS.instagramUrl,
+          facebookUrl: extras.facebookUrl || EMPTY_PROPERTY_SOCIAL_LINKS.facebookUrl,
+          youtubeUrl: extras.youtubeUrl || EMPTY_PROPERTY_SOCIAL_LINKS.youtubeUrl,
+        },
         description: p.description,
-        totalBeds: pricing.totalBeds,
-        vacantBeds: pricing.vacantBeds,
+        totalBeds: effectiveTotalBeds,
+        vacantBeds: effectiveVacantBeds,
+        vacantBedsIsTenPlus,
         minRent: pricing.minRent,
         maxRent: pricing.maxRent,
         roomSummary: pricing.roomSummary,
@@ -534,7 +557,7 @@ publicRouter.get('/properties/:slug', async (req, res) => {
       return res.status(404).json({ error: 'Property listing not found' });
     }
 
-    const [pRooms, pBeds, reviews, uploadedMediaMeta] = await Promise.all([
+    const [pRooms, pBeds, reviews, uploadedMediaMeta, extrasMap] = await Promise.all([
       db.select().from(schema.rooms).where(eq(schema.rooms.propertyId, prop.id)),
       db.select().from(schema.beds).where(eq(schema.beds.propertyId, prop.id)),
       db
@@ -558,6 +581,7 @@ publicRouter.get('/properties/:slug', async (req, res) => {
         .orderBy(desc(schema.propertyReviews.createdAt))
         .limit(40),
       loadUploadedMediaMetaMap([Array.isArray(prop.photos) ? prop.photos : []]),
+      loadPropertyPublicExtrasMap(db, [prop.id]),
     ]);
 
     const inventorySummary = summarizeRoomsByType(pRooms, pBeds);
@@ -585,6 +609,15 @@ publicRouter.get('/properties/:slug', async (req, res) => {
       true
     );
 
+    const extras = extrasMap.get(prop.id) ?? EMPTY_PROPERTY_PUBLIC_EXTRAS;
+    const useManualAvailability =
+      org?.accountTier === 'LISTING_ONLY' && extras.manualVacantBeds !== null;
+    const effectiveVacantBeds = useManualAvailability
+      ? extras.manualVacantBeds!
+      : pricing.vacantBeds;
+    const effectiveTotalBeds = useManualAvailability ? 0 : pricing.totalBeds;
+    const vacantBedsIsTenPlus = useManualAvailability && extras.manualVacantBeds! >= 10;
+
     return res.json({
       property: {
         id: prop.id,
@@ -603,9 +636,15 @@ publicRouter.get('/properties/:slug', async (req, res) => {
         rules: prop.rules,
         contactName: prop.contactName,
         contactPhone: prop.contactPhone,
+        socialLinks: {
+          instagramUrl: extras.instagramUrl || EMPTY_PROPERTY_SOCIAL_LINKS.instagramUrl,
+          facebookUrl: extras.facebookUrl || EMPTY_PROPERTY_SOCIAL_LINKS.facebookUrl,
+          youtubeUrl: extras.youtubeUrl || EMPTY_PROPERTY_SOCIAL_LINKS.youtubeUrl,
+        },
         description: prop.description,
-        totalBeds: pricing.totalBeds,
-        vacantBeds: pricing.vacantBeds,
+        totalBeds: effectiveTotalBeds,
+        vacantBeds: effectiveVacantBeds,
+        vacantBedsIsTenPlus,
         minRent: pricing.minRent,
         maxRent: pricing.maxRent,
         roomSummary: pricing.roomSummary,

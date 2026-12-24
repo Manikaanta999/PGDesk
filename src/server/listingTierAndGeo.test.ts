@@ -23,9 +23,18 @@ import {
 import { validateBufferMagicBytes } from '../lib/storage.ts';
 import {
   listingSettingsUpdateSchema,
+  createPropertySchema,
   platformDemoRequestSchema,
   publicPropertyReviewSchema,
 } from '../lib/validation.ts';
+import {
+  buildHostelTelHref,
+  buildHostelWhatsAppHref,
+  formatPublicBedAvailability,
+  normalizeManualVacantBeds,
+  normalizeSocialUrl,
+  sanitizePropertySocialLinks,
+} from '../lib/socialLinks.ts';
 
 test('haversineDistanceKm and resolvePropertyCoordinates calculate accurate proximity around Guntur & Vijayawada', () => {
   const klCoords = resolvePropertyCoordinates({
@@ -366,4 +375,106 @@ test('summarizeRoomsByType + mergeRoomPricing prevent From ₹0 bug and distingu
   assert.equal(doubleRow?.minRent, 7000);
   assert.equal(doubleRow?.acAvailable, true);
   assert.equal(doubleRow?.hasNonAc, true);
+});
+
+test('socialLinks helpers normalize handles/URLs safely, reject unsafe links, and format tel/WhatsApp hrefs', () => {
+  assert.equal(normalizeSocialUrl('instagram', '@srisaihostel'), 'https://www.instagram.com/srisaihostel');
+  assert.equal(normalizeSocialUrl('facebook', 'facebook.com/srisai.pg'), 'https://facebook.com/srisai.pg');
+  assert.equal(normalizeSocialUrl('youtube', '@srisaitours'), 'https://www.youtube.com/@srisaitours');
+  assert.equal(normalizeSocialUrl('youtube', 'https://youtu.be/dQw4w9WgXcQ'), 'https://youtu.be/dQw4w9WgXcQ');
+  assert.equal(normalizeSocialUrl('instagram', 'javascript:alert(1)'), null);
+  assert.equal(normalizeSocialUrl('facebook', 'https://evil.example/page'), null);
+
+  const cleaned = sanitizePropertySocialLinks({
+    instagramUrl: '@pgmantra',
+    facebookUrl: 'https://evil.example/phish',
+    youtubeUrl: 'https://youtube.com/@pgmantra',
+  });
+  assert.equal(cleaned.instagramUrl, 'https://www.instagram.com/pgmantra');
+  assert.equal(cleaned.facebookUrl, '');
+  assert.equal(cleaned.youtubeUrl, 'https://youtube.com/@pgmantra');
+
+  assert.equal(buildHostelTelHref('+91 98480-12345'), 'tel:+919848012345');
+  assert.ok(buildHostelWhatsAppHref('9848012345', 'Sri Sai PG').startsWith('https://wa.me/919848012345?text='));
+
+  const toggleOff = createPropertySchema.partial().safeParse({ isPublic: false });
+  assert.equal(toggleOff.success, true);
+
+  const validSocial = createPropertySchema.partial().safeParse({
+    socialLinks: {
+      instagramUrl: '@srisai_pg',
+      facebookUrl: 'https://facebook.com/srisai',
+      youtubeUrl: 'https://youtube.com/@srisai',
+    },
+  });
+  assert.equal(validSocial.success, true);
+
+  const badSocial = createPropertySchema.partial().safeParse({
+    socialLinks: { instagramUrl: 'https://evil.com/fake' },
+  });
+  assert.equal(badSocial.success, false);
+});
+
+test('manual free beds (0-9 and 10+) and software auto total/free bed formatters behave accurately', () => {
+  assert.equal(normalizeManualVacantBeds(4), 4);
+  assert.equal(normalizeManualVacantBeds(10), 10);
+  assert.equal(normalizeManualVacantBeds(25), 10);
+  assert.equal(normalizeManualVacantBeds(-1), null);
+  assert.equal(normalizeManualVacantBeds(null), null);
+
+  // Software-powered accounts automatically display both free and total beds
+  assert.equal(
+    formatPublicBedAvailability({
+      vacantBeds: 5,
+      totalBeds: 32,
+      isSoftwarePowered: true,
+      style: 'card',
+    }),
+    '5 / 32 beds free'
+  );
+  assert.equal(
+    formatPublicBedAvailability({
+      vacantBeds: 5,
+      totalBeds: 32,
+      isSoftwarePowered: true,
+      style: 'overview',
+    }),
+    '5 of 32 beds available now'
+  );
+
+  // Non-software LISTING_ONLY accounts show manual 0-9 or 10+
+  assert.equal(
+    formatPublicBedAvailability({
+      vacantBeds: 3,
+      totalBeds: 0,
+      vacantBedsIsTenPlus: false,
+      isSoftwarePowered: false,
+      style: 'card',
+    }),
+    '3 beds free'
+  );
+  assert.equal(
+    formatPublicBedAvailability({
+      vacantBeds: 10,
+      totalBeds: 0,
+      vacantBedsIsTenPlus: true,
+      isSoftwarePowered: false,
+      style: 'card',
+    }),
+    '10+ beds free'
+  );
+  assert.equal(
+    formatPublicBedAvailability({
+      vacantBeds: 10,
+      totalBeds: 0,
+      vacantBedsIsTenPlus: true,
+      isSoftwarePowered: false,
+      style: 'overview',
+    }),
+    '10+ beds available now'
+  );
+
+  assert.equal(createPropertySchema.partial().safeParse({ manualVacantBeds: 7 }).success, true);
+  assert.equal(createPropertySchema.partial().safeParse({ manualVacantBeds: 10 }).success, true);
+  assert.equal(createPropertySchema.partial().safeParse({ manualVacantBeds: 11 }).success, false);
 });

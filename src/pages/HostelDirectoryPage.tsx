@@ -8,6 +8,8 @@ import {
   GraduationCap,
   LocateFixed,
   MapPin,
+  MessageCircle,
+  Phone,
   Search,
   ShieldCheck,
   Sparkles,
@@ -23,9 +25,14 @@ import {
   SEO_LOCATIONS,
 } from '../data/seoLocations';
 import { apiFetch } from '../lib/api';
-import { formatINR } from '../lib/format';
+import { formatINR, isExternalMessagingDisabled } from '../lib/format';
 import { formatDistanceLabel } from '../lib/geoRanking';
 import { resolveHostelPhotoSrc } from '../lib/hostelPhotos';
+import {
+  buildHostelTelHref,
+  buildHostelWhatsAppHref,
+  formatPublicBedAvailability,
+} from '../lib/socialLinks';
 
 interface PublicPropertyCard {
   id: number;
@@ -41,9 +48,16 @@ interface PublicPropertyCard {
   genderType: 'BOYS' | 'GIRLS' | 'COED';
   amenities: string[];
   photos: string[];
+  contactPhone?: string;
+  socialLinks?: {
+    instagramUrl: string;
+    facebookUrl: string;
+    youtubeUrl: string;
+  };
   description: string;
   totalBeds: number;
   vacantBeds: number;
+  vacantBedsIsTenPlus?: boolean;
   minRent: number;
   maxRent: number;
   avgRating?: number | null;
@@ -545,7 +559,13 @@ export function HostelDirectoryPage() {
                             </span>
                           )}
                           <span className="font-mono text-emerald-700 tabular-nums dark:text-emerald-400">
-                            {pg.vacantBeds} {pg.vacantBeds === 1 ? 'bed' : 'beds'} free
+                            {formatPublicBedAvailability({
+                              vacantBeds: pg.vacantBeds,
+                              totalBeds: pg.totalBeds,
+                              vacantBedsIsTenPlus: pg.vacantBedsIsTenPlus,
+                              isSoftwarePowered: pg.softwareFeatures?.isSoftwarePowered,
+                              style: 'card',
+                            })}
                           </span>
                         </div>
                       </div>
@@ -588,20 +608,60 @@ export function HostelDirectoryPage() {
                         </div>
                       )}
                     </div>
-                    <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-4 dark:border-slate-800">
-                      <div>
-                        <span className="text-[11px] text-slate-500 dark:text-slate-400">Starting from</span>
-                        <p className="font-mono text-base font-bold tabular-nums text-slate-900 dark:text-white">
-                          {pg.minRent > 0 ? `${formatINR(pg.minRent)}/mo` : 'Call for tariff'}
-                        </p>
+                    <div className="mt-4 space-y-3 border-t border-slate-100 pt-4 dark:border-slate-800">
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <span className="text-[11px] text-slate-500 dark:text-slate-400">Starting from</span>
+                          <p className="font-mono text-base font-bold tabular-nums text-slate-900 dark:text-white">
+                            {pg.minRent > 0 ? `${formatINR(pg.minRent)}/mo` : 'Call for tariff'}
+                          </p>
+                        </div>
+                        <Link
+                          to={`/pg/${pg.slug}`}
+                          className="pg-btn-primary min-h-[38px] rounded-xl px-3.5 py-2 text-xs"
+                        >
+                          <span>View Hostel</span>
+                          <ArrowRight className="h-3.5 w-3.5" />
+                        </Link>
                       </div>
-                      <Link
-                        to={`/pg/${pg.slug}`}
-                        className="pg-btn-primary min-h-[38px] rounded-xl px-3.5 py-2 text-xs"
-                      >
-                        <span>View Hostel</span>
-                        <ArrowRight className="h-3.5 w-3.5" />
-                      </Link>
+                      <div className="grid grid-cols-2 gap-2">
+                        {buildHostelWhatsAppHref(pg.contactPhone, pg.name) && !isExternalMessagingDisabled() ? (
+                          <a
+                            href={buildHostelWhatsAppHref(pg.contactPhone, pg.name)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl border border-emerald-600/35 bg-emerald-50/70 px-3 py-1.5 text-xs font-semibold text-[#065F46] hover:bg-emerald-100/80 dark:border-emerald-700/60 dark:bg-emerald-950/40 dark:text-emerald-300"
+                          >
+                            <MessageCircle className="h-3.5 w-3.5 shrink-0" />
+                            <span>WhatsApp</span>
+                          </a>
+                        ) : (
+                          <Link
+                            to={`/pg/${pg.slug}#enquire`}
+                            className="inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl border border-emerald-600/35 bg-emerald-50/70 px-3 py-1.5 text-xs font-semibold text-[#065F46] hover:bg-emerald-100/80 dark:border-emerald-700/60 dark:bg-emerald-950/40 dark:text-emerald-300"
+                          >
+                            <MessageCircle className="h-3.5 w-3.5 shrink-0" />
+                            <span>Enquire</span>
+                          </Link>
+                        )}
+                        {buildHostelTelHref(pg.contactPhone) ? (
+                          <a
+                            href={buildHostelTelHref(pg.contactPhone)}
+                            className="inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                          >
+                            <Phone className="h-3.5 w-3.5 shrink-0" />
+                            <span>Contact</span>
+                          </a>
+                        ) : (
+                          <Link
+                            to={`/pg/${pg.slug}#enquire`}
+                            className="inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                          >
+                            <Phone className="h-3.5 w-3.5 shrink-0" />
+                            <span>Contact</span>
+                          </Link>
+                        )}
+                      </div>
                     </div>
                   </div>
                 </article>
