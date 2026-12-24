@@ -6,11 +6,15 @@ import test from 'node:test';
 import express from 'express';
 import {
   buildArticleJsonLd,
+  buildBreadcrumbJsonLd,
+  buildCollectionPageJsonLd,
   buildFaqPageJsonLd,
   buildOrganizationJsonLd,
+  buildPropertyLodgingJsonLd,
   buildSoftwareApplicationJsonLd,
   buildToolWebAppJsonLd,
 } from '../data/seoSchemas.ts';
+import { buildLlmsFullTxt, buildLlmsTxt } from './llmsTxt.ts';
 import { injectPublicRouteMetadata } from './publicRouteMeta.ts';
 import { HEADING_TRANSLATIONS } from './i18n.ts';
 import { createPublicHtmlRequestHandler } from '../server/publicHtml.ts';
@@ -307,7 +311,120 @@ test('Express public HTML handler serves /tools/electricity-bill-splitter with E
     assert.ok(ogDescMatch[1].includes('Bill Splitter'));
     assert.ok(html.includes('<link rel="canonical"'));
     assert.ok(html.includes('property="og:url"'));
+    assert.ok(html.includes('property="og:image"'));
+    assert.ok(html.includes('/og-pgmantra.png'));
     assert.ok(html.includes('name="twitter:description"'));
+    assert.ok(html.includes('id="pgmantra-ssr-jsonld"'));
+  } finally {
+    await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
+  }
+});
+
+test('buildRobotsTxt allows extended AI agents and llms.txt resources cleanly', () => {
+  const robots = buildRobotsTxt('https://pgmantra.in');
+  for (const agent of [
+    'ChatGPT-User',
+    'Claude-Web',
+    'Applebot-Extended',
+    'Amazonbot',
+    'meta-externalagent',
+  ]) {
+    assert.ok(robots.includes(`User-agent: ${agent}`), `Missing ${agent}`);
+  }
+  assert.ok(robots.includes('Allow: /llms.txt'));
+  assert.ok(robots.includes('Allow: /llms-full.txt'));
+  assert.ok(robots.includes('Allow: /hostels'));
+  assert.ok(robots.includes('Disallow: /login'));
+});
+
+test('buildLlmsTxt and buildLlmsFullTxt expose verified pricing, regional benchmarks, and live public listings', () => {
+  const concise = buildLlmsTxt('https://pgmantra.in');
+  assert.ok(concise.includes('150 free monthly WhatsApp messages'));
+  assert.ok(concise.includes('30-day free trial'));
+  assert.ok(concise.includes('Listing Only'));
+  assert.ok(concise.includes('Listing + Software'));
+  assert.ok(concise.includes('https://pgmantra.in/hostels/vijayawada'));
+  assert.ok(concise.includes('https://pgmantra.in/hostels/guntur'));
+
+  const full = buildLlmsFullTxt('https://pgmantra.in', [
+    {
+      slug: 'sri-sai-boys-guntur',
+      name: 'Sri Sai Boys Hostel',
+      city: 'Guntur',
+      locality: 'Brodipet',
+      genderType: 'BOYS',
+      minRent: 6500,
+      vacantBeds: 4,
+      averageRating: 4.8,
+      reviewCount: 18,
+    },
+  ]);
+  assert.ok(full.includes('Frequently Asked Questions'));
+  assert.ok(full.includes('Sri Sai Boys Hostel'));
+  assert.ok(full.includes('https://pgmantra.in/pg/sri-sai-boys-guntur'));
+  assert.ok(full.includes('Starting ₹6,500/mo'));
+  assert.ok(full.includes('4 beds available'));
+});
+
+test('Dynamic /pg/:slug SSR handler injects LodgingBusiness schema, og:image, and BreadcrumbList', async () => {
+  const app = express();
+  app.get(
+    '*',
+    createPublicHtmlRequestHandler(resolve(process.cwd(), 'index.html'), async (reqPath, baseUrl) => {
+      if (reqPath !== '/pg/sri-sai-boys-guntur') return null;
+      return {
+        overrideMeta: {
+          canonicalPath: '/pg/sri-sai-boys-guntur',
+          title: 'Sri Sai Boys Hostel — Boys PG & Hostel in Brodipet, Guntur | PGMantra',
+          description: 'Verified Boys PG in Brodipet, Guntur. Starting ₹6,500/month.',
+          ogType: 'website',
+          lang: 'en',
+        },
+        jsonLd: [
+          buildPropertyLodgingJsonLd({
+            baseUrl,
+            slug: 'sri-sai-boys-guntur',
+            name: 'Sri Sai Boys Hostel',
+            description: 'Verified Boys PG residence in Brodipet, Guntur.',
+            city: 'Guntur',
+            locality: 'Brodipet',
+            address: '4th Lane Brodipet',
+            genderType: 'Boys PG & Hostel',
+            minRent: 6500,
+            latitude: 16.3067,
+            longitude: 80.4365,
+            amenities: ['WiFi', 'Hot Water'],
+            reviewCount: 18,
+            averageRating: 4.8,
+          }),
+          buildBreadcrumbJsonLd([
+            { name: 'Home', url: `${baseUrl}/` },
+            { name: 'Hostels', url: `${baseUrl}/hostels` },
+          ]),
+          buildCollectionPageJsonLd({
+            name: 'Guntur Hostels',
+            description: 'Directory',
+            url: `${baseUrl}/hostels/guntur`,
+          }),
+        ],
+      };
+    })
+  );
+
+  const server = createServer(app);
+  await new Promise<void>((resolveListen) => server.listen(0, '127.0.0.1', () => resolveListen()));
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    const response = await fetch(`http://127.0.0.1:${address.port}/pg/sri-sai-boys-guntur`);
+    assert.equal(response.status, 200);
+    const html = await response.text();
+    assert.ok(html.includes('Sri Sai Boys Hostel'));
+    assert.ok(html.includes('LodgingBusiness'));
+    assert.ok(html.includes('AggregateRating'));
+    assert.ok(html.includes('GeoCoordinates'));
+    assert.ok(html.includes('BreadcrumbList'));
+    assert.equal((html.match(/id=["']pgmantra-ssr-jsonld["']/gi) ?? []).length, 1);
   } finally {
     await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
   }

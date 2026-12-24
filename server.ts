@@ -1,21 +1,26 @@
 import './src/lib/authTestMode.ts';
 import 'dotenv/config';
 import cookieParser from 'cookie-parser';
-import { and, eq, isNull, ne, sql } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { validateDatabaseTlsConfiguration } from './src/db/connection.ts';
-import { db, createPool, schema } from './src/db/index.ts';
+import { db, createPool } from './src/db/index.ts';
 import { ensureSeeded } from './src/db/seed.ts';
-import { PLATFORM_ORG_SLUG } from './src/lib/platformAuth.ts';
+import { buildLlmsFullTxt, buildLlmsTxt } from './src/lib/llmsTxt.ts';
 import { buildRobotsTxt, buildSitemapXml } from './src/lib/seoSitemap.ts';
 import { getPublicRouteMeta, injectPublicRouteMetadata } from './src/lib/publicRouteMeta.ts';
 import {
   createPublicHtmlRequestHandler,
   resolvePublicOriginFromRequest,
 } from './src/server/publicHtml.ts';
-import { isDemoModeEnabled, validateSessionSecret } from './src/lib/security.ts';
+import {
+  queryPublicPropertiesForSitemap,
+  queryPublicPropertySummariesForLlms,
+  resolveDynamicPublicRouteSeo,
+} from './src/server/publicSeoData.ts';
+import { validateSessionSecret } from './src/lib/security.ts';
 import { isLocalAuthTestMode } from './src/lib/authTestMode.ts';
 import { createRequestIdMiddleware } from './src/middleware/requestId.ts';
 import { apiErrorHandler } from './src/middleware/apiErrorHandler.ts';
@@ -124,32 +129,11 @@ app.use('/api/notification-campaigns', notificationCampaignRouter);
   });
   app.use('/api', apiErrorHandler);
 
-  // SEO sitemap.xml & robots.txt for public landing, tools, blog, city, Telugu, and PG listings
+  // SEO sitemap.xml, robots.txt, and AI llms.txt endpoints for search & generative engines
   app.get('/sitemap.xml', async (req, res) => {
     try {
-      await ensureSeeded();
-      const baseUrl = (process.env.APP_URL || `${req.protocol}://${req.get('host')}` || 'https://pgmantra.in').replace(/\/$/, '');
-      const demoEnabled = isDemoModeEnabled();
-
-      const props = await db
-        .select({ slug: schema.properties.slug, updatedAt: schema.properties.updatedAt })
-        .from(schema.properties)
-        .innerJoin(schema.organizations, eq(schema.properties.organizationId, schema.organizations.id))
-        .where(
-          demoEnabled
-            ? and(
-                eq(schema.properties.isPublic, true),
-                isNull(schema.properties.deletedAt),
-                ne(schema.organizations.slug, PLATFORM_ORG_SLUG)
-              )
-            : and(
-                eq(schema.properties.isPublic, true),
-                isNull(schema.properties.deletedAt),
-                ne(schema.organizations.slug, PLATFORM_ORG_SLUG),
-                ne(schema.organizations.slug, 'sharma-residency')
-              )
-        );
-
+      const baseUrl = resolvePublicOriginFromRequest(req);
+      const props = await queryPublicPropertiesForSitemap();
       res.setHeader('Content-Type', 'application/xml; charset=utf-8');
       res.send(buildSitemapXml(baseUrl, props));
     } catch (err) {
@@ -159,9 +143,28 @@ app.use('/api/notification-campaigns', notificationCampaignRouter);
   });
 
   app.get('/robots.txt', (req, res) => {
-    const baseUrl = (process.env.APP_URL || `${req.protocol}://${req.get('host')}` || 'https://pgmantra.in').replace(/\/$/, '');
+    const baseUrl = resolvePublicOriginFromRequest(req);
     res.type('text/plain; charset=utf-8');
     res.send(buildRobotsTxt(baseUrl));
+  });
+
+  app.get('/llms.txt', (req, res) => {
+    const baseUrl = resolvePublicOriginFromRequest(req);
+    res.type('text/plain; charset=utf-8');
+    res.send(buildLlmsTxt(baseUrl));
+  });
+
+  app.get('/llms-full.txt', async (req, res) => {
+    try {
+      const baseUrl = resolvePublicOriginFromRequest(req);
+      const summaries = await queryPublicPropertySummariesForLlms().catch(() => []);
+      res.type('text/plain; charset=utf-8');
+      res.send(buildLlmsFullTxt(baseUrl, summaries));
+    } catch (err) {
+      logServerError('llms_full.generation_failed', err, { req, res });
+      res.type('text/plain; charset=utf-8');
+      res.send(buildLlmsFullTxt(resolvePublicOriginFromRequest(req)));
+    }
   });
 
   // Vite middleware in dev, static dist in production
@@ -174,11 +177,14 @@ app.use('/api/notification-campaigns', notificationCampaignRouter);
     });
     const devIndexPath = path.resolve(process.cwd(), 'index.html');
     app.get('*', async (req, res, next) => {
-      if (
-        !getPublicRouteMeta(req.path) ||
-        path.posix.extname(req.path) ||
-        req.accepts('html') !== 'html'
-      ) {
+      if (path.posix.extname(req.path) || req.accepts('html') !== 'html') {
+        return next();
+      }
+      const baseUrl = resolvePublicOriginFromRequest(req);
+      const dynamicOptions = req.path.startsWith('/pg/')
+        ? await resolveDynamicPublicRouteSeo(req.path, baseUrl).catch(() => null)
+        : null;
+      if (!dynamicOptions && !getPublicRouteMeta(req.path)) {
         return next();
       }
       try {
@@ -187,7 +193,8 @@ app.use('/api/notification-campaigns', notificationCampaignRouter);
         const html = injectPublicRouteMetadata(
           transformed,
           req.path,
-          resolvePublicOriginFromRequest(req)
+          baseUrl,
+          dynamicOptions ?? undefined
         );
         return res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').send(html);
       } catch (err) {
@@ -200,7 +207,7 @@ app.use('/api/notification-campaigns', notificationCampaignRouter);
     const indexHtmlPath = path.join(distDir, 'index.html');
     if (fs.existsSync(indexHtmlPath)) {
       app.use(express.static(distDir, { index: false }));
-      app.get('*', createPublicHtmlRequestHandler(indexHtmlPath));
+      app.get('*', createPublicHtmlRequestHandler(indexHtmlPath, resolveDynamicPublicRouteSeo));
     } else {
       logServerError('startup.dist_missing', new Error('Frontend dist bundle not found.'));
       app.get('*', (_req, res) => {

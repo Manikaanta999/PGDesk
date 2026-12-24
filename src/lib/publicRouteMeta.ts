@@ -1,4 +1,11 @@
 import { findSeoLocationBySlug } from '../data/seoLocations.ts';
+import {
+  buildArticleJsonLd,
+  buildBreadcrumbJsonLd,
+  buildCollectionPageJsonLd,
+  buildOrganizationJsonLd,
+  buildSoftwareApplicationJsonLd,
+} from '../data/seoSchemas.ts';
 
 export interface PublicRouteMeta {
   canonicalPath: string;
@@ -6,6 +13,12 @@ export interface PublicRouteMeta {
   description: string;
   ogType: 'website' | 'article';
   lang: 'en' | 'te';
+  ogImageUrl?: string;
+}
+
+export interface InjectPublicRouteMetadataOptions {
+  overrideMeta?: PublicRouteMeta | null;
+  jsonLd?: Record<string, unknown> | Array<Record<string, unknown>> | null;
 }
 
 const STATIC_PUBLIC_ROUTE_META: Record<string, PublicRouteMeta> = {
@@ -257,12 +270,112 @@ function upsertHeadTag(
   return headHtml.replace(/<\/head>/i, `  ${replacementTag}\n  </head>`);
 }
 
+function serializeJsonLdForHtml(data: unknown): string {
+  return JSON.stringify(data).replace(/</g, '\\u003c');
+}
+
+function buildDefaultSsrJsonLd(
+  meta: PublicRouteMeta,
+  cleanBase: string,
+  canonicalUrl: string
+): Array<Record<string, unknown>> {
+  const pathKey = meta.canonicalPath;
+  const org = buildOrganizationJsonLd(cleanBase);
+
+  if (pathKey === '/' || pathKey === '/te') {
+    return [org, buildSoftwareApplicationJsonLd(cleanBase)];
+  }
+
+  if (pathKey.startsWith('/blog/')) {
+    return [
+      org,
+      ...buildArticleJsonLd({
+        headline: meta.title,
+        description: meta.description,
+        url: canonicalUrl,
+        dateModified: '2026-12-24',
+        faqs: [],
+      }),
+    ];
+  }
+
+  if (pathKey === '/hostels' || pathKey.startsWith('/hostels/') || pathKey.startsWith('/hostel-management-software-')) {
+    return [
+      org,
+      buildCollectionPageJsonLd({
+        name: meta.title,
+        description: meta.description,
+        url: canonicalUrl,
+      }),
+      buildBreadcrumbJsonLd([
+        { name: 'Home', url: `${cleanBase}/` },
+        ...(pathKey === '/hostels'
+          ? [{ name: 'Hostels Across India', url: canonicalUrl }]
+          : [
+              { name: 'Hostels Across India', url: `${cleanBase}/hostels` },
+              { name: meta.title.split('—')[0].trim(), url: canonicalUrl },
+            ]),
+      ]),
+    ];
+  }
+
+  return [
+    org,
+    {
+      '@context': 'https://schema.org',
+      '@type': 'WebPage',
+      name: meta.title,
+      description: meta.description,
+      url: canonicalUrl,
+      inLanguage: meta.lang === 'te' ? 'te-IN' : 'en-IN',
+      isPartOf: {
+        '@type': 'WebSite',
+        name: 'PGMantra',
+        url: cleanBase,
+      },
+    },
+  ];
+}
+
+function buildAlternateLinksHtml(meta: PublicRouteMeta, cleanBase: string): string {
+  const pathKey = meta.canonicalPath;
+  const pairs: Array<{ hreflang: string; href: string }> = [];
+
+  if (pathKey === '/' || pathKey === '/te') {
+    pairs.push(
+      { hreflang: 'en-IN', href: `${cleanBase}/` },
+      { hreflang: 'te-IN', href: `${cleanBase}/te` },
+      { hreflang: 'x-default', href: `${cleanBase}/` }
+    );
+  } else if (
+    pathKey === '/tools/whatsapp-rent-reminder-generator' ||
+    pathKey === '/te/tools/whatsapp-rent-reminder-generator'
+  ) {
+    pairs.push(
+      { hreflang: 'en-IN', href: `${cleanBase}/tools/whatsapp-rent-reminder-generator` },
+      { hreflang: 'te-IN', href: `${cleanBase}/te/tools/whatsapp-rent-reminder-generator` },
+      { hreflang: 'x-default', href: `${cleanBase}/tools/whatsapp-rent-reminder-generator` }
+    );
+  } else {
+    const selfHref = `${cleanBase}${pathKey === '/' ? '/' : pathKey}`;
+    pairs.push({ hreflang: 'en-IN', href: selfHref });
+  }
+
+  return pairs
+    .map(
+      (p) =>
+        `<link rel="alternate" hreflang="${escapeHtml(p.hreflang)}" href="${escapeHtml(p.href)}" data-pgmantra-ssr-alt="true" />`
+    )
+    .join('\n  ');
+}
+
 export function injectPublicRouteMetadata(
   htmlTemplate: string,
   requestPath: string,
-  baseUrl = 'https://pgmantra.in'
+  baseUrl = 'https://pgmantra.in',
+  options?: InjectPublicRouteMetadataOptions
 ): string {
-  const meta = getPublicRouteMeta(requestPath);
+  const meta = options?.overrideMeta ?? getPublicRouteMeta(requestPath);
   if (!meta) return htmlTemplate;
 
   const cleanBase = baseUrl.replace(/\/+$/, '') || 'https://pgmantra.in';
@@ -271,6 +384,13 @@ export function injectPublicRouteMetadata(
   const safeDescription = escapeHtml(meta.description);
   const safeCanonicalUrl = escapeHtml(canonicalUrl);
   const safeOgType = escapeHtml(meta.ogType);
+  const safeOgLocale = meta.lang === 'te' ? 'te_IN' : 'en_IN';
+  const resolvedImageUrl = meta.ogImageUrl
+    ? /^https?:\/\//i.test(meta.ogImageUrl)
+      ? meta.ogImageUrl
+      : `${cleanBase}${meta.ogImageUrl.startsWith('/') ? meta.ogImageUrl : `/${meta.ogImageUrl}`}`
+    : `${cleanBase}/og-pgmantra.png`;
+  const safeImageUrl = escapeHtml(resolvedImageUrl);
 
   let updatedHtml = htmlTemplate.replace(
     /<html\b([^>]*)\blang="[^"]*"([^>]*)>/i,
@@ -289,6 +409,11 @@ export function injectPublicRouteMetadata(
   );
   updatedHtml = upsertHeadTag(
     updatedHtml,
+    /<meta\b[^>]*\bname=["']robots["'][^>]*\/?>/i,
+    `<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1" />`
+  );
+  updatedHtml = upsertHeadTag(
+    updatedHtml,
     /<link\b[^>]*\brel=["']canonical["'][^>]*\/?>/i,
     `<link rel="canonical" href="${safeCanonicalUrl}" />`
   );
@@ -296,6 +421,11 @@ export function injectPublicRouteMetadata(
     updatedHtml,
     /<meta\b[^>]*\bproperty=["']og:site_name["'][^>]*\/?>/i,
     `<meta property="og:site_name" content="PGMantra" />`
+  );
+  updatedHtml = upsertHeadTag(
+    updatedHtml,
+    /<meta\b[^>]*\bproperty=["']og:locale["'][^>]*\/?>/i,
+    `<meta property="og:locale" content="${safeOgLocale}" />`
   );
   updatedHtml = upsertHeadTag(
     updatedHtml,
@@ -319,6 +449,11 @@ export function injectPublicRouteMetadata(
   );
   updatedHtml = upsertHeadTag(
     updatedHtml,
+    /<meta\b[^>]*\bproperty=["']og:image["'][^>]*\/?>/i,
+    `<meta property="og:image" content="${safeImageUrl}" />`
+  );
+  updatedHtml = upsertHeadTag(
+    updatedHtml,
     /<meta\b[^>]*\bname=["']twitter:card["'][^>]*\/?>/i,
     `<meta name="twitter:card" content="summary_large_image" />`
   );
@@ -331,6 +466,30 @@ export function injectPublicRouteMetadata(
     updatedHtml,
     /<meta\b[^>]*\bname=["']twitter:description["'][^>]*\/?>/i,
     `<meta name="twitter:description" content="${safeDescription}" />`
+  );
+  updatedHtml = upsertHeadTag(
+    updatedHtml,
+    /<meta\b[^>]*\bname=["']twitter:image["'][^>]*\/?>/i,
+    `<meta name="twitter:image" content="${safeImageUrl}" />`
+  );
+
+  // Cleanly replace any prior SSR alternate links & inject route alternates
+  updatedHtml = updatedHtml.replace(
+    /\s*<link\b[^>]*data-pgmantra-ssr-alt=["']true["'][^>]*\/?>/gi,
+    ''
+  );
+  const alternatesBlock = buildAlternateLinksHtml(meta, cleanBase);
+  if (alternatesBlock) {
+    updatedHtml = updatedHtml.replace(/<\/head>/i, `  ${alternatesBlock}\n  </head>`);
+  }
+
+  // Upsert structured JSON-LD for non-JS search & AI crawlers
+  const jsonLdPayload = options?.jsonLd ?? buildDefaultSsrJsonLd(meta, cleanBase, canonicalUrl);
+  const jsonLdScript = `<script id="pgmantra-ssr-jsonld" type="application/ld+json">${serializeJsonLdForHtml(jsonLdPayload)}</script>`;
+  updatedHtml = upsertHeadTag(
+    updatedHtml,
+    /<script\b[^>]*\bid=["']pgmantra-ssr-jsonld["'][^>]*>[\s\S]*?<\/script>/i,
+    jsonLdScript
   );
 
   return updatedHtml;

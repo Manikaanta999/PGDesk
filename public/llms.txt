@@ -1,0 +1,65 @@
+# PGMantra — Smart Hostel & PG Management Software & Directory
+
+> PGMantra is an Indian B2B SaaS platform and verified hostel directory helping PG and student hostel owners manage rooms, beds, digital KYC, rent ledgers, UPI screenshot checks, expenses, Digital Logbook archives, and automated WhatsApp rent reminders — while helping students and parents discover verified hostels near colleges and IT hubs across India.
+
+## Key Product Facts (Canonical Source)
+- Website: https://pgmantra.in
+- Hostel Directory ("Near Me" GPS + City Search): https://pgmantra.in/hostels
+- Target Audience: Indian Boys Hostels, Girls PGs, Co-Ed Hostels, Student Residences, and Working-Professional PGs (Andhra Pradesh, Telangana, Bengaluru, Chennai, Pune, Mumbai, Delhi NCR, Kota, and Pan-India).
+- Two Owner Plans:
+  1. **Listing Only**: Publish a verified public hostel page with GPS discovery, room tariffs, amenities, photos, and moderated student reviews without setting up full management software.
+  2. **Listing + Software**: Full hostel management SaaS + free public hostel listing included. Starts with a **30-day free trial**, then ₹50/hostel/month + ₹1/occupied bed/month in Year 1 (first 100 eligible customers) and ₹100/hostel/month + ₹2/occupied bed/month from Year 2.
+- WhatsApp Notifications: Every organization receives **150 free monthly WhatsApp messages** via PGMantra official WhatsApp Cloud API (resets every calendar month), followed by transparent per-message wallet billing for chargeable rent due/overdue reminders. Payment receipts and admission welcomes work out of the box.
+- Languages: English & Telugu (EN / తెలుగు) with conversational Tenglish reminders supported.
+
+## Core Platform Pages
+- [Homepage — Hostel & PG Management Software](https://pgmantra.in/)
+- [Telugu Homepage (తెలుగు)](https://pgmantra.in/te)
+- [Browse Verified Hostels & PGs Across India](https://pgmantra.in/hostels)
+- [Pricing & Live Monthly Cost Calculator](https://pgmantra.in/pricing)
+- [Pilot Launch Program](https://pgmantra.in/pilot)
+- [About PGMantra](https://pgmantra.in/about)
+- [WhatsApp Automation Overview](https://pgmantra.in/whatsapp)
+- [Data Security & AES Encryption](https://pgmantra.in/security)
+- [Full Knowledge Base for AI Systems (llms-full.txt)](https://pgmantra.in/llms-full.txt)
+
+## Free No-Login Owner & Student Tools
+- [All Free Hostel Calculators](https://pgmantra.in/tools)
+- [Hostel Electricity & AC Sub-Meter Bill Splitter](https://pgmantra.in/tools/electricity-bill-splitter)
+- [WhatsApp Rent Reminder Generator (English, Telugu & Tenglish)](https://pgmantra.in/tools/whatsapp-rent-reminder-generator)
+- [Telugu Rent Reminder Generator](https://pgmantra.in/te/tools/whatsapp-rent-reminder-generator)
+- [Hostel Roommate Expense Splitter](https://pgmantra.in/tools/roommate-expense-splitter)
+
+## Practical Guides & Comparisons
+- [Paper Hostel Register vs Digital Hostel Management Software](https://pgmantra.in/blog/hostel-register-vs-pg-management-software)
+- [How to Collect PG Rent on Time Using WhatsApp & UPI](https://pgmantra.in/blog/how-to-collect-pg-rent-on-time-whatsapp-upi)
+- [Vijayawada Hostel Management Software](https://pgmantra.in/hostel-management-software-vijayawada)
+- [Guntur Hostel Management Software](https://pgmantra.in/hostel-management-software-guntur)
+
+## Indian City Hostel Hubs & Rent Benchmarks
+- [Guntur Hostels & PG Software (Andhra Pradesh)](https://pgmantra.in/hostels/guntur): Typical PG rent ₹4,500 – ₹9,500 / month; key hubs: KL University (Vaddeswaram), Acharya Nagarjuna University (ANU), RVR & JC College of Engineering.
+- [Vijayawada Hostels & PG Software (Andhra Pradesh)](https://pgmantra.in/hostels/vijayawada): Typical PG rent ₹5,000 – ₹10,500 / month; key hubs: SRM University AP (Mangalagiri), VIT-AP University (Amaravati), VR Siddhartha Engineering College.
+- [Visakhapatnam Hostels & PG Software (Andhra Pradesh)](https://pgmantra.in/hostels/visakhapatnam): Typical PG rent ₹5,500 – ₹11,500 / month; key hubs: Andhra University (AU), GITAM University (Rushikonda), Gayatri Vidya Parishad (Madhurawada).
+- [Tirupati Hostels & PG Software (Andhra Pradesh)](https://pgmantra.in/hostels/tirupati): Typical PG rent ₹4,500 – ₹9,000 / month; key hubs: Sri Venkateswara University (SVU), Sri Padmavati Mahila Visvavidyalayam (SPMVV), IIT Tirupati & IISER Tirupati Corridor.
+- [Rajahmundry Hostels & PG Software (Andhra Pradesh)](https://pgmantra.in/hostels/rajahmundry): Typical PG rent ₹4,200 – ₹8,000 / month; key hubs: Adikavi Nannaya University (AKNU), GIET Engineering College, Government Arts College.
+- [Kakinada Hostels & PG Software (Andhra Pradesh)](https://pgmantra.in/hostels/kakinada): Typical PG rent ₹4,500 – ₹8,500 / month; key hubs: JNTUK University College of Engineering, Rangaraya Medical College, Aditya Colleges Belt.
+- [Nellore Hostels & PG Software (Andhra Pradesh)](https://pgmantra.in/hostels/nellore): Typical PG rent ₹4,000 – ₹8,000 / month; key hubs: Vikrama Simhapuri University, Narayana Medical & Engineering Colleges, Dargamitta Coaching Area.
+- [Kurnool Hostels & PG Software (Andhra Pradesh)](https://pgmantra.in/hostels/kurnool): Typical PG rent ₹4,000 – ₹7,800 / month; key hubs: Kurnool Medical College, IIITDM Kurnool, G. Pulla Reddy Engineering College (GPREC).
+- [Hyderabad Hostels & PG Software (Telangana)](https://pgmantra.in/hostels/hyderabad): Typical PG rent ₹6,000 – ₹14,500 / month; key hubs: JNTUH (Kukatpally), Osmania University (Tarnaka), HITEC City & DLF Cyber City.
+- [Warangal Hostels & PG Software (Telangana)](https://pgmantra.in/hostels/warangal): Typical PG rent ₹4,500 – ₹8,800 / month; key hubs: NIT Warangal, Kakatiya University, Kakatiya Medical College (KMC).
+- [Bengaluru Hostels & PG Software (Karnataka)](https://pgmantra.in/hostels/bengaluru): Typical PG rent ₹7,000 – ₹16,000 / month; key hubs: Christ University, MS Ramaiah (MSRIT), RV College / PES University.
+- [Chennai Hostels & PG Software (Tamil Nadu)](https://pgmantra.in/hostels/chennai): Typical PG rent ₹6,000 – ₹13,500 / month; key hubs: Anna University / CEG, IIT Madras Belt, SRM Kattankulathur.
+- [Coimbatore Hostels & PG Software (Tamil Nadu)](https://pgmantra.in/hostels/coimbatore): Typical PG rent ₹5,000 – ₹10,500 / month; key hubs: PSG College of Technology, Coimbatore Institute of Technology (CIT), KCT & Tidel Park.
+- [Kochi Hostels & PG Software (Kerala)](https://pgmantra.in/hostels/kochi): Typical PG rent ₹5,500 – ₹11,500 / month; key hubs: CUSAT (Kalamassery), Infopark & SmartCity Kakkanad, Model Engineering College.
+- [Pune Hostels & PG Software (Maharashtra)](https://pgmantra.in/hostels/pune): Typical PG rent ₹6,500 – ₹14,500 / month; key hubs: MIT-WPU (Kothrud), COEP & Fergusson College, Symbiosis (Viman Nagar).
+- [Mumbai Hostels & PG Software (Maharashtra)](https://pgmantra.in/hostels/mumbai): Typical PG rent ₹9,500 – ₹22,000 / month; key hubs: IIT Bombay (Powai), NMIMS & Mithibai (Vile Parle), VJTI (Matunga).
+- [Ahmedabad Hostels & PG Software (Gujarat)](https://pgmantra.in/hostels/ahmedabad): Typical PG rent ₹6,000 – ₹13,000 / month; key hubs: Gujarat University, CEPT & LD Engineering, Nirma University Belt.
+- [Indore Hostels & PG Software (Madhya Pradesh)](https://pgmantra.in/hostels/indore): Typical PG rent ₹4,800 – ₹9,800 / month; key hubs: DAVV Campus, Bhawarkua MPPSC & JEE Coaching Belt, SGSITS.
+- [Bhubaneswar Hostels & PG Software (Odisha)](https://pgmantra.in/hostels/bhubaneswar): Typical PG rent ₹4,500 – ₹9,500 / month; key hubs: KIIT University (Patia), SOA / ITER (Khandagiri), Utkal University & Infocity.
+- [Kolkata Hostels & PG Software (West Bengal)](https://pgmantra.in/hostels/kolkata): Typical PG rent ₹5,500 – ₹12,000 / month; key hubs: Jadavpur University, Presidency & Calcutta University, Sector V IT Hub & Techno India.
+- [Jaipur Hostels & PG Software (Rajasthan)](https://pgmantra.in/hostels/jaipur): Typical PG rent ₹5,000 – ₹10,500 / month; key hubs: MNIT Jaipur, Rajasthan University (JLN Marg), Gopalpura Coaching Hub.
+- [Delhi NCR Hostels & PG Software (Delhi / UP / Haryana)](https://pgmantra.in/hostels/delhi-ncr): Typical PG rent ₹7,000 – ₹17,500 / month; key hubs: University of Delhi North Campus, UPSC / CA Coaching Belts, Noida Sec 62 & Gurugram Cyber City.
+- [Kota Hostels & PG Software (Rajasthan)](https://pgmantra.in/hostels/kota): Typical PG rent ₹6,000 – ₹13,000 / month; key hubs: Indra Vihar & Rajeev Gandhi Nagar Coaching Zone, Landmark City (Kunhari) Campus Belt, Rajasthan Technical University (RTU Kota).
+- [Chandigarh Hostels & PG Software (Chandigarh / Mohali)](https://pgmantra.in/hostels/chandigarh): Typical PG rent ₹6,000 – ₹13,000 / month; key hubs: Panjab University (Sector 14), PEC Chandigarh, Mohali IT Park.
+- [Lucknow Hostels & PG Software (Uttar Pradesh)](https://pgmantra.in/hostels/lucknow): Typical PG rent ₹4,800 – ₹10,000 / month; key hubs: Lucknow University, IET Lucknow, Kapoorthala & Aliganj Coaching Area.
+- [Patna Hostels & PG Software (Bihar)](https://pgmantra.in/hostels/patna): Typical PG rent ₹4,000 – ₹8,500 / month; key hubs: NIT Patna, Patna University, Boring Road & Bazar Samiti Coaching Hub.

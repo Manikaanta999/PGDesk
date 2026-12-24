@@ -87,9 +87,14 @@ export function buildRobotsTxt(baseUrl = 'https://pgmantra.in'): string {
     'Bingbot',
     'OAI-SearchBot',
     'GPTBot',
+    'ChatGPT-User',
     'ClaudeBot',
+    'Claude-Web',
     'PerplexityBot',
     'Google-Extended',
+    'Applebot-Extended',
+    'Amazonbot',
+    'meta-externalagent',
     '*',
   ];
 
@@ -97,6 +102,8 @@ export function buildRobotsTxt(baseUrl = 'https://pgmantra.in'): string {
     [
       `User-agent: ${agent}`,
       'Allow: /',
+      'Allow: /llms.txt',
+      'Allow: /llms-full.txt',
       'Allow: /about',
       'Allow: /security',
       'Allow: /whatsapp',
@@ -110,6 +117,7 @@ export function buildRobotsTxt(baseUrl = 'https://pgmantra.in'): string {
       'Allow: /partners',
       'Allow: /te',
       'Allow: /te/',
+      'Allow: /hostels',
       'Allow: /hostels/',
       'Allow: /hostel-management-software-vijayawada',
       'Allow: /hostel-management-software-guntur',
@@ -117,6 +125,9 @@ export function buildRobotsTxt(baseUrl = 'https://pgmantra.in'): string {
       'Disallow: /dashboard',
       'Disallow: /tenant',
       'Disallow: /platform-admin',
+      'Disallow: /login',
+      'Disallow: /set-password',
+      'Disallow: /accept-invitation',
       'Disallow: /api',
     ].join('\n')
   );

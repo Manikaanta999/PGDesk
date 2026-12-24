@@ -94,12 +94,15 @@ export function SeoHead({
         ? window.location.origin.replace(/\/$/, '')
         : 'https://pgmantra.in';
 
+    const ogImageUrl = `${origin}/og-pgmantra.png`;
     upsertMetaTag('name', 'description', description);
     upsertMetaTag('name', 'robots', robots);
     upsertMetaTag('property', 'og:site_name', 'PGMantra');
+    upsertMetaTag('property', 'og:locale', lang === 'te' ? 'te_IN' : 'en_IN');
     upsertMetaTag('property', 'og:title', title);
     upsertMetaTag('property', 'og:description', description);
     upsertMetaTag('property', 'og:type', ogType);
+    upsertMetaTag('property', 'og:image', ogImageUrl);
     if (canonicalUrl) {
       upsertMetaTag('property', 'og:url', canonicalUrl);
       upsertCanonical(canonicalUrl);
@@ -107,6 +110,7 @@ export function SeoHead({
     upsertMetaTag('name', 'twitter:card', 'summary_large_image');
     upsertMetaTag('name', 'twitter:title', title);
     upsertMetaTag('name', 'twitter:description', description);
+    upsertMetaTag('name', 'twitter:image', ogImageUrl);
 
     const addedAlternates: HTMLLinkElement[] = [];
     if (document.head && serializedAlternates) {
@@ -132,6 +136,7 @@ export function SeoHead({
 
     let injectedScriptId: string | null = null;
     if (jsonLdId && serializedJsonLd && document.head) {
+      safeRemoveElement(document.getElementById('pgmantra-ssr-jsonld'));
       safeRemoveElement(document.getElementById(jsonLdId));
       const script = document.createElement('script');
       script.id = jsonLdId;
