@@ -29,6 +29,7 @@ import {
 } from './authorization.ts';
 import { logAudit, recordAuditTx } from '../audit.ts';
 import { geocodeIndianPlace } from '../geocoding.ts';
+import { mergeRoomPricing, summarizeRoomsByType } from '../../lib/geoRanking.ts';
 import {
   mergePhotosAndVideos,
   resolveExternalVideoEmbed,
@@ -240,10 +241,15 @@ propertiesRouter.get('/', requireAuth, requireRole('OWNER', 'MANAGER'), async (r
       const pBeds = allBeds.filter((b) => b.propertyId === p.id);
       const pRooms = allRooms.filter((r) => r.propertyId === p.id);
       const split = splitPropertyMedia(Array.isArray(p.photos) ? p.photos : [], mediaMetaMap, false);
+      const pricing = mergeRoomPricing(
+        summarizeRoomsByType(pRooms, pBeds),
+        Array.isArray(p.roomPricingSummary) ? p.roomPricingSummary : []
+      );
       return {
         ...p,
         photos: split.photos,
         videos: split.videos,
+        roomSummary: pricing.roomSummary,
         stats: {
           totalRooms: pRooms.length,
           totalBeds: pBeds.length,
@@ -382,8 +388,8 @@ export function createPropertyWriteHandlers(deps: PropertyAttachmentDeps = {}) {
             nearbyLandmarks: parsed.data.nearbyLandmarks ?? [],
             roomPricingSummary: parsed.data.roomPricingSummary ?? [],
             genderType: parsed.data.genderType,
-            amenities: parsed.data.amenities,
-            rules: parsed.data.rules,
+            amenities: Array.from(new Set(parsed.data.amenities.map((s) => s.trim()).filter(Boolean))),
+            rules: Array.from(new Set(parsed.data.rules.map((s) => s.trim()).filter(Boolean))),
             photos: combinedMedia,
             contactName: parsed.data.contactName,
             contactPhone: parsed.data.contactPhone.replace(/\D/g, '').slice(-10),
@@ -463,6 +469,16 @@ export function createPropertyWriteHandlers(deps: PropertyAttachmentDeps = {}) {
       delete updatePayload.videos;
       if (parsed.data.contactPhone) {
         updatePayload.contactPhone = parsed.data.contactPhone.replace(/\D/g, '').slice(-10);
+      }
+      if (parsed.data.amenities !== undefined) {
+        updatePayload.amenities = Array.from(
+          new Set(parsed.data.amenities.map((s) => s.trim()).filter(Boolean))
+        );
+      }
+      if (parsed.data.rules !== undefined) {
+        updatePayload.rules = Array.from(
+          new Set(parsed.data.rules.map((s) => s.trim()).filter(Boolean))
+        );
       }
 
       const needsAutoGeocode =

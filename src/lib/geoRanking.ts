@@ -479,36 +479,126 @@ export function computeSoftwareBadges(org?: {
   };
 }
 
+export interface NormalizedRoomSummaryItem {
+  roomType: string;
+  minRent: number;
+  rentPerBed: number;
+  acAvailable: boolean;
+  isAc: boolean;
+  hasNonAc: boolean;
+  vacantBeds: number;
+  totalBeds: number;
+}
+
+export function summarizeRoomsByType(
+  rooms: ReadonlyArray<{
+    id: number;
+    roomType: string;
+    rentPerBed: number;
+    isAc: boolean;
+  }>,
+  beds: ReadonlyArray<{
+    roomId: number;
+    status: string;
+  }>
+): Array<{
+  roomType: string;
+  rentPerBed: number;
+  isAc: boolean;
+  hasNonAc: boolean;
+  vacantBeds: number;
+  totalBeds: number;
+}> {
+  const byType = new Map<
+    string,
+    {
+      roomType: string;
+      rentPerBed: number;
+      isAc: boolean;
+      hasNonAc: boolean;
+      vacantBeds: number;
+      totalBeds: number;
+    }
+  >();
+
+  for (const r of rooms) {
+    const rBeds = beds.filter((b) => b.roomId === r.id);
+    const rVacant = rBeds.filter((b) => b.status === 'VACANT').length;
+    const prev = byType.get(r.roomType);
+    if (!prev) {
+      byType.set(r.roomType, {
+        roomType: r.roomType,
+        rentPerBed: r.rentPerBed,
+        isAc: Boolean(r.isAc),
+        hasNonAc: !r.isAc,
+        vacantBeds: rVacant,
+        totalBeds: rBeds.length,
+      });
+    } else {
+      prev.rentPerBed = Math.min(prev.rentPerBed, r.rentPerBed);
+      prev.isAc = prev.isAc || Boolean(r.isAc);
+      prev.hasNonAc = prev.hasNonAc || !r.isAc;
+      prev.vacantBeds += rVacant;
+      prev.totalBeds += rBeds.length;
+    }
+  }
+
+  return Array.from(byType.values());
+}
+
 export function mergeRoomPricing(
   inventoryRooms: ReadonlyArray<{
     roomType: string;
     rentPerBed: number;
     isAc: boolean;
+    hasNonAc?: boolean;
     vacantBeds: number;
     totalBeds: number;
   }>,
   manualPricingSummary: ReadonlyArray<RoomPricingSummaryItem> = []
 ) {
   if (inventoryRooms.length > 0) {
-    const rents = inventoryRooms.map((r) => r.rentPerBed).filter((r) => r > 0);
+    const normalizedInventory: NormalizedRoomSummaryItem[] = inventoryRooms.map((r) => {
+      const rent = Math.max(0, Math.round(r.rentPerBed));
+      const ac = Boolean(r.isAc);
+      return {
+        roomType: r.roomType,
+        minRent: rent,
+        rentPerBed: rent,
+        acAvailable: ac,
+        isAc: ac,
+        hasNonAc: r.hasNonAc ?? !ac,
+        vacantBeds: r.vacantBeds,
+        totalBeds: r.totalBeds,
+      };
+    });
+    const rents = normalizedInventory.map((r) => r.minRent).filter((r) => r > 0);
     return {
       minRent: rents.length ? Math.min(...rents) : 0,
       maxRent: rents.length ? Math.max(...rents) : 0,
-      totalBeds: inventoryRooms.reduce((acc, r) => acc + r.totalBeds, 0),
-      vacantBeds: inventoryRooms.reduce((acc, r) => acc + r.vacantBeds, 0),
-      roomSummary: inventoryRooms,
+      totalBeds: normalizedInventory.reduce((acc, r) => acc + r.totalBeds, 0),
+      vacantBeds: normalizedInventory.reduce((acc, r) => acc + r.vacantBeds, 0),
+      roomSummary: normalizedInventory,
     };
   }
 
-  const normalizedManual = manualPricingSummary
+  const normalizedManual: NormalizedRoomSummaryItem[] = manualPricingSummary
     .filter((item) => Number.isFinite(item.monthlyRent) && item.monthlyRent > 0)
-    .map((item) => ({
-      roomType: item.sharingType,
-      minRent: Math.round(item.monthlyRent),
-      vacantBeds: Math.max(0, Math.round(item.vacantBeds ?? 0)),
-      totalBeds: Math.max(0, Math.round(item.vacantBeds ?? 0)),
-      acAvailable: Boolean(item.acAvailable),
-    }));
+    .map((item) => {
+      const rent = Math.round(item.monthlyRent);
+      const ac = Boolean(item.acAvailable);
+      const bedsCount = Math.max(0, Math.round(item.vacantBeds ?? 0));
+      return {
+        roomType: item.sharingType,
+        minRent: rent,
+        rentPerBed: rent,
+        acAvailable: ac,
+        isAc: ac,
+        hasNonAc: !ac,
+        vacantBeds: bedsCount,
+        totalBeds: bedsCount,
+      };
+    });
   const rents = normalizedManual.map((item) => item.minRent);
   return {
     minRent: rents.length ? Math.min(...rents) : 0,

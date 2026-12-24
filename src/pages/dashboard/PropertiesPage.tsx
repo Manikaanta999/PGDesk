@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
+import { HostelAmenitiesRulesEditor } from '../../components/properties/HostelAmenitiesRulesEditor';
 import { HostelMediaEditor } from '../../components/properties/HostelMediaEditor';
 import { AccessibleModal } from '../../components/ui/AccessibleModal';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
@@ -63,8 +64,20 @@ interface PropertyItem {
   contactName: string;
   contactPhone: string;
   description: string;
+  amenities?: string[];
+  rules?: string[];
   photos?: string[];
   videos?: string[];
+  roomSummary?: Array<{
+    roomType: string;
+    minRent?: number;
+    rentPerBed?: number;
+    acAvailable?: boolean;
+    isAc?: boolean;
+    hasNonAc?: boolean;
+    vacantBeds: number;
+    totalBeds: number;
+  }>;
   isPublic: boolean;
   recordStatus?: 'ACTIVE' | 'ARCHIVED';
   automationEnabled: boolean;
@@ -181,6 +194,8 @@ export function PropertiesPage() {
     billingMode: 'FIXED_1ST' as 'FIXED_1ST' | 'JOIN_DATE',
     billingDay: 1,
     description: '',
+    amenities: ['High-Speed Wi-Fi', 'Housekeeping', 'CCTV Security', 'Power Backup'] as string[],
+    rules: ['30-day prior move-out notice required.'] as string[],
     photos: [] as string[],
     videos: [] as string[],
   });
@@ -205,6 +220,8 @@ export function PropertiesPage() {
     billingDay: 1,
     isPublic: true,
     description: '',
+    amenities: [] as string[],
+    rules: [] as string[],
     photos: [] as string[],
     videos: [] as string[],
   });
@@ -320,6 +337,8 @@ export function PropertiesPage() {
       billingDay: p.billingDay,
       isPublic: p.isPublic,
       description: p.description || '',
+      amenities: Array.isArray(p.amenities) ? p.amenities : [],
+      rules: Array.isArray(p.rules) ? p.rules : [],
       photos: Array.isArray(p.photos) ? p.photos : [],
       videos: Array.isArray(p.videos) ? p.videos : [],
     });
@@ -403,6 +422,8 @@ export function PropertiesPage() {
           billingDay: editPropForm.billingDay,
           isPublic: editPropForm.isPublic,
           description: editPropForm.description,
+          amenities: editPropForm.amenities,
+          rules: editPropForm.rules,
           photos: editPropForm.photos,
           videos: editPropForm.videos,
         }),
@@ -525,8 +546,8 @@ export function PropertiesPage() {
           description: propForm.description,
           photos: propForm.photos,
           videos: propForm.videos,
-          amenities: ['High-Speed Wi-Fi', 'Housekeeping', 'CCTV Security', 'Power Backup'],
-          rules: ['30-day prior move-out notice required.'],
+          amenities: propForm.amenities,
+          rules: propForm.rules,
         }),
       });
       showToast(`Hostel "${res.property.name}" created`);
@@ -1505,7 +1526,7 @@ export function PropertiesPage() {
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium">2-Sharing Public Tariff (INR, optional)</label>
+                <label className="block text-xs font-medium">2-Sharing Public Tariff (INR, fallback)</label>
                 <input
                   type="number"
                   min={500}
@@ -1517,7 +1538,7 @@ export function PropertiesPage() {
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium">3-Sharing Public Tariff (INR, optional)</label>
+                <label className="block text-xs font-medium">3-Sharing Public Tariff (INR, fallback)</label>
                 <input
                   type="number"
                   min={500}
@@ -1528,6 +1549,78 @@ export function PropertiesPage() {
                   className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-sm dark:border-slate-700 dark:bg-slate-950"
                 />
               </div>
+
+              {/* Room Shares & Availability Preview (live from Rooms & Beds) */}
+              <div className="sm:col-span-2 rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-950/60">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      <BedDouble className="h-3.5 w-3.5 text-[#10B981]" />
+                      Room Shares &amp; Availability (Shown on Public Page)
+                    </span>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Live room pricing overrides fallback tariffs above whenever rooms are added.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const targetId = editingProp.id;
+                      setActivePropId(targetId);
+                      setEditingProp(null);
+                      setTimeout(() => {
+                        document.getElementById('bed-map')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                      }, 80);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-600/40 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-[#065F46] hover:bg-emerald-100 dark:border-emerald-800/60 dark:bg-emerald-950/50 dark:text-emerald-300"
+                  >
+                    <span>Manage Rooms &amp; Beds →</span>
+                  </button>
+                </div>
+                {Array.isArray(editingProp.roomSummary) && editingProp.roomSummary.length > 0 ? (
+                  <div className="mt-2.5 grid gap-2 sm:grid-cols-2">
+                    {editingProp.roomSummary.map((r) => {
+                      const rentVal = r.minRent ?? r.rentPerBed ?? 0;
+                      const hasAc = Boolean(r.acAvailable ?? r.isAc);
+                      const hasNonAc = r.hasNonAc ?? !hasAc;
+                      const acText = hasAc && hasNonAc ? 'AC & Non-AC' : hasAc ? 'AC' : 'Non-AC';
+                      return (
+                        <div
+                          key={r.roomType}
+                          className="flex items-center justify-between rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-900"
+                        >
+                          <div>
+                            <p className="font-semibold text-slate-900 dark:text-white">
+                              {r.roomType.charAt(0) + r.roomType.slice(1).toLowerCase()} Sharing
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                              {acText} · {r.vacantBeds}/{r.totalBeds} free
+                            </p>
+                          </div>
+                          <span className="font-mono font-bold text-[#065F46] dark:text-emerald-400">
+                            {rentVal > 0 ? `₹${rentVal.toLocaleString('en-IN')}` : '—'}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+                    No rooms added yet. Click &quot;Manage Rooms &amp; Beds →&quot; to add floors, rooms &amp; beds, or set fallback tariffs above.
+                  </p>
+                )}
+              </div>
+
+              <HostelAmenitiesRulesEditor
+                amenities={editPropForm.amenities}
+                rules={editPropForm.rules}
+                onAmenitiesChange={(nextAmenities) =>
+                  setEditPropForm((prev) => ({ ...prev, amenities: nextAmenities }))
+                }
+                onRulesChange={(nextRules) =>
+                  setEditPropForm((prev) => ({ ...prev, rules: nextRules }))
+                }
+              />
               <div className="sm:col-span-2 rounded-lg border border-slate-200/80 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/60">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-semibold">GPS Location Pin (Near Me Search)</span>
@@ -1960,6 +2053,16 @@ export function PropertiesPage() {
                 }
                 onNotify={showToast}
                 isPublicListing={false}
+              />
+              <HostelAmenitiesRulesEditor
+                amenities={propForm.amenities}
+                rules={propForm.rules}
+                onAmenitiesChange={(nextAmenities) =>
+                  setPropForm((prev) => ({ ...prev, amenities: nextAmenities }))
+                }
+                onRulesChange={(nextRules) =>
+                  setPropForm((prev) => ({ ...prev, rules: nextRules }))
+                }
               />
               <div className="sm:col-span-2">
                 <label className="block text-xs font-medium">Description (Optional)</label>

@@ -10,6 +10,7 @@ import {
   mergeRoomPricing,
   resolvePropertyCoordinates,
   sortPublicListings,
+  summarizeRoomsByType,
 } from '../lib/geoRanking.ts';
 import { geocodeIndianPlace } from './geocoding.ts';
 import { MAX_VIDEO_BYTES, validateFileMetadata } from '../lib/fileValidation.ts';
@@ -320,4 +321,49 @@ test('Hostel photos and walkthrough videos (upload + external YouTube/Reel/Drive
   assert.equal(completeReadiness.hasVideo, true);
   assert.equal(completeReadiness.hasExactPin, true);
   assert.equal(completeReadiness.readyScore, 4);
+});
+
+test('summarizeRoomsByType + mergeRoomPricing prevent From ₹0 bug and distinguish AC vs Non-AC vs AC & Non-AC', () => {
+  // Exact Room 101 DORM scenario at ₹6,000 (2 vacant / 4 total, Non-AC)
+  const dormSummary = summarizeRoomsByType(
+    [{ id: 101, roomType: 'DORM', rentPerBed: 6000, isAc: false }],
+    [
+      { roomId: 101, status: 'OCCUPIED' },
+      { roomId: 101, status: 'OCCUPIED' },
+      { roomId: 101, status: 'VACANT' },
+      { roomId: 101, status: 'VACANT' },
+    ]
+  );
+  const dormMerged = mergeRoomPricing(dormSummary, []);
+  assert.equal(dormMerged.minRent, 6000);
+  assert.equal(dormMerged.roomSummary.length, 1);
+  assert.equal(dormMerged.roomSummary[0].minRent, 6000);
+  assert.equal(dormMerged.roomSummary[0].rentPerBed, 6000);
+  assert.equal(dormMerged.roomSummary[0].acAvailable, false);
+  assert.equal(dormMerged.roomSummary[0].hasNonAc, true);
+  assert.equal(dormMerged.roomSummary[0].vacantBeds, 2);
+  assert.equal(dormMerged.roomSummary[0].totalBeds, 4);
+
+  // AC-only Single + Mixed AC/Non-AC Double
+  const mixedSummary = summarizeRoomsByType(
+    [
+      { id: 1, roomType: 'SINGLE', rentPerBed: 9000, isAc: true },
+      { id: 2, roomType: 'DOUBLE', rentPerBed: 8500, isAc: true },
+      { id: 3, roomType: 'DOUBLE', rentPerBed: 7000, isAc: false },
+    ],
+    [
+      { roomId: 1, status: 'VACANT' },
+      { roomId: 2, status: 'OCCUPIED' },
+      { roomId: 3, status: 'VACANT' },
+    ]
+  );
+  const mixedMerged = mergeRoomPricing(mixedSummary, []);
+  const singleRow = mixedMerged.roomSummary.find((r) => r.roomType === 'SINGLE');
+  const doubleRow = mixedMerged.roomSummary.find((r) => r.roomType === 'DOUBLE');
+  assert.equal(singleRow?.minRent, 9000);
+  assert.equal(singleRow?.acAvailable, true);
+  assert.equal(singleRow?.hasNonAc, false);
+  assert.equal(doubleRow?.minRent, 7000);
+  assert.equal(doubleRow?.acAvailable, true);
+  assert.equal(doubleRow?.hasNonAc, true);
 });

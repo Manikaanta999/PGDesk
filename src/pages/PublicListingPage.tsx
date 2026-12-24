@@ -25,10 +25,13 @@ import { resolveHostelPhotoSrc } from '../lib/hostelPhotos';
 
 interface RoomSummary {
   roomType: string;
-  minRent: number;
+  minRent?: number;
+  rentPerBed?: number;
   vacantBeds: number;
   totalBeds: number;
-  acAvailable: boolean;
+  acAvailable?: boolean;
+  isAc?: boolean;
+  hasNonAc?: boolean;
 }
 
 interface PropertyReviewItem {
@@ -423,22 +426,39 @@ export function PublicListingPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {property.roomSummary.map((r) => (
-                      <tr key={r.roomType}>
-                        <td className="px-4 py-3 font-medium text-slate-900 dark:text-slate-100">
-                          {r.roomType.charAt(0) + r.roomType.slice(1).toLowerCase()} Sharing
-                        </td>
-                        <td className="px-4 py-3 text-slate-600 dark:text-slate-400">
-                          {r.acAvailable ? 'AC & Non-AC' : 'Non-AC'}
-                        </td>
-                        <td className="px-4 py-3 text-right font-mono font-semibold tabular-nums">
-                          From {formatINR(r.minRent)}
-                        </td>
-                        <td className="px-4 py-3 text-right font-mono tabular-nums text-[#065F46] dark:text-emerald-400">
-                          {r.vacantBeds} / {r.totalBeds}
+                    {property.roomSummary.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={4}
+                          className="px-4 py-5 text-center text-sm text-slate-500 dark:text-slate-400"
+                        >
+                          Call or send an enquiry to confirm room sharing &amp; current tariff.
                         </td>
                       </tr>
-                    ))}
+                    ) : (
+                      property.roomSummary.map((r) => {
+                        const rowRent = r.minRent ?? r.rentPerBed ?? 0;
+                        const hasAc = Boolean(r.acAvailable ?? r.isAc);
+                        const hasNonAc = r.hasNonAc ?? !hasAc;
+                        const acLabel = hasAc && hasNonAc ? 'AC & Non-AC' : hasAc ? 'AC' : 'Non-AC';
+                        return (
+                          <tr key={r.roomType}>
+                            <td className="px-4 py-3 font-medium text-slate-900 dark:text-slate-100">
+                              {r.roomType.charAt(0) + r.roomType.slice(1).toLowerCase()} Sharing
+                            </td>
+                            <td className="px-4 py-3 text-slate-600 dark:text-slate-400">
+                              {acLabel}
+                            </td>
+                            <td className="px-4 py-3 text-right font-mono font-semibold tabular-nums">
+                              {rowRent > 0 ? `From ${formatINR(rowRent)}` : 'Call for tariff'}
+                            </td>
+                            <td className="px-4 py-3 text-right font-mono tabular-nums text-[#065F46] dark:text-emerald-400">
+                              {r.vacantBeds} / {r.totalBeds}
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -448,17 +468,23 @@ export function PublicListingPage() {
               <h2 className="font-display text-xl font-semibold text-slate-900 dark:text-white">
                 Included Amenities
               </h2>
-              <div className="mt-3 grid gap-2.5 sm:grid-cols-2">
-                {property.amenities.map((a) => (
-                  <div
-                    key={a}
-                    className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-700 dark:border-slate-800 dark:bg-[#080F1E] dark:text-slate-300"
-                  >
-                    <CheckCircle2 className="h-4 w-4 shrink-0 text-[#10B981]" />
-                    <span>{a}</span>
-                  </div>
-                ))}
-              </div>
+              {property.amenities.length === 0 ? (
+                <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">
+                  Contact hostel management to confirm included amenities.
+                </p>
+              ) : (
+                <div className="mt-3 grid gap-2.5 sm:grid-cols-2">
+                  {property.amenities.map((a) => (
+                    <div
+                      key={a}
+                      className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-700 dark:border-slate-800 dark:bg-[#080F1E] dark:text-slate-300"
+                    >
+                      <CheckCircle2 className="h-4 w-4 shrink-0 text-[#10B981]" />
+                      <span>{a}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </section>
 
             {Array.isArray(property.nearbyLandmarks) && property.nearbyLandmarks.length > 0 && (
@@ -484,14 +510,20 @@ export function PublicListingPage() {
               <h2 className="font-display text-xl font-semibold text-slate-900 dark:text-white">
                 House Rules
               </h2>
-              <ul className="mt-3 space-y-2 text-sm text-slate-600 dark:text-slate-300">
-                {property.rules.map((rule) => (
-                  <li key={rule} className="flex items-start gap-2">
-                    <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-slate-400" />
-                    <span>{rule}</span>
-                  </li>
-                ))}
-              </ul>
+              {property.rules.length === 0 ? (
+                <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">
+                  Standard hostel discipline and prior move-out notice terms apply.
+                </p>
+              ) : (
+                <ul className="mt-3 space-y-2 text-sm text-slate-600 dark:text-slate-300">
+                  {property.rules.map((rule) => (
+                    <li key={rule} className="flex items-start gap-2">
+                      <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-slate-400" />
+                      <span>{rule}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </section>
 
             {/* Student Ratings & Reviews */}

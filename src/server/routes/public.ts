@@ -10,6 +10,7 @@ import {
   mergeRoomPricing,
   resolvePropertyCoordinates,
   sortPublicListings,
+  summarizeRoomsByType,
   type DirectorySortMode,
 } from '../../lib/geoRanking.ts';
 import { resolveStorageProvider } from '../../lib/storage.ts';
@@ -246,28 +247,7 @@ publicRouter.get('/properties', async (req, res) => {
     const payload = rawProps.map(({ property: p, accountTier, subscriptionStatus }) => {
       const pRooms = allRooms.filter((r) => r.propertyId === p.id);
       const pBeds = allBeds.filter((b) => b.propertyId === p.id);
-      const inventorySummary = Array.from(
-        pRooms.reduce((map, r) => {
-          const rBeds = pBeds.filter((b) => b.roomId === r.id);
-          const rVacant = rBeds.filter((b) => b.status === 'VACANT').length;
-          const prev = map.get(r.roomType);
-          if (!prev) {
-            map.set(r.roomType, {
-              roomType: r.roomType,
-              rentPerBed: r.rentPerBed,
-              isAc: r.isAc,
-              vacantBeds: rVacant,
-              totalBeds: rBeds.length,
-            });
-          } else {
-            prev.rentPerBed = Math.min(prev.rentPerBed, r.rentPerBed);
-            prev.isAc = prev.isAc || r.isAc;
-            prev.vacantBeds += rVacant;
-            prev.totalBeds += rBeds.length;
-          }
-          return map;
-        }, new Map<string, { roomType: string; rentPerBed: number; isAc: boolean; vacantBeds: number; totalBeds: number }>()).values()
-      );
+      const inventorySummary = summarizeRoomsByType(pRooms, pBeds);
 
       const pricing = mergeRoomPricing(
         inventorySummary,
@@ -576,35 +556,10 @@ publicRouter.get('/properties/:slug', async (req, res) => {
       loadUploadedMediaMetaMap([Array.isArray(prop.photos) ? prop.photos : []]),
     ]);
 
-    const roomTypesMap = new Map<string, { roomType: string; minRent: number; vacantBeds: number; totalBeds: number; acAvailable: boolean }>();
-    for (const r of pRooms) {
-      const rBeds = pBeds.filter((b) => b.roomId === r.id);
-      const rVacant = rBeds.filter((b) => b.status === 'VACANT').length;
-      const existing = roomTypesMap.get(r.roomType);
-      if (!existing) {
-        roomTypesMap.set(r.roomType, {
-          roomType: r.roomType,
-          minRent: r.rentPerBed,
-          vacantBeds: rVacant,
-          totalBeds: rBeds.length,
-          acAvailable: r.isAc,
-        });
-      } else {
-        existing.minRent = Math.min(existing.minRent, r.rentPerBed);
-        existing.vacantBeds += rVacant;
-        existing.totalBeds += rBeds.length;
-        existing.acAvailable = existing.acAvailable || r.isAc;
-      }
-    }
+    const inventorySummary = summarizeRoomsByType(pRooms, pBeds);
 
     const pricing = mergeRoomPricing(
-      Array.from(roomTypesMap.values()).map((r) => ({
-        roomType: r.roomType,
-        rentPerBed: r.minRent,
-        isAc: r.acAvailable,
-        vacantBeds: r.vacantBeds,
-        totalBeds: r.totalBeds,
-      })),
+      inventorySummary,
       Array.isArray(prop.roomPricingSummary) ? prop.roomPricingSummary : []
     );
 
