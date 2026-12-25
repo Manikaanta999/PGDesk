@@ -422,7 +422,7 @@ export function HostelDirectoryPage() {
             onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
             className="min-h-[40px] w-full rounded-xl border border-slate-200 bg-[#FAFCFB] px-3 text-xs font-semibold dark:border-slate-700 dark:bg-[#050A14] dark:text-white"
           >
-            <option value="recommended">Recommended</option>
+            <option value="recommended">Top Rated &amp; A–Z</option>
             <option value="nearest">Nearest First</option>
             <option value="rating">Top Rated</option>
             <option value="price_low">Lowest Monthly Rent</option>

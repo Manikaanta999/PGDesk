@@ -99,10 +99,11 @@ test('mergeRoomPricing falls back cleanly to owner manual sharing summary for Li
   assert.equal(manualOnly.roomSummary.length, 2);
 });
 
-test('sortPublicListings ranks by nearest distance, rating, and lowest rent cleanly', () => {
+test('sortPublicListings ranks by nearest distance, price, and default top-rated first with unrated alphabetical A-Z at bottom', () => {
   const items = [
     {
       id: 1,
+      name: 'Zeta Residency',
       distanceKm: 6.2,
       avgRating: 4.9,
       reviewCount: 20,
@@ -112,6 +113,7 @@ test('sortPublicListings ranks by nearest distance, rating, and lowest rent clea
     },
     {
       id: 2,
+      name: 'Beta Mens Hostel',
       distanceKm: 1.1,
       avgRating: 4.3,
       reviewCount: 8,
@@ -119,16 +121,57 @@ test('sortPublicListings ranks by nearest distance, rating, and lowest rent clea
       vacantBeds: 4,
       softwareFeatures: computeSoftwareBadges({ accountTier: 'LISTING_AND_SOFTWARE', subscriptionStatus: 'ACTIVE' }),
     },
+    {
+      id: 3,
+      name: 'Mango Girls Hostel',
+      distanceKm: 0.5,
+      avgRating: null,
+      reviewCount: 0,
+      minRent: 6000,
+      vacantBeds: 10,
+      softwareFeatures: computeSoftwareBadges({ accountTier: 'LISTING_AND_SOFTWARE', subscriptionStatus: 'ACTIVE' }),
+    },
+    {
+      id: 4,
+      name: 'Alpha Boys Hostel',
+      distanceKm: 3.0,
+      avgRating: null,
+      reviewCount: 0,
+      minRent: 5800,
+      vacantBeds: 1,
+      softwareFeatures: computeSoftwareBadges({ accountTier: 'LISTING_ONLY', subscriptionStatus: 'PILOT' }),
+    },
+    {
+      id: 5,
+      name: 'Gamma Budget PG',
+      distanceKm: 2.0,
+      avgRating: 2.4,
+      reviewCount: 3,
+      minRent: 5000,
+      vacantBeds: 5,
+      softwareFeatures: computeSoftwareBadges({ accountTier: 'LISTING_ONLY', subscriptionStatus: 'PILOT' }),
+    },
   ];
 
-  const byNearest = sortPublicListings(items, 'nearest');
-  assert.equal(byNearest[0].id, 2);
+  // Default browse order ('recommended' and 'rating'):
+  // Top rated (4.9) -> lower rated (4.3) -> least rated (2.4) -> unrated in A-Z alphabetical order ('Alpha...' then 'Mango...')
+  const defaultBrowse = sortPublicListings(items, 'recommended');
+  assert.deepEqual(
+    defaultBrowse.map((i) => i.id),
+    [1, 2, 5, 4, 3]
+  );
 
   const byRating = sortPublicListings(items, 'rating');
-  assert.equal(byRating[0].id, 1);
+  assert.deepEqual(
+    byRating.map((i) => i.id),
+    [1, 2, 5, 4, 3]
+  );
+
+  const byNearest = sortPublicListings(items, 'nearest');
+  assert.equal(byNearest[0].id, 3);
 
   const byPrice = sortPublicListings(items, 'price_low');
-  assert.equal(byPrice[0].id, 2);
+  assert.equal(byPrice[0].id, 5);
 });
 
 test('two-tier account request, reviews, and listing pricing settings validate strictly', () => {

@@ -17,6 +17,7 @@ import {
   type FaqEntry,
 } from '../data/seoSchemas.ts';
 import {
+  compareRatedThenAlphabetical,
   mergeRoomPricing,
   resolvePropertyCoordinates,
   summarizeRoomsByType,
@@ -331,7 +332,12 @@ function filterHostelsForHub(
   matched: LiveSeoHostelRecord[];
   matchedHubLabel: string | null;
 } {
-  if (!hubSlug) return { matched: [...hostels], matchedHubLabel: null };
+  if (!hubSlug) {
+    return {
+      matched: [...hostels].sort(compareRatedThenAlphabetical),
+      matchedHubLabel: null,
+    };
+  }
   const loc = findSeoLocationBySlug(hubSlug);
   const autoHubs = extractLocationHubsFromHostels(hostels);
   const autoHub = autoHubs.find((h) => h.slug === hubSlug) ?? null;
@@ -343,7 +349,7 @@ function filterHostelsForHub(
   });
 
   return {
-    matched: dbMatch.results,
+    matched: [...dbMatch.results].sort(compareRatedThenAlphabetical),
     matchedHubLabel: autoHub?.label ?? null,
   };
 }

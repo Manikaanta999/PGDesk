@@ -474,10 +474,7 @@ publicRouter.get('/properties', async (req, res) => {
           ? 'nearest'
           : 'recommended';
 
-    const finalProperties =
-      searchInputText && sortMode === 'recommended'
-        ? filteredPayload
-        : sortPublicListings(filteredPayload, sortMode);
+    const finalProperties = sortPublicListings(filteredPayload, sortMode);
 
     return res.json({
       properties: finalProperties,

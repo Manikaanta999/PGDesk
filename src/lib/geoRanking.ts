@@ -781,8 +781,39 @@ export function mergeRoomPricing(
 
 export type DirectorySortMode = 'nearest' | 'rating' | 'price_low' | 'recommended';
 
+/**
+ * Orders hostels with ratings first (highest score to lowest, then review count),
+ * followed by unrated hostels in case-insensitive alphabetical order (A-Z).
+ */
+export function compareRatedThenAlphabetical<
+  T extends {
+    name?: string;
+    avgRating?: number | null;
+    averageRating?: number | null;
+    reviewCount: number;
+  },
+>(a: T, b: T): number {
+  const scoreA = a.avgRating ?? a.averageRating ?? null;
+  const scoreB = b.avgRating ?? b.averageRating ?? null;
+  const hasA = typeof scoreA === 'number' && scoreA > 0 && a.reviewCount > 0;
+  const hasB = typeof scoreB === 'number' && scoreB > 0 && b.reviewCount > 0;
+
+  if (hasA !== hasB) {
+    return hasA ? -1 : 1;
+  }
+
+  if (hasA && hasB) {
+    const diff = (scoreB as number) - (scoreA as number);
+    if (diff !== 0) return diff;
+    if (a.reviewCount !== b.reviewCount) return b.reviewCount - a.reviewCount;
+  }
+
+  return (a.name ?? '').localeCompare(b.name ?? '', 'en', { sensitivity: 'base' });
+}
+
 export function sortPublicListings<
   T extends {
+    name?: string;
     distanceKm: number | null;
     avgRating: number | null;
     reviewCount: number;
@@ -797,29 +828,15 @@ export function sortPublicListings<
       const distA = a.distanceKm ?? Number.POSITIVE_INFINITY;
       const distB = b.distanceKm ?? Number.POSITIVE_INFINITY;
       if (distA !== distB) return distA - distB;
-    } else if (sortMode === 'rating') {
-      const rA = a.avgRating ?? 0;
-      const rB = b.avgRating ?? 0;
-      if (rA !== rB) return rB - rA;
-      if (a.reviewCount !== b.reviewCount) return b.reviewCount - a.reviewCount;
     } else if (sortMode === 'price_low') {
       const pA = a.minRent > 0 ? a.minRent : Number.POSITIVE_INFINITY;
       const pB = b.minRent > 0 ? b.minRent : Number.POSITIVE_INFINITY;
       if (pA !== pB) return pA - pB;
-    } else {
-      // recommended: combine proximity if available + software-verified trust + rating
-      if (a.distanceKm !== null && b.distanceKm !== null && Math.abs(a.distanceKm - b.distanceKm) > 1.5) {
-        return a.distanceKm - b.distanceKm;
-      }
     }
 
-    // Tie-breakers prioritize verified software properties and higher ratings
-    if (a.softwareFeatures.isSoftwarePowered !== b.softwareFeatures.isSoftwarePowered) {
-      return a.softwareFeatures.isSoftwarePowered ? -1 : 1;
-    }
-    const avgDiff = (b.avgRating ?? 0) - (a.avgRating ?? 0);
-    if (avgDiff !== 0) return avgDiff;
-    return b.vacantBeds - a.vacantBeds;
+    // Both default browse ('recommended') and 'rating' sort top-rated -> least-rated, then unrated A-Z;
+    // 'nearest' and 'price_low' use the exact same order as their tie-breaker.
+    return compareRatedThenAlphabetical(a, b);
   });
   return copy;
 }
