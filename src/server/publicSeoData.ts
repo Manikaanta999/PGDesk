@@ -90,6 +90,9 @@ export interface LiveSeoHostelRecord {
     createdAt: Date;
   }>;
   socialLinks: PropertySocialLinks;
+  listingOrigin: string;
+  ownerClaimStatus: string;
+  isOwnerConfigured: boolean;
   updatedAt: Date;
 }
 
@@ -210,6 +213,9 @@ export async function queryAllLivePublicHostelsForSeo(): Promise<LiveSeoHostelRe
             true
           );
 
+          const isOwnerConfigured =
+            p.listingOrigin !== 'ADMIN_CURATED' || p.ownerClaimStatus === 'CONFIGURED';
+
           return {
             id: p.id,
             slug: p.slug,
@@ -219,8 +225,8 @@ export async function queryAllLivePublicHostelsForSeo(): Promise<LiveSeoHostelRe
             city: p.city,
             genderType: p.genderType,
             description: p.description,
-            contactName: p.contactName,
-            contactPhone: extractIndianDialDigits(p.contactPhone),
+            contactName: isOwnerConfigured ? p.contactName : 'Pending Owner Verification',
+            contactPhone: isOwnerConfigured ? extractIndianDialDigits(p.contactPhone) : '',
             latitude: resolvedCoords.latitude,
             longitude: resolvedCoords.longitude,
             nearbyLandmarks: Array.isArray(p.nearbyLandmarks) ? p.nearbyLandmarks : [],
@@ -230,18 +236,23 @@ export async function queryAllLivePublicHostelsForSeo(): Promise<LiveSeoHostelRe
             roomSummary: pricing.roomSummary,
             minRent: pricing.minRent > 0 ? pricing.minRent : null,
             maxRent: pricing.maxRent > 0 ? pricing.maxRent : null,
-            vacantBeds,
-            totalBeds,
-            vacantBedsIsTenPlus,
-            isSoftwarePowered: accountTier === 'LISTING_AND_SOFTWARE',
+            vacantBeds: isOwnerConfigured ? vacantBeds : 0,
+            totalBeds: isOwnerConfigured ? totalBeds : 0,
+            vacantBedsIsTenPlus: isOwnerConfigured && vacantBedsIsTenPlus,
+            isSoftwarePowered: isOwnerConfigured && accountTier === 'LISTING_AND_SOFTWARE',
             averageRating,
             reviewCount,
             reviews: pReviews.slice(0, 5),
-            socialLinks: {
-              instagramUrl: extras.instagramUrl,
-              facebookUrl: extras.facebookUrl,
-              youtubeUrl: extras.youtubeUrl,
-            },
+            socialLinks: isOwnerConfigured
+              ? {
+                  instagramUrl: extras.instagramUrl,
+                  facebookUrl: extras.facebookUrl,
+                  youtubeUrl: extras.youtubeUrl,
+                }
+              : { instagramUrl: '', facebookUrl: '', youtubeUrl: '' },
+            listingOrigin: p.listingOrigin,
+            ownerClaimStatus: p.ownerClaimStatus,
+            isOwnerConfigured,
             updatedAt: p.updatedAt,
           };
         });

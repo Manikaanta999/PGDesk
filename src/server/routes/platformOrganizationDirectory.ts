@@ -49,7 +49,11 @@ export function createOrganizationDirectoryHandler(
 export function buildOrganizationDirectoryQueries(query: {
   search: string; status?: string; plan?: string; page: number; limit: number;
 }) {
-  const where = [sql`${schema.organizations.slug} <> ${PLATFORM_ORG_SLUG}`];
+  const where = [
+    sql`${schema.organizations.slug} <> ${PLATFORM_ORG_SLUG}`,
+    // Exclude unclaimed admin-curated directory placeholders (managed in Directory Hostels tab)
+    sql`not (${schema.organizations.commercialClassification} = 'UNCLASSIFIED' and exists (select 1 from ${schema.properties} p where p.organization_id = "organizations"."id" and p.listing_origin = 'ADMIN_CURATED' and p.owner_claim_status = 'UNCLAIMED'))`,
+  ];
   if (query.status) where.push(eq(schema.organizations.subscriptionStatus, query.status));
   if (query.plan) where.push(eq(schema.organizations.planTier, query.plan));
   if (query.search) {

@@ -36,6 +36,7 @@ import {
 import { createOrganizationDirectoryHandler } from './platformOrganizationDirectory.ts';
 import { createOrganizationDetailsHandler } from './platformOrganizationDetails.ts';
 import { platformDemoLeadsRouter } from './platformDemoLeads.ts';
+import { platformDirectoryHostelsRouter } from './platformDirectoryHostels.ts';
 import { platformBusinessRouter } from './platformBusiness.ts';
 import { platformCouponsRouter } from './platformCoupons.ts';
 import { createOrganizationEditHandler, createOrganizationLifecycleHandler, createOwnerStatusHandler, createPilotConversionHandler } from './platformOrganizationOperations.ts';
@@ -54,6 +55,7 @@ export const platformRouter = Router();
 
 platformRouter.use(requireAuth, requirePlatformAdmin);
 platformRouter.use('/demo-leads', platformDemoLeadsRouter);
+platformRouter.use('/directory-hostels', platformDirectoryHostelsRouter);
 platformRouter.use('/business', platformBusinessRouter);
 platformRouter.use('/coupons', platformCouponsRouter);
 platformRouter.get('/pricing-versions', createPricingVersionHistoryHandler());

@@ -184,9 +184,9 @@ test('migration 0032 SQL and journal integrity checks pass', () => {
   const journal = JSON.parse(
     readFileSync(new URL('../../drizzle/meta/_journal.json', import.meta.url), 'utf8')
   ) as { entries: Array<{ idx: number; tag: string }> };
-  const last = journal.entries[journal.entries.length - 1];
-  assert.equal(last.tag, '0032_listing_tier_near_me_reviews');
-  assert.equal(last.idx, 32);
+  const entry32 = journal.entries.find((e) => e.idx === 32);
+  assert.ok(entry32);
+  assert.equal(entry32.tag, '0032_listing_tier_near_me_reviews');
 });
 
 test('Vadlamudi Vignan and South India sub-locations resolve under 1km instead of falling back to Guntur center', async () => {

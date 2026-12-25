@@ -422,17 +422,66 @@ export async function acceptInvitation(token: string, password: string, now = ne
     }
 
     let finalOrganization = organization;
-    if (invitation.role === 'OWNER' && organization.accountTier !== 'LISTING_ONLY') {
-      const activation = await activateOwnerTrialIfEligibleTx(createDbSubscriptionTx(tx), {
-        organizationId: invitation.organizationId,
-        actorUserId: user.id,
-        actorName: user.name,
-        now,
-      });
-      finalOrganization = {
-        ...organization,
-        ...activation.organization,
-      };
+    if (invitation.role === 'OWNER') {
+      const claimedProperties = await tx
+        .update(schema.properties)
+        .set({
+          ownerClaimStatus: 'CLAIMED',
+          isPublic: true,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(schema.properties.organizationId, invitation.organizationId),
+            eq(schema.properties.listingOrigin, 'ADMIN_CURATED'),
+            eq(schema.properties.ownerClaimStatus, 'UNCLAIMED'),
+            isNull(schema.properties.deletedAt)
+          )
+        )
+        .returning({ id: schema.properties.id });
+
+      if (claimedProperties.length > 0) {
+        await tx
+          .update(schema.hostelClaimRequests)
+          .set({
+            status: 'APPROVED',
+            reviewedAt: now,
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(schema.hostelClaimRequests.organizationId, invitation.organizationId),
+              eq(schema.hostelClaimRequests.invitationId, invitation.id)
+            )
+          );
+
+        const [convertedOrg] = await tx
+          .update(schema.organizations)
+          .set({
+            commercialClassification: 'CUSTOMER',
+            email: invitation.email,
+            ...(invitation.phone ? { phone: invitation.phone } : {}),
+            updatedAt: now,
+          })
+          .where(eq(schema.organizations.id, invitation.organizationId))
+          .returning();
+        if (convertedOrg) {
+          finalOrganization = convertedOrg;
+        }
+      }
+
+      if (finalOrganization.accountTier !== 'LISTING_ONLY') {
+        const activation = await activateOwnerTrialIfEligibleTx(createDbSubscriptionTx(tx), {
+          organizationId: invitation.organizationId,
+          actorUserId: user.id,
+          actorName: user.name,
+          now,
+        });
+        finalOrganization = {
+          ...finalOrganization,
+          ...activation.organization,
+        };
+      }
     }
 
     await recordAuditTx(tx, {
@@ -644,6 +693,7 @@ export async function deliverInvitation(params: {
   organizationName?: string;
   propertyName?: string;
   roomLabel?: string;
+  customEmail?: { subject: string; text: string; html: string };
 }): Promise<{ invitationUrl?: string }> {
   const url = getInvitationUrl(params.token);
   if (!isEmailDeliveryConfigured()) {
@@ -653,14 +703,16 @@ export async function deliverInvitation(params: {
     return { invitationUrl: url };
   }
 
-  const email = buildInvitationEmail({
-    name: params.name,
-    role: params.role,
-    url,
-    organizationName: params.organizationName,
-    propertyName: params.propertyName,
-    roomLabel: params.roomLabel,
-  });
+  const email =
+    params.customEmail ??
+    buildInvitationEmail({
+      name: params.name,
+      role: params.role,
+      url,
+      organizationName: params.organizationName,
+      propertyName: params.propertyName,
+      roomLabel: params.roomLabel,
+    });
   const delivery = await sendTransactionalEmail({ to: params.email, ...email });
   if (!delivery.sent) {
     throw new Error('Invitation email delivery failed.');

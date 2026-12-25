@@ -236,10 +236,12 @@ export const PASSWORD_RESET_OTP_PURPOSE = 'password_reset' as const;
 export const ACCOUNT_OTP_VERIFY_PURPOSE = 'account_otp_verify' as const;
 export const EMAIL_CHANGE_OTP_PURPOSE = 'email_change' as const;
 export const PHONE_CHANGE_OTP_PURPOSE = 'phone_change' as const;
+export const ACCOUNT_DELETE_OTP_PURPOSE = 'account_delete' as const;
 export type AccountOtpPurpose =
   | typeof ACCOUNT_OTP_VERIFY_PURPOSE
   | typeof EMAIL_CHANGE_OTP_PURPOSE
-  | typeof PHONE_CHANGE_OTP_PURPOSE;
+  | typeof PHONE_CHANGE_OTP_PURPOSE
+  | typeof ACCOUNT_DELETE_OTP_PURPOSE;
 export const RESET_OTP_DIGEST_SCHEME = 'hmac-sha256' as const;
 export const RESET_OTP_DIGEST_VERSION = 'v1' as const;
 const DEFAULT_RESET_OTP_KEY_ID = 'k1';

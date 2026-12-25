@@ -10,6 +10,7 @@ import {
 } from '../../lib/authPolicy.ts';
 import { computeNextOtpFailure, DEFAULT_MAX_OTP_ATTEMPTS, evaluateAccountLockout } from '../../lib/otpPolicy.ts';
 import {
+  ACCOUNT_DELETE_OTP_PURPOSE,
   checkRateLimit,
   EMAIL_CHANGE_OTP_PURPOSE,
   generateSixDigitOtp,
@@ -25,6 +26,8 @@ import { sanitizeNotificationPrefs } from '../../lib/studentPortalHelpers.ts';
 import {
   changePasswordSchema,
   confirmCodeSchema,
+  confirmDeleteAccountOtpSchema,
+  requestDeleteAccountOtpSchema,
   requestEmailChangeSchema,
   requestPhoneChangeSchema,
   setOrResetPasswordSchema,
@@ -93,6 +96,8 @@ const SECURITY_LOG_ACTIONS = [
   'NOTIFICATION_PREFS_UPDATED',
   'RENT_REMINDER_CONSENT_UPDATED',
   'STUDENT_MOVE_OUT_REQUESTED',
+  'ACCOUNT_DELETE_OTP_REQUESTED',
+  'ACCOUNT_DELETED',
 ];
 
 function normalizePhone10(raw: string): string {
@@ -1852,6 +1857,369 @@ export function createAccountRouter(deps: AccountRouterDeps = {}) {
         organizationId: req.user?.organizationId,
       });
       return res.status(500).json({ error: 'Could not upgrade account right now.' });
+    }
+  });
+
+  router.post('/delete-account/request-otp', authMiddleware, async (req: AuthRequest, res) => {
+    try {
+      const authUser = req.user!;
+      if (authUser.role === 'ADMIN') {
+        return res.status(403).json({ error: 'Platform administrator accounts cannot be self-deleted.' });
+      }
+      if (!(await otpGuard.checkRateLimit(`del-acct:${authUser.id}`, 5, 15 * 60 * 1000))) {
+        res.setHeader('Retry-After', '900');
+        return res.status(429).json({
+          code: 'RATE_LIMITED',
+          error: 'Too many account deletion verification requests. Please wait before trying again.',
+          retryAfterSeconds: 900,
+        });
+      }
+
+      const parsed = requestDeleteAccountOtpSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid request' });
+      }
+
+      const env = getEnv();
+      let otpKeyring: ResetOtpHmacKeyring;
+      try {
+        otpKeyring = getResetOtpHmacKeyring(env);
+      } catch (err) {
+        logServerError('account.delete_account_otp_config_invalid', err, {
+          req,
+          res,
+          actorId: authUser.id,
+          organizationId: authUser.organizationId,
+        });
+        return res.status(503).json({ error: 'OTP verification is temporarily unavailable. Please contact support.' });
+      }
+      if (!deps.sendEmail && !checkEmailConfigured(env)) {
+        return res.status(503).json({
+          error: 'Verification email delivery is unavailable. Please contact support to delete your account.',
+        });
+      }
+
+      const currentNow = getNow();
+      const outcome = await otpGuard.withLockedUser({ kind: 'id', userId: authUser.id }, async (dbUser, updateUser) => {
+        if (!dbUser || !dbUser.isActive) return { kind: 'NOT_FOUND' as const };
+        if (dbUser.passwordHash && !verifyPassword(parsed.data.currentPassword || '', dbUser.passwordHash)) {
+          return { kind: 'BAD_PASSWORD' as const };
+        }
+        const lockout = evaluateAccountLockout({
+          failedAttempts: dbUser.deleteAccountFailedAttempts ?? 0,
+          lockedUntil: dbUser.deleteAccountLockedUntil ?? null,
+          now: currentNow,
+        });
+        if (lockout.locked) {
+          return { kind: 'LOCKED' as const, retryAfterSeconds: lockout.retryAfterSeconds };
+        }
+
+        const code = generateSixDigitOtp();
+        const codeHash = hashAccountOtp(
+          { userId: dbUser.id, otp: code, purpose: ACCOUNT_DELETE_OTP_PURPOSE },
+          otpKeyring
+        );
+        await updateUser({
+          deleteAccountCodeHash: codeHash,
+          deleteAccountExpiresAt: new Date(currentNow.getTime() + 15 * 60 * 1000),
+          deleteAccountFailedAttempts: 0,
+          deleteAccountLockedUntil: null,
+        });
+
+        return {
+          kind: 'SENT' as const,
+          userId: dbUser.id,
+          email: dbUser.email,
+          name: dbUser.name,
+          role: dbUser.role,
+          code,
+        };
+      });
+
+      if (outcome.kind === 'NOT_FOUND') return res.status(404).json({ error: 'Account not found' });
+      if (outcome.kind === 'BAD_PASSWORD') return res.status(400).json({ error: 'Current password is incorrect' });
+      if (outcome.kind === 'LOCKED') {
+        return formatLockoutResponse(
+          res,
+          outcome.retryAfterSeconds,
+          'Too many failed deletion attempts. Please wait before requesting a new code.'
+        );
+      }
+
+      const emailPayload = emailTemplates.accountDeletionOtp({
+        recipientName: outcome.name,
+        email: outcome.email,
+        role: outcome.role,
+        code: outcome.code,
+        expiresMinutes: 15,
+      });
+      const mailResult = await sendEmail({
+        to: outcome.email,
+        subject: emailPayload.subject,
+        text: emailPayload.text,
+        html: emailPayload.html,
+      });
+      if (!mailResult.sent) {
+        await otpGuard.withLockedUser({ kind: 'id', userId: outcome.userId }, async (_dbUser, updateUser) => {
+          await updateUser({
+            deleteAccountCodeHash: null,
+            deleteAccountExpiresAt: null,
+          });
+        });
+        return res.status(503).json({ error: 'Could not send deletion verification email. Please try again.' });
+      }
+
+      await recordAudit({
+        user: authUser,
+        action: 'ACCOUNT_DELETE_OTP_REQUESTED',
+        entityType: 'USER',
+        entityId: outcome.userId,
+      });
+
+      return res.json({
+        ok: true,
+        otpSent: true,
+        deliveryEmail: outcome.email,
+        message: `A 6-digit verification code has been sent to ${outcome.email}.`,
+      });
+    } catch (err) {
+      logServerError('account.delete_account_request_otp_failed', err, {
+        req,
+        res,
+        actorId: req.user?.id,
+        organizationId: req.user?.organizationId,
+      });
+      return res.status(500).json({ error: 'Could not start account deletion verification.' });
+    }
+  });
+
+  router.post('/delete-account/confirm', authMiddleware, async (req: AuthRequest, res) => {
+    try {
+      const authUser = req.user!;
+      if (authUser.role === 'ADMIN') {
+        return res.status(403).json({ error: 'Platform administrator accounts cannot be self-deleted.' });
+      }
+      if (!(await otpGuard.checkRateLimit(`del-acct-confirm:${authUser.id}`, 10, 15 * 60 * 1000))) {
+        return formatLockoutResponse(res, 900, 'Too many deletion verification attempts. Wait before trying again.');
+      }
+
+      const env = getEnv();
+      let otpKeyring: ResetOtpHmacKeyring;
+      try {
+        otpKeyring = getResetOtpHmacKeyring(env);
+      } catch (err) {
+        logServerError('account.delete_account_confirm_otp_config_invalid', err, {
+          req,
+          res,
+          actorId: authUser.id,
+          organizationId: authUser.organizationId,
+        });
+        return res.status(503).json({ error: 'OTP verification is temporarily unavailable.' });
+      }
+
+      const parsed = confirmDeleteAccountOtpSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Enter the 6-digit code and type DELETE' });
+      }
+
+      const currentNow = getNow();
+      const verification = await otpGuard.withLockedUser({ kind: 'id', userId: authUser.id }, async (dbUser, updateUser) => {
+        if (!dbUser || !dbUser.isActive) return { kind: 'INVALID' as const };
+        const lockout = evaluateAccountLockout({
+          failedAttempts: dbUser.deleteAccountFailedAttempts ?? 0,
+          lockedUntil: dbUser.deleteAccountLockedUntil ?? null,
+          now: currentNow,
+        });
+        if (lockout.locked) {
+          return { kind: 'LOCKED' as const, retryAfterSeconds: lockout.retryAfterSeconds };
+        }
+
+        const isValid = Boolean(
+          dbUser.deleteAccountCodeHash &&
+            dbUser.deleteAccountExpiresAt &&
+            dbUser.deleteAccountExpiresAt.getTime() >= currentNow.getTime() &&
+            verifyAccountOtp(
+              {
+                userId: dbUser.id,
+                otp: parsed.data.code,
+                storedHash: dbUser.deleteAccountCodeHash,
+                purpose: ACCOUNT_DELETE_OTP_PURPOSE,
+              },
+              otpKeyring
+            )
+        );
+        if (!isValid) {
+          const failure = computeNextOtpFailure({
+            failedAttempts: dbUser.deleteAccountFailedAttempts ?? 0,
+            now: currentNow,
+          });
+          await updateUser({
+            deleteAccountFailedAttempts: failure.failedAttempts,
+            deleteAccountLockedUntil: failure.lockedUntil,
+            ...(failure.invalidateCode
+              ? { deleteAccountCodeHash: null, deleteAccountExpiresAt: null }
+              : {}),
+          });
+          if (failure.retryAfterSeconds > 0) {
+            return { kind: 'LOCKED' as const, retryAfterSeconds: failure.retryAfterSeconds };
+          }
+          return { kind: 'INVALID' as const };
+        }
+
+        // Consume OTP and wipe user login in transaction
+        return {
+          kind: 'VERIFIED' as const,
+          userId: dbUser.id,
+          organizationId: dbUser.organizationId,
+          role: dbUser.role,
+          uid: dbUser.uid,
+          tokenVersion: dbUser.tokenVersion,
+        };
+      });
+
+      if (verification.kind === 'LOCKED') {
+        return formatLockoutResponse(
+          res,
+          verification.retryAfterSeconds,
+          'Too many incorrect verification attempts. Please wait before trying again.'
+        );
+      }
+      if (verification.kind === 'INVALID') {
+        return res.status(400).json({ error: 'Invalid or expired verification code' });
+      }
+
+      const deletedEmail = `deleted+${verification.userId}+${currentNow.getTime()}@deleted.local`;
+      await database.transaction(async (tx) => {
+        await tx
+          .update(schema.users)
+          .set({
+            isActive: false,
+            email: deletedEmail,
+            uid: null,
+            phone: null,
+            photoUrl: null,
+            passwordHash: null,
+            pendingEmail: null,
+            pendingEmailCodeHash: null,
+            pendingEmailExpiresAt: null,
+            pendingPhone: null,
+            pendingPhoneCodeHash: null,
+            pendingPhoneExpiresAt: null,
+            otpCodeHash: null,
+            otpExpiresAt: null,
+            resetTokenHash: null,
+            resetTokenExpiresAt: null,
+            deleteAccountCodeHash: null,
+            deleteAccountExpiresAt: null,
+            deleteAccountFailedAttempts: 0,
+            deleteAccountLockedUntil: null,
+            tokenVersion: (verification.tokenVersion ?? 1) + 1,
+            updatedAt: currentNow,
+          })
+          .where(eq(schema.users.id, verification.userId));
+
+        await tx
+          .update(schema.userSessions)
+          .set({ revokedAt: currentNow })
+          .where(and(eq(schema.userSessions.userId, verification.userId), isNull(schema.userSessions.revokedAt)));
+
+        if (verification.role === 'TENANT') {
+          await tx
+            .update(schema.tenants)
+            .set({
+              userId: null,
+              accountLinkStatus: 'NO_ACCOUNT',
+              updatedAt: currentNow,
+            })
+            .where(eq(schema.tenants.userId, verification.userId));
+        } else if (verification.role === 'OWNER') {
+          const remainingOwners = await tx
+            .select({ id: schema.users.id })
+            .from(schema.users)
+            .where(
+              and(
+                eq(schema.users.organizationId, verification.organizationId),
+                eq(schema.users.role, 'OWNER'),
+                eq(schema.users.isActive, true),
+                ne(schema.users.id, verification.userId)
+              )
+            )
+            .limit(1);
+
+          if (remainingOwners.length === 0) {
+            await tx
+              .update(schema.properties)
+              .set({
+                isPublic: false,
+                recordStatus: 'ARCHIVED',
+                deletedAt: currentNow,
+                updatedAt: currentNow,
+              })
+              .where(
+                and(
+                  eq(schema.properties.organizationId, verification.organizationId),
+                  isNull(schema.properties.deletedAt)
+                )
+              );
+
+            await tx
+              .update(schema.invitations)
+              .set({ revokedAt: currentNow })
+              .where(
+                and(
+                  eq(schema.invitations.organizationId, verification.organizationId),
+                  isNull(schema.invitations.acceptedAt),
+                  isNull(schema.invitations.revokedAt)
+                )
+              );
+
+            await tx
+              .update(schema.organizations)
+              .set({
+                subscriptionStatus: 'CANCELLED',
+                suspendedAt: currentNow,
+                pilotEntitlement: false,
+                updatedAt: currentNow,
+              })
+              .where(eq(schema.organizations.id, verification.organizationId));
+          }
+        }
+
+        await recordAuditTx(tx, {
+          organizationId: verification.organizationId,
+          actorUserId: verification.userId,
+          actorName: authUser.name,
+          actorRole: verification.role,
+          action: 'ACCOUNT_DELETED',
+          entityType: 'USER',
+          entityId: verification.userId,
+          metadata: { role: verification.role, deletedAt: currentNow.toISOString() },
+        });
+      });
+
+      await revokeAllUserSessions(verification.userId, currentNow);
+      if (verification.uid) {
+        try {
+          await revokeFirebaseTokens(verification.uid);
+        } catch {
+          // Best effort when Firebase isn't configured locally
+        }
+      }
+      clearSessionCookie(req, res);
+
+      return res.json({
+        ok: true,
+        deleted: true,
+        message: 'Your account has been permanently deleted.',
+      });
+    } catch (err) {
+      logServerError('account.delete_account_confirm_failed', err, {
+        req,
+        res,
+        actorId: req.user?.id,
+        organizationId: req.user?.organizationId,
+      });
+      return res.status(500).json({ error: 'Could not delete account right now.' });
     }
   });
 

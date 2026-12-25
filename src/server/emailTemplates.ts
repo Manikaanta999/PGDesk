@@ -692,4 +692,68 @@ export const emailTemplates = {
       actionUrl: input.actionUrl,
     });
   },
+
+  // 23. Account deletion confirmation OTP (Owners & Tenants)
+  accountDeletionOtp(input: {
+    recipientName: string;
+    email: string;
+    role: string;
+    code: string;
+    expiresMinutes?: number;
+  }): RenderedEmailTemplate {
+    const mins = input.expiresMinutes ?? 15;
+    const roleLabel = input.role === 'OWNER' ? 'Hostel Owner' : input.role === 'MANAGER' ? 'Manager' : 'Tenant';
+    return buildBrandedShell({
+      subject: 'Confirm permanent deletion of your PGMantra account',
+      preheader: `Use verification code ${input.code} to permanently delete your PGMantra account.`,
+      badge: 'Account Deletion Verification',
+      heading: 'Confirm account deletion',
+      intro: `Hello ${input.recipientName}, we received a request to permanently delete your ${roleLabel} account (${input.email}).`,
+      highlightCode: input.code,
+      details: [
+        { label: 'Account email', value: input.email },
+        { label: 'Account type', value: roleLabel },
+        { label: 'Code valid for', value: `${mins} minutes` },
+      ],
+      paragraphs: [
+        input.role === 'OWNER'
+          ? 'Once confirmed, your login will be removed and your public hostel listings will be taken offline unless another active owner manages the organization.'
+          : 'Once confirmed, your portal login and personal contact details will be removed immediately from PGMantra.',
+      ],
+      footerNote:
+        'If you did not request account deletion, ignore this email and secure your account by changing your password immediately.',
+    });
+  },
+
+  // 24. Hostel directory handover & owner activation email
+  hostelHandoverActivation(input: {
+    ownerName: string;
+    hostelName: string;
+    locality: string;
+    city: string;
+    accountTier: 'LISTING_ONLY' | 'LISTING_AND_SOFTWARE';
+    acceptUrl: string;
+  }): RenderedEmailTemplate {
+    const modeLabel =
+      input.accountTier === 'LISTING_ONLY'
+        ? 'Free Public Listing (Instagram/YouTube, Contact & 0–9 / 10+ Beds)'
+        : 'Listing + Full Software (Automated WhatsApp Alerts, Visual Bed-Map & Billing — 30-Day Free Trial)';
+    return buildBrandedShell({
+      subject: `Claim & activate ${input.hostelName} on PGMantra`,
+      preheader: `Take control of ${input.hostelName} in ${input.locality}, ${input.city}.`,
+      badge: 'Hostel Handover & Activation',
+      heading: `Activate your control for ${input.hostelName}`,
+      intro: `Hello ${input.ownerName}, your hostel reference profile for ${input.hostelName} (${input.locality}, ${input.city}) is ready for handover.`,
+      details: [
+        { label: 'Hostel', value: `${input.hostelName}, ${input.locality}` },
+        { label: 'Access mode', value: modeLabel },
+      ],
+      paragraphs: [
+        'Use the activation button below to set your password and take full ownership of this listing. Once logged in, please review and set your verified mobile number, Instagram/Facebook/YouTube pages, room tariffs, amenities, and vacant bed count so students see official owner-verified details.',
+      ],
+      actionLabel: 'Activate & Take Control',
+      actionUrl: input.acceptUrl,
+      footerNote: 'Activation link expires in 24 hours. Contact PGMantra support if you need a fresh link.',
+    });
+  },
 };

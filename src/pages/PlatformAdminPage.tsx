@@ -24,6 +24,7 @@ import { PlatformNotificationPricingWorkspace } from '../components/platform/Pla
 import { PlatformNotificationCommerceWorkspace } from '../components/platform/PlatformNotificationCommerceWorkspace';
 import { PlatformCouponsWorkspace } from '../components/platform/PlatformCouponsWorkspace';
 import { PlatformIntegrationsWorkspace } from '../components/platform/PlatformIntegrationsWorkspace';
+import { PlatformDirectoryHostelsWorkspace } from '../components/platform/PlatformDirectoryHostelsWorkspace';
 import { AboutPgMantraContent } from '../components/about/AboutPgMantraContent';
 import { isPilotOrganization } from '../lib/subscriptionPolicy';
 
@@ -1448,8 +1449,10 @@ export function PlatformAdminPage({ initialSection }: PlatformAdminPageProps) {
 
   const tabParam = searchParams.get('tab');
   const activeSection: PlatformAdminSection =
-    initialSection === 'pricing' || tabParam === 'pricing'
-      ? 'pricing'
+    initialSection === 'directoryHostels' || tabParam === 'directoryHostels'
+      ? 'directoryHostels'
+      : initialSection === 'pricing' || tabParam === 'pricing'
+        ? 'pricing'
       : initialSection === 'coupons' || tabParam === 'coupons'
         ? 'coupons'
         : initialSection === 'leads' || tabParam === 'leads'
@@ -1483,8 +1486,10 @@ export function PlatformAdminPage({ initialSection }: PlatformAdminPageProps) {
     <PlatformAdminLayout
       activeSection={activeSection}
       title={
-        activeSection === 'pricing'
-          ? 'Pricing catalog'
+        activeSection === 'directoryHostels'
+          ? 'Area Directory Hostels'
+          : activeSection === 'pricing'
+            ? 'Pricing catalog'
           : activeSection === 'coupons'
             ? 'Coupons & promo codes'
             : activeSection === 'leads'
@@ -1504,8 +1509,10 @@ export function PlatformAdminPage({ initialSection }: PlatformAdminPageProps) {
                           : 'Organizations'
       }
       subtitle={
-        activeSection === 'pricing'
-          ? 'Manage Launch and Standard pricing drafts, previews, and step-up OTP publications.'
+        activeSection === 'directoryHostels'
+          ? 'List local area hostels immediately, control visibility, and hand over ownership via email activation links.'
+          : activeSection === 'pricing'
+            ? 'Manage Launch and Standard pricing drafts, previews, and step-up OTP publications.'
           : activeSection === 'coupons'
             ? 'Create, activate, retire, and assign promotional or organization coupons.'
             : activeSection === 'leads'
@@ -1526,7 +1533,9 @@ export function PlatformAdminPage({ initialSection }: PlatformAdminPageProps) {
       }
       onBeforeNavigateSection={handleBeforeNavigateSection}
     >
-      {activeSection === 'pricing' ? (
+      {activeSection === 'directoryHostels' ? (
+        <PlatformDirectoryHostelsWorkspace />
+      ) : activeSection === 'pricing' ? (
         <PricingCatalogWorkspace
           routeVersionId={versionId ?? null}
           resetKey={catalogResetKey}
@@ -1568,6 +1577,8 @@ export function PlatformAdminPage({ initialSection }: PlatformAdminPageProps) {
           setHasUnsavedDraftChanges(false);
           if (target === 'organizations') {
             navigate('/platform-admin');
+          } else if (target === 'directoryHostels') {
+            navigate('/platform-admin/directory-hostels');
           } else if (target === 'pricing') {
             setCatalogResetKey((prev) => prev + 1);
             navigate('/platform-admin/pricing');

@@ -72,6 +72,9 @@ interface PublicPropertyCard {
     hasDigitalReceipts: boolean;
     hasStudentPortal: boolean;
   };
+  listingOrigin?: string;
+  ownerClaimStatus?: string;
+  isOwnerConfigured?: boolean;
 }
 
 export function HostelDirectoryPage() {
@@ -633,15 +636,21 @@ export function HostelDirectoryPage() {
                               {formatDistanceLabel(pg.distanceKm)}
                             </span>
                           )}
-                          <span className="font-mono text-emerald-700 tabular-nums dark:text-emerald-400">
-                            {formatPublicBedAvailability({
-                              vacantBeds: pg.vacantBeds,
-                              totalBeds: pg.totalBeds,
-                              vacantBedsIsTenPlus: pg.vacantBedsIsTenPlus,
-                              isSoftwarePowered: pg.softwareFeatures?.isSoftwarePowered,
-                              style: 'card',
-                            })}
-                          </span>
+                          {pg.isOwnerConfigured === false ? (
+                            <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-bold text-amber-700 dark:text-amber-300">
+                              Reference Listing
+                            </span>
+                          ) : (
+                            <span className="font-mono text-emerald-700 tabular-nums dark:text-emerald-400">
+                              {formatPublicBedAvailability({
+                                vacantBeds: pg.vacantBeds,
+                                totalBeds: pg.totalBeds,
+                                vacantBedsIsTenPlus: pg.vacantBedsIsTenPlus,
+                                isSoftwarePowered: pg.softwareFeatures?.isSoftwarePowered,
+                                style: 'card',
+                              })}
+                            </span>
+                          )}
                         </div>
                       </div>
                       <div className="mt-2.5 flex items-start justify-between gap-2">
@@ -668,6 +677,12 @@ export function HostelDirectoryPage() {
                       <p className="mt-2 line-clamp-2 text-sm text-slate-600 dark:text-slate-300">
                         {pg.description}
                       </p>
+
+                      {pg.isOwnerConfigured === false && (
+                        <p className="mt-2 rounded-lg border border-amber-500/30 bg-amber-50/70 px-2.5 py-1.5 text-[11px] font-medium text-amber-800 dark:border-amber-800/40 dark:bg-amber-950/30 dark:text-amber-300">
+                          Owner has not configured this account yet — shown for reference; confirm exact tariff &amp; beds with owner.
+                        </p>
+                      )}
 
                       {pg.softwareFeatures?.isSoftwarePowered && (
                         <div className="mt-3 flex flex-wrap gap-1.5 border-t border-slate-100 pt-2.5 dark:border-slate-800/80">

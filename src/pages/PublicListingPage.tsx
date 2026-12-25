@@ -20,6 +20,7 @@ import {
 import { PublicFooter } from '../components/public/PublicFooter';
 import { PublicNavbar } from '../components/public/PublicNavbar';
 import { HostelVideoPlayer } from '../components/public/HostelVideoPlayer';
+import { AccessibleModal } from '../components/ui/AccessibleModal';
 import { SeoHead } from '../components/seo/SeoHead';
 import { buildPropertyLodgingJsonLd } from '../data/seoSchemas';
 import { ImageWithFallback } from '../components/ui/ImageWithFallback';
@@ -92,6 +93,9 @@ interface PublicPropertyDetail {
     hasDigitalReceipts: boolean;
     hasStudentPortal: boolean;
   };
+  listingOrigin?: string;
+  ownerClaimStatus?: string;
+  isOwnerConfigured?: boolean;
   reviews?: PropertyReviewItem[];
 }
 
@@ -127,6 +131,18 @@ export function PublicListingPage() {
   const [revTitle, setRevTitle] = useState('');
   const [revComment, setRevComment] = useState('');
   const [revBusy, setRevBusy] = useState(false);
+
+  // Owner handover / claim request state for Admin-curated reference listings
+  const [claimOpen, setClaimOpen] = useState(false);
+  const [claimBusy, setClaimBusy] = useState(false);
+  const [claimSubmitted, setClaimSubmitted] = useState(false);
+  const [claimForm, setClaimForm] = useState({
+    claimantName: '',
+    claimantEmail: '',
+    claimantPhone: '',
+    requestedAccountTier: 'LISTING_ONLY' as 'LISTING_ONLY' | 'LISTING_AND_SOFTWARE',
+    verificationNote: '',
+  });
   const { showToast } = useToast();
 
   const {
@@ -324,13 +340,15 @@ export function PublicListingPage() {
                   ? 'Girls PG Residence'
                   : 'Co-Ed Residence'}{' '}
               ·{' '}
-              {formatPublicBedAvailability({
-                vacantBeds: property.vacantBeds,
-                totalBeds: property.totalBeds,
-                vacantBedsIsTenPlus: property.vacantBedsIsTenPlus,
-                isSoftwarePowered: property.softwareFeatures?.isSoftwarePowered,
-                style: 'overview',
-              })}
+              {property.isOwnerConfigured === false
+                ? 'Reference Listing · Owner Setup Pending'
+                : formatPublicBedAvailability({
+                    vacantBeds: property.vacantBeds,
+                    totalBeds: property.totalBeds,
+                    vacantBedsIsTenPlus: property.vacantBedsIsTenPlus,
+                    isSoftwarePowered: property.softwareFeatures?.isSoftwarePowered,
+                    style: 'overview',
+                  })}
             </p>
             <h1 className="mt-1.5 font-display text-3xl font-bold tracking-tight text-slate-900 sm:text-4xl dark:text-white">
               {property.name}
@@ -366,6 +384,31 @@ export function PublicListingPage() {
             </p>
           </div>
         </div>
+
+        {property.isOwnerConfigured === false && (
+          <section className="mt-6 rounded-2xl border border-amber-500/40 bg-amber-50/80 p-4 sm:p-5 dark:border-amber-700/50 dark:bg-amber-950/30">
+            <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+              <div className="space-y-1">
+                <p className="font-display text-sm font-bold text-amber-900 dark:text-amber-200">
+                  Reference Listing — Hostel Owner Has Not Configured Account Yet
+                </p>
+                <p className="text-xs leading-relaxed text-amber-800 dark:text-amber-300/90">
+                  PGMantra listed this hostel for student directory reference. Monthly rent, mobile contact, amenities, and vacant beds shown here are for reference only and may change — please ask the owner to configure their account for verified live values.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setClaimSubmitted(false);
+                  setClaimOpen(true);
+                }}
+                className="inline-flex min-h-[40px] shrink-0 items-center justify-center rounded-xl bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-700 dark:bg-amber-500 dark:text-slate-950 dark:hover:bg-amber-400"
+              >
+                Own this hostel? Claim &amp; Configure →
+              </button>
+            </div>
+          </section>
+        )}
 
         {property.softwareFeatures?.isSoftwarePowered && (
           <section className="mt-6 rounded-2xl border border-emerald-500/30 bg-emerald-500/5 p-4 sm:p-5 dark:border-emerald-500/25 dark:bg-emerald-950/25">
@@ -897,6 +940,149 @@ export function PublicListingPage() {
           </div>
         </div>
       </main>
+
+      <AccessibleModal
+        open={claimOpen}
+        busy={claimBusy}
+        onClose={() => !claimBusy && setClaimOpen(false)}
+        ariaLabel="Request Hostel Handover and Activation"
+      >
+        <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
+          <div className="mb-4">
+            <h3 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+              Request Hostel Handover &amp; Activation
+            </h3>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              Claim &ldquo;{property.name}&rdquo; ({property.locality}, {property.city}) to configure your verified mobile, Instagram/YouTube pages, room tariff, and vacant beds.
+            </p>
+          </div>
+        {claimSubmitted ? (
+          <div className="space-y-4 py-2 text-center">
+            <CheckCircle2 className="mx-auto h-10 w-10 text-emerald-600 dark:text-emerald-400" />
+            <p className="font-display text-base font-bold text-slate-900 dark:text-white">
+              Handover Request Sent to Admin!
+            </p>
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              Our platform team will verify your details and send your hostel account activation link directly to your email.
+            </p>
+            <button
+              type="button"
+              onClick={() => setClaimOpen(false)}
+              className="pg-btn-primary w-full py-2.5 text-xs"
+            >
+              Done
+            </button>
+          </div>
+        ) : (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (claimBusy) return;
+              setClaimBusy(true);
+              try {
+                await apiFetch(`/api/public/properties/${property.slug}/claim`, {
+                  method: 'POST',
+                  body: JSON.stringify(claimForm),
+                });
+                setClaimSubmitted(true);
+                showToast('Handover request submitted! Watch your email for the activation link.');
+              } catch (err: any) {
+                showToast(err.message || 'Could not submit claim request', 'error');
+              } finally {
+                setClaimBusy(false);
+              }
+            }}
+            className="space-y-3"
+          >
+            <div>
+              <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                Owner / Proprietor Name *
+              </label>
+              <input
+                required
+                value={claimForm.claimantName}
+                onChange={(e) => setClaimForm({ ...claimForm, claimantName: e.target.value })}
+                placeholder="Your full name"
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                Official Email (for Activation Link) *
+              </label>
+              <input
+                type="email"
+                required
+                value={claimForm.claimantEmail}
+                onChange={(e) => setClaimForm({ ...claimForm, claimantEmail: e.target.value })}
+                placeholder="owner@domain.com"
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                10-Digit Mobile / WhatsApp Number *
+              </label>
+              <input
+                type="tel"
+                required
+                value={claimForm.claimantPhone}
+                onChange={(e) => setClaimForm({ ...claimForm, claimantPhone: e.target.value })}
+                placeholder="10-digit Indian mobile"
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                Preferred Setup *
+              </label>
+              <Select
+                value={claimForm.requestedAccountTier}
+                onChange={(e) =>
+                  setClaimForm({
+                    ...claimForm,
+                    requestedAccountTier: e.target.value as 'LISTING_ONLY' | 'LISTING_AND_SOFTWARE',
+                  })
+                }
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              >
+                <option value="LISTING_ONLY">Free Listing Account Only</option>
+                <option value="LISTING_AND_SOFTWARE">Listing + Management Software (30-Day Trial)</option>
+              </Select>
+            </div>
+            <div>
+              <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                Verification Note (optional)
+              </label>
+              <textarea
+                rows={2}
+                value={claimForm.verificationNote}
+                onChange={(e) => setClaimForm({ ...claimForm, verificationNote: e.target.value })}
+                placeholder="e.g. Call me on hostel number or verify via GST / electricity bill"
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={claimBusy}
+                onClick={() => setClaimOpen(false)}
+                className="rounded-lg border border-slate-200 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:text-slate-300"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={claimBusy}
+                className="pg-btn-primary px-4 py-2 text-xs"
+              >
+                {claimBusy ? 'Submitting...' : 'Submit Handover Request'}
+              </button>
+            </div>
+          </form>
+        )}
+        </div>
+      </AccessibleModal>
       <PublicFooter />
     </div>
   );

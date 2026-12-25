@@ -606,3 +606,51 @@ export const adminResetPasswordSchema = z.object({
   newPassword: newPasswordZodField('New password'),
 });
 
+export const adminCreateDirectoryHostelSchema = z.object({
+  name: z.string().trim().min(2, 'Hostel name is required').max(120),
+  locality: z.string().trim().min(2, 'Area or locality is required').max(100),
+  city: z.string().trim().min(2, 'City is required').max(80),
+  address: z.string().trim().max(240).optional().default(''),
+  genderType: z.enum(['BOYS', 'GIRLS', 'COED']).default('BOYS'),
+  nearbyLandmarks: z.array(z.string().trim().min(1).max(80)).max(12).optional().default([]),
+  amenities: z.array(z.string().trim().min(1).max(60)).max(20).optional().default([]),
+  description: z.string().trim().max(1200).optional().default(''),
+  indicativeRentMin: z.number().int().min(0).max(200000).optional().default(0),
+  indicativeRentMax: z.number().int().min(0).max(200000).optional().default(0),
+  latitude: z.number().min(-90).max(90).nullable().optional(),
+  longitude: z.number().min(-180).max(180).nullable().optional(),
+  isPublic: z.boolean().optional().default(false),
+});
+
+export const adminUpdateDirectoryHostelSchema = adminCreateDirectoryHostelSchema.partial();
+
+export const adminSendDirectoryActivationSchema = z.object({
+  ownerName: z.string().trim().min(2, 'Owner name is required').max(100),
+  ownerEmail: z.string().trim().email('Valid owner email is required').max(254),
+  ownerPhone: z.string().trim().max(20).optional().default(''),
+  accountTier: z.enum(['LISTING_ONLY', 'LISTING_AND_SOFTWARE']).default('LISTING_ONLY'),
+  claimId: z.number().int().positive().optional(),
+});
+
+export const publicHostelClaimRequestSchema = z.object({
+  claimantName: z.string().trim().min(2, 'Your name is required').max(100),
+  claimantEmail: z.string().trim().email('Valid email is required').max(254),
+  claimantPhone: indianPhoneSchema,
+  requestedAccountTier: z.enum(['LISTING_ONLY', 'LISTING_AND_SOFTWARE']).default('LISTING_ONLY'),
+  verificationNote: z.string().trim().max(600).optional().default(''),
+  website: z.string().max(120).optional().default(''),
+});
+
+export const requestDeleteAccountOtpSchema = z.object({
+  currentPassword: z.string().max(128).optional().default(''),
+});
+
+export const confirmDeleteAccountOtpSchema = z.object({
+  code: z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit verification code'),
+  confirmPhrase: z
+    .string()
+    .trim()
+    .refine((v) => v.toUpperCase() === 'DELETE', 'Type DELETE to confirm permanent account deletion'),
+});
+
+

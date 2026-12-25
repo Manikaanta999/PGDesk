@@ -628,6 +628,11 @@ export function createPropertyWriteHandlers(deps: PropertyAttachmentDeps = {}) {
           updatePayload.photos = combinedNext;
         }
 
+        updatePayload.ownerClaimStatus = 'CONFIGURED';
+        if (!existing.ownerConfiguredAt) {
+          updatePayload.ownerConfiguredAt = new Date();
+        }
+
         const [updated] = await tx
           .update(schema.properties)
           .set(updatePayload)

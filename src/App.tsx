@@ -265,6 +265,7 @@ export default function App() {
                   }
                 />
                 <Route path="/platform-admin/invitations" element={<RequireRoleRoute allowed={['ADMIN']}><PlatformAdminPage initialSection="invitations" /></RequireRoleRoute>} />
+          <Route path="/platform-admin/directory-hostels" element={<RequireRoleRoute allowed={['ADMIN']}><PlatformAdminPage initialSection="directoryHostels" /></RequireRoleRoute>} />
                 <Route path="/platform-admin/coupons" element={<RequireRoleRoute allowed={['ADMIN']}><PlatformAdminPage initialSection="coupons" /></RequireRoleRoute>} />
                 <Route path="/platform-admin/notification-pricing" element={<RequireRoleRoute allowed={['ADMIN']}><PlatformAdminPage initialSection="notificationPricing" /></RequireRoleRoute>} />
                 <Route path="/platform-admin/integrations" element={<RequireRoleRoute allowed={['ADMIN']}><PlatformAdminPage initialSection="integrations" /></RequireRoleRoute>} />

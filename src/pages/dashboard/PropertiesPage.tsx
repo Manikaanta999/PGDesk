@@ -86,6 +86,9 @@ interface PropertyItem {
   }>;
   isPublic: boolean;
   recordStatus?: 'ACTIVE' | 'ARCHIVED';
+  listingOrigin?: string;
+  ownerClaimStatus?: string;
+  ownerConfiguredAt?: string | null;
   automationEnabled: boolean;
   stats: {
     totalRooms: number;
@@ -881,6 +884,14 @@ export function PropertiesPage() {
                         )}
                       </div>
                     </div>
+
+                    {p.listingOrigin === 'ADMIN_CURATED' && p.ownerClaimStatus !== 'CONFIGURED' && (
+                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-50/80 px-3 py-2 text-xs text-amber-900 dark:border-amber-700/50 dark:bg-amber-950/35 dark:text-amber-200">
+                        <span>
+                          Handover pending your configuration: click <strong>Edit Listing &amp; Media</strong> to add your mobile number, Instagram/YouTube pages, and exact vacant beds.
+                        </span>
+                      </div>
+                    )}
 
                     <div className="mt-4 grid grid-cols-4 gap-2 border-t border-slate-100 pt-3 text-center tabular-nums dark:border-slate-800">
                       <div>

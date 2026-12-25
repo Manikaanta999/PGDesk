@@ -1676,6 +1676,10 @@ test('SEC-01: reset-password executes revokeAllUserSessions atomically inside wi
     resetTokenExpiresAt: new Date(currentNow.getTime() + 15 * 60 * 1000),
     resetFailedAttempts: 0,
     resetLockedUntil: null,
+    deleteAccountCodeHash: null,
+    deleteAccountExpiresAt: null,
+    deleteAccountFailedAttempts: 0,
+    deleteAccountLockedUntil: null,
     createdAt: currentNow,
     updatedAt: currentNow,
   };

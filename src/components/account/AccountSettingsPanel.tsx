@@ -10,6 +10,7 @@ import {
   Phone,
   ShieldCheck,
   Smartphone,
+  Trash2,
   User,
 } from 'lucide-react';
 import { FileUploadField, type FileUploadFieldHandle } from '../ui/FileUploadField';
@@ -97,6 +98,10 @@ function formatSecurityActionLabel(action: string): string {
       return 'Account verified';
     case 'STUDENT_MOVE_OUT_REQUESTED':
       return 'Move-out request submitted';
+    case 'ACCOUNT_DELETE_OTP_REQUESTED':
+      return 'Account deletion OTP requested';
+    case 'ACCOUNT_DELETED':
+      return 'Account permanently deleted';
     default:
       return action.replace(/_/g, ' ').toLowerCase();
   }
@@ -136,6 +141,15 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
   const [phonePassword, setPhonePassword] = useState('');
   const [phoneCode, setPhoneCode] = useState('');
   const [phoneBusy, setPhoneBusy] = useState(false);
+
+  // Delete Account with OTP state
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleteStep, setDeleteStep] = useState<'IDLE' | 'OTP_SENT'>('IDLE');
+  const [deletePassword, setDeletePassword] = useState('');
+  const [deleteOtp, setDeleteOtp] = useState('');
+  const [deleteConfirmPhrase, setDeleteConfirmPhrase] = useState('');
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteFeedback, setDeleteFeedback] = useState<{ kind: 'error' | 'info'; message: string } | null>(null);
 
   // Change Password state
   const [currentPassword, setCurrentPassword] = useState('');
@@ -1056,6 +1070,181 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
                   ))
                 )}
               </div>
+            </div>
+
+            {/* Danger Zone: OTP-Verified Account Deletion for Owners & Tenants */}
+            <div className="rounded-xl border border-red-200 bg-red-50/40 p-6 dark:border-red-900/60 dark:bg-red-950/20">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-2 text-red-700 dark:text-red-400">
+                    <Trash2 className="h-4 w-4" />
+                    <h2 className="font-display text-base font-semibold">Delete Account</h2>
+                  </div>
+                  <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
+                    {profile.role === 'OWNER'
+                      ? 'Permanently delete your owner account via email OTP verification. If you are the sole owner, your hostel listings will also be removed from public search.'
+                      : 'Permanently delete your tenant portal login via email OTP verification. Hostel billing history stays safely archived with management.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDeleteOpen((v) => !v);
+                    setDeleteFeedback(null);
+                  }}
+                  className="shrink-0 rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100 dark:border-red-800 dark:bg-slate-900 dark:text-red-300 dark:hover:bg-red-950/60"
+                >
+                  {deleteOpen ? 'Cancel' : 'Delete My Account'}
+                </button>
+              </div>
+
+              {deleteOpen && (
+                <div className="mt-4 space-y-4 border-t border-red-200/80 pt-4 dark:border-red-900/50">
+                  {deleteFeedback && (
+                    <div
+                      role={deleteFeedback.kind === 'error' ? 'alert' : 'status'}
+                      className={`rounded-lg border px-3 py-2 text-xs ${
+                        deleteFeedback.kind === 'error'
+                          ? 'border-red-300 bg-red-100/70 text-red-800 dark:border-red-800 dark:bg-red-950/60 dark:text-red-200'
+                          : 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200'
+                      }`}
+                    >
+                      {deleteFeedback.message}
+                    </div>
+                  )}
+
+                  {deleteStep === 'IDLE' ? (
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        if (deleteBusy) return;
+                        setDeleteBusy(true);
+                        setDeleteFeedback(null);
+                        try {
+                          const res = await apiFetch<{ message: string }>('/api/account/delete-account/request-otp', {
+                            method: 'POST',
+                            body: JSON.stringify({ currentPassword: deletePassword }),
+                          });
+                          setDeleteStep('OTP_SENT');
+                          setDeleteFeedback({ kind: 'info', message: res.message });
+                          showToast('Verification OTP sent to your email.');
+                        } catch (err: any) {
+                          const msg = err.message || 'Could not send deletion verification OTP';
+                          setDeleteFeedback({ kind: 'error', message: msg });
+                          showToast(msg, 'error');
+                        } finally {
+                          setDeleteBusy(false);
+                        }
+                      }}
+                      className="space-y-3"
+                    >
+                      {profile.hasPassword && (
+                        <div>
+                          <label htmlFor="del-acct-pwd" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                            Confirm Current Password
+                          </label>
+                          <input
+                            id="del-acct-pwd"
+                            type="password"
+                            required
+                            value={deletePassword}
+                            onChange={(e) => setDeletePassword(e.target.value)}
+                            className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                          />
+                        </div>
+                      )}
+                      <p className="text-xs text-slate-600 dark:text-slate-400">
+                        We will send a 6-digit verification code to <strong className="font-mono">{profile.email}</strong>.
+                      </p>
+                      <button
+                        type="submit"
+                        disabled={deleteBusy}
+                        className="rounded-lg bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+                      >
+                        {deleteBusy ? 'Sending OTP...' : 'Send Deletion OTP to Email'}
+                      </button>
+                    </form>
+                  ) : (
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        if (deleteBusy) return;
+                        setDeleteBusy(true);
+                        setDeleteFeedback(null);
+                        try {
+                          const res = await apiFetch<{ message: string }>('/api/account/delete-account/confirm', {
+                            method: 'POST',
+                            body: JSON.stringify({
+                              code: deleteOtp.trim(),
+                              confirmPhrase: deleteConfirmPhrase.trim(),
+                            }),
+                          });
+                          showToast(res.message || 'Account permanently deleted.');
+                          window.location.assign('/');
+                        } catch (err: any) {
+                          const msg = err.message || 'Could not verify code and delete account';
+                          setDeleteFeedback({ kind: 'error', message: msg });
+                          showToast(msg, 'error');
+                        } finally {
+                          setDeleteBusy(false);
+                        }
+                      }}
+                      className="space-y-3"
+                    >
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <div>
+                          <label htmlFor="del-acct-otp" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                            6-Digit Email OTP
+                          </label>
+                          <input
+                            id="del-acct-otp"
+                            required
+                            maxLength={6}
+                            value={deleteOtp}
+                            onChange={(e) => setDeleteOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                            placeholder="123456"
+                            className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-sm tracking-widest dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="del-acct-confirm" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                            Type <span className="font-mono font-bold text-red-700 dark:text-red-400">DELETE</span> to confirm
+                          </label>
+                          <input
+                            id="del-acct-confirm"
+                            required
+                            value={deleteConfirmPhrase}
+                            onChange={(e) => setDeleteConfirmPhrase(e.target.value)}
+                            placeholder="DELETE"
+                            className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                          />
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="submit"
+                          disabled={deleteBusy || deleteOtp.length !== 6 || deleteConfirmPhrase.trim().toUpperCase() !== 'DELETE'}
+                          className="rounded-lg bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+                        >
+                          {deleteBusy ? 'Deleting Account...' : 'Permanently Delete Account'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={deleteBusy}
+                          onClick={() => {
+                            setDeleteStep('IDLE');
+                            setDeleteOtp('');
+                            setDeleteConfirmPhrase('');
+                          }}
+                          className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                        >
+                          Start Over
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         </div>

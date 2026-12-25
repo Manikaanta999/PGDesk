@@ -28,6 +28,7 @@ import { useAccessibleDialog } from '../ui/useAccessibleDialog';
 
 export type PlatformAdminSection =
   | 'organizations'
+  | 'directoryHostels'
   | 'pricing'
   | 'coupons'
   | 'leads'
@@ -55,6 +56,15 @@ export const PLATFORM_ADMIN_NAV_ITEMS: readonly PlatformAdminNavItem[] = [
     label: 'Organizations',
     shortLabel: 'Orgs',
     description: 'Hostel directory & provisioning',
+    group: 'core',
+    icon: Building2,
+  },
+  {
+    id: 'directoryHostels',
+    to: '/platform-admin/directory-hostels',
+    label: 'Area Directory Hostels',
+    shortLabel: 'Directory',
+    description: 'Seed local hostels & handover links',
     group: 'core',
     icon: Building2,
   },

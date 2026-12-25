@@ -31,6 +31,7 @@ import { loadPropertyPublicExtrasMap } from '../propertySocialLinks.ts';
 import {
   platformDemoRequestSchema,
   publicEnquirySchema,
+  publicHostelClaimRequestSchema,
   publicPropertyReviewSchema,
 } from '../../lib/validation.ts';
 import { resolveAuthUser } from '../../middleware/auth.ts';
@@ -310,10 +311,19 @@ publicRouter.get('/properties', async (req, res) => {
             )
           : null;
 
-      const softwareFeatures = computeSoftwareBadges({
-        accountTier,
-        subscriptionStatus,
-      });
+      const rawIsOwnerConfigured =
+        p.listingOrigin !== 'ADMIN_CURATED' || p.ownerClaimStatus === 'CONFIGURED';
+      const softwareFeatures = rawIsOwnerConfigured
+        ? computeSoftwareBadges({
+            accountTier,
+            subscriptionStatus,
+          })
+        : {
+            isSoftwarePowered: false,
+            hasWhatsappAlerts: false,
+            hasDigitalReceipts: false,
+            hasStudentPortal: false,
+          };
 
       const media = splitPropertyMedia(
         Array.isArray(p.photos) ? p.photos : [],
@@ -324,11 +334,18 @@ publicRouter.get('/properties', async (req, res) => {
       const extras = extrasMap.get(p.id) ?? EMPTY_PROPERTY_PUBLIC_EXTRAS;
       const useManualAvailability =
         accountTier === 'LISTING_ONLY' && extras.manualVacantBeds !== null;
-      const effectiveVacantBeds = useManualAvailability
-        ? extras.manualVacantBeds!
-        : pricing.vacantBeds;
-      const effectiveTotalBeds = useManualAvailability ? 0 : pricing.totalBeds;
-      const vacantBedsIsTenPlus = useManualAvailability && extras.manualVacantBeds! >= 10;
+      const effectiveVacantBeds = rawIsOwnerConfigured
+        ? useManualAvailability
+          ? extras.manualVacantBeds!
+          : pricing.vacantBeds
+        : 0;
+      const effectiveTotalBeds = rawIsOwnerConfigured
+        ? useManualAvailability
+          ? 0
+          : pricing.totalBeds
+        : 0;
+      const vacantBedsIsTenPlus =
+        rawIsOwnerConfigured && useManualAvailability && extras.manualVacantBeds! >= 10;
 
       return {
         id: p.id,
@@ -347,12 +364,14 @@ publicRouter.get('/properties', async (req, res) => {
         amenities: p.amenities,
         photos: media.photos,
         videos: media.videos,
-        contactPhone: extractIndianDialDigits(p.contactPhone),
-        socialLinks: {
-          instagramUrl: extras.instagramUrl || EMPTY_PROPERTY_SOCIAL_LINKS.instagramUrl,
-          facebookUrl: extras.facebookUrl || EMPTY_PROPERTY_SOCIAL_LINKS.facebookUrl,
-          youtubeUrl: extras.youtubeUrl || EMPTY_PROPERTY_SOCIAL_LINKS.youtubeUrl,
-        },
+        contactPhone: rawIsOwnerConfigured ? extractIndianDialDigits(p.contactPhone) : '',
+        socialLinks: rawIsOwnerConfigured
+          ? {
+              instagramUrl: extras.instagramUrl || EMPTY_PROPERTY_SOCIAL_LINKS.instagramUrl,
+              facebookUrl: extras.facebookUrl || EMPTY_PROPERTY_SOCIAL_LINKS.facebookUrl,
+              youtubeUrl: extras.youtubeUrl || EMPTY_PROPERTY_SOCIAL_LINKS.youtubeUrl,
+            }
+          : { ...EMPTY_PROPERTY_SOCIAL_LINKS },
         description: p.description,
         totalBeds: effectiveTotalBeds,
         vacantBeds: effectiveVacantBeds,
@@ -363,6 +382,9 @@ publicRouter.get('/properties', async (req, res) => {
         avgRating,
         reviewCount,
         softwareFeatures,
+        listingOrigin: p.listingOrigin,
+        ownerClaimStatus: p.ownerClaimStatus,
+        isOwnerConfigured: rawIsOwnerConfigured,
       };
     });
 
@@ -626,7 +648,16 @@ publicRouter.get('/properties/:slug', async (req, res) => {
       locality: prop.locality,
       city: prop.city,
     });
-    const softwareFeatures = computeSoftwareBadges(org ?? null);
+    const rawIsOwnerConfigured =
+      prop.listingOrigin !== 'ADMIN_CURATED' || prop.ownerClaimStatus === 'CONFIGURED';
+    const softwareFeatures = rawIsOwnerConfigured
+      ? computeSoftwareBadges(org ?? null)
+      : {
+          isSoftwarePowered: false,
+          hasWhatsappAlerts: false,
+          hasDigitalReceipts: false,
+          hasStudentPortal: false,
+        };
     const media = splitPropertyMedia(
       Array.isArray(prop.photos) ? prop.photos : [],
       uploadedMediaMeta,
@@ -636,11 +667,18 @@ publicRouter.get('/properties/:slug', async (req, res) => {
     const extras = extrasMap.get(prop.id) ?? EMPTY_PROPERTY_PUBLIC_EXTRAS;
     const useManualAvailability =
       org?.accountTier === 'LISTING_ONLY' && extras.manualVacantBeds !== null;
-    const effectiveVacantBeds = useManualAvailability
-      ? extras.manualVacantBeds!
-      : pricing.vacantBeds;
-    const effectiveTotalBeds = useManualAvailability ? 0 : pricing.totalBeds;
-    const vacantBedsIsTenPlus = useManualAvailability && extras.manualVacantBeds! >= 10;
+    const effectiveVacantBeds = rawIsOwnerConfigured
+      ? useManualAvailability
+        ? extras.manualVacantBeds!
+        : pricing.vacantBeds
+      : 0;
+    const effectiveTotalBeds = rawIsOwnerConfigured
+      ? useManualAvailability
+        ? 0
+        : pricing.totalBeds
+      : 0;
+    const vacantBedsIsTenPlus =
+      rawIsOwnerConfigured && useManualAvailability && extras.manualVacantBeds! >= 10;
 
     return res.json({
       property: {
@@ -658,13 +696,15 @@ publicRouter.get('/properties/:slug', async (req, res) => {
         photos: media.photos,
         videos: media.videos,
         rules: prop.rules,
-        contactName: prop.contactName,
-        contactPhone: prop.contactPhone,
-        socialLinks: {
-          instagramUrl: extras.instagramUrl || EMPTY_PROPERTY_SOCIAL_LINKS.instagramUrl,
-          facebookUrl: extras.facebookUrl || EMPTY_PROPERTY_SOCIAL_LINKS.facebookUrl,
-          youtubeUrl: extras.youtubeUrl || EMPTY_PROPERTY_SOCIAL_LINKS.youtubeUrl,
-        },
+        contactName: rawIsOwnerConfigured ? prop.contactName : 'Pending Owner Verification',
+        contactPhone: rawIsOwnerConfigured ? extractIndianDialDigits(prop.contactPhone) : '',
+        socialLinks: rawIsOwnerConfigured
+          ? {
+              instagramUrl: extras.instagramUrl || EMPTY_PROPERTY_SOCIAL_LINKS.instagramUrl,
+              facebookUrl: extras.facebookUrl || EMPTY_PROPERTY_SOCIAL_LINKS.facebookUrl,
+              youtubeUrl: extras.youtubeUrl || EMPTY_PROPERTY_SOCIAL_LINKS.youtubeUrl,
+            }
+          : { ...EMPTY_PROPERTY_SOCIAL_LINKS },
         description: prop.description,
         totalBeds: effectiveTotalBeds,
         vacantBeds: effectiveVacantBeds,
@@ -675,6 +715,9 @@ publicRouter.get('/properties/:slug', async (req, res) => {
         avgRating,
         reviewCount,
         softwareFeatures,
+        listingOrigin: prop.listingOrigin,
+        ownerClaimStatus: prop.ownerClaimStatus,
+        isOwnerConfigured: rawIsOwnerConfigured,
         reviews,
       },
       organization: org
@@ -846,5 +889,74 @@ publicRouter.post('/enquiries', async (req, res) => {
   } catch (err) {
     logServerError('public.enquiries_failed', err, { req, res });
     return res.status(500).json({ error: 'Failed to submit enquiry' });
+  }
+});
+
+publicRouter.post('/properties/:slug/claim', async (req, res) => {
+  try {
+    await ensureSeeded();
+    const ip = req.ip || 'unknown';
+    if (!(await checkRateLimit(`property-claim:${ip}:${req.params.slug}`, 4, 60 * 60 * 1000))) {
+      return res.status(429).json({ error: 'Too many handover requests. Please try again later.' });
+    }
+
+    const parsed = publicHostelClaimRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid claim details.' });
+    }
+    if (parsed.data.website.trim()) {
+      return res.status(202).json({ message: 'Handover request submitted for verification.' });
+    }
+
+    const emailCheck = await validateEmailForAccountFlow(parsed.data.claimantEmail);
+    if (!emailCheck.ok) {
+      return res.status(400).json({ code: emailCheck.code, error: emailCheck.error });
+    }
+
+    const [prop] = await db
+      .select()
+      .from(schema.properties)
+      .where(
+        and(
+          eq(schema.properties.slug, req.params.slug),
+          eq(schema.properties.isPublic, true),
+          eq(schema.properties.recordStatus, 'ACTIVE'),
+          isNull(schema.properties.deletedAt)
+        )
+      )
+      .limit(1);
+
+    if (!prop) {
+      return res.status(404).json({ error: 'Hostel listing not found.' });
+    }
+    if (prop.ownerClaimStatus !== 'UNCLAIMED') {
+      return res.status(409).json({
+        error: 'This hostel already has an active owner account. Sign in or contact support.',
+      });
+    }
+
+    const phone10 = parsed.data.claimantPhone.replace(/\D/g, '').slice(-10);
+    const [created] = await db
+      .insert(schema.hostelClaimRequests)
+      .values({
+        propertyId: prop.id,
+        organizationId: prop.organizationId,
+        claimantName: parsed.data.claimantName,
+        claimantEmail: emailCheck.normalizedEmail,
+        claimantPhone: phone10,
+        requestedAccountTier: parsed.data.requestedAccountTier,
+        verificationNote: parsed.data.verificationNote,
+        status: 'PENDING',
+      })
+      .returning();
+
+    return res.status(201).json({
+      claimRequest: { id: created.id, status: created.status },
+      message:
+        'Handover request received! Our admin team will verify your details and email your hostel activation link.',
+    });
+  } catch (err) {
+    logServerError('public.property_claim_failed', err, { req, res });
+    return res.status(500).json({ error: 'Could not submit handover request right now.' });
   }
 });

@@ -239,6 +239,10 @@ export const users = pgTable(
     pendingEmailLockedUntil: timestamp('pending_email_locked_until'),
     pendingPhoneFailedAttempts: integer('pending_phone_failed_attempts').notNull().default(0),
     pendingPhoneLockedUntil: timestamp('pending_phone_locked_until'),
+    deleteAccountCodeHash: text('delete_account_code_hash'),
+    deleteAccountExpiresAt: timestamp('delete_account_expires_at'),
+    deleteAccountFailedAttempts: integer('delete_account_failed_attempts').notNull().default(0),
+    deleteAccountLockedUntil: timestamp('delete_account_locked_until'),
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
@@ -297,6 +301,9 @@ export const properties = pgTable(
     billingDay: integer('billing_day').notNull().default(1),
     automationEnabled: boolean('automation_enabled').notNull().default(false),
     recordStatus: text('record_status').notNull().default('ACTIVE'),
+    listingOrigin: text('listing_origin').notNull().default('OWNER_CREATED'),
+    ownerClaimStatus: text('owner_claim_status').notNull().default('CLAIMED'),
+    ownerConfiguredAt: timestamp('owner_configured_at'),
     logbookActivatedAt: timestamp('logbook_activated_at'),
     logbookActivatedByUserId: integer('logbook_activated_by_user_id').references(() => users.id),
     deletedAt: timestamp('deleted_at'),
@@ -310,6 +317,14 @@ export const properties = pgTable(
     check(
       'properties_record_status_check',
       sql`${table.recordStatus} IN ('ACTIVE', 'ARCHIVED')`
+    ),
+    check(
+      'properties_listing_origin_check',
+      sql`${table.listingOrigin} IN ('OWNER_CREATED', 'ADMIN_CURATED')`
+    ),
+    check(
+      'properties_owner_claim_status_check',
+      sql`${table.ownerClaimStatus} IN ('UNCLAIMED', 'CLAIMED', 'CONFIGURED')`
     ),
     check(
       'properties_latitude_check',
@@ -2732,5 +2747,57 @@ export const propertyReviewsRelations = relations(propertyReviews, ({ one }) => 
   reviewer: one(users, {
     fields: [propertyReviews.reviewerUserId],
     references: [users.id],
+  }),
+}));
+
+export const hostelClaimRequests = pgTable(
+  'hostel_claim_requests',
+  {
+    id: serial('id').primaryKey(),
+    propertyId: integer('property_id')
+      .references(() => properties.id, { onDelete: 'cascade' })
+      .notNull(),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    claimantName: text('claimant_name').notNull(),
+    claimantEmail: text('claimant_email').notNull(),
+    claimantPhone: text('claimant_phone').notNull(),
+    verificationNote: text('verification_note').notNull().default(''),
+    requestedAccountTier: text('requested_account_tier').notNull().default('LISTING_ONLY'),
+    status: text('status').notNull().default('PENDING'),
+    reviewedByUserId: integer('reviewed_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    reviewedAt: timestamp('reviewed_at', { withTimezone: true }),
+    invitationId: integer('invitation_id').references(() => invitations.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('hostel_claim_requests_property_idx').on(table.propertyId, table.status),
+    index('hostel_claim_requests_org_idx').on(table.organizationId, table.status),
+    index('hostel_claim_requests_created_idx').on(table.createdAt),
+    check(
+      'hostel_claim_requests_tier_check',
+      sql`${table.requestedAccountTier} IN ('LISTING_ONLY', 'LISTING_AND_SOFTWARE')`
+    ),
+    check(
+      'hostel_claim_requests_status_check',
+      sql`${table.status} IN ('PENDING', 'INVITATION_SENT', 'APPROVED', 'REJECTED')`
+    ),
+  ]
+);
+
+export const hostelClaimRequestsRelations = relations(hostelClaimRequests, ({ one }) => ({
+  property: one(properties, {
+    fields: [hostelClaimRequests.propertyId],
+    references: [properties.id],
+  }),
+  organization: one(organizations, {
+    fields: [hostelClaimRequests.organizationId],
+    references: [organizations.id],
   }),
 }));
