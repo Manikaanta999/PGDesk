@@ -18,7 +18,7 @@ export function AccessibleModal({
   onClose,
   ariaLabel,
   ariaLabelledBy,
-  className = 'fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4',
+  className = 'fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs focus:outline-none',
   closeOnBackdropClick = false,
   children,
 }: AccessibleModalProps) {

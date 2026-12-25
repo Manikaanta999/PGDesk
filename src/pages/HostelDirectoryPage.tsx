@@ -1,5 +1,5 @@
 import { Select } from '../components/ui/Select';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   ArrowRight,
@@ -12,8 +12,10 @@ import {
   Phone,
   Search,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Star,
+  X,
 } from 'lucide-react';
 import { PublicFooter } from '../components/public/PublicFooter';
 import { PublicNavbar } from '../components/public/PublicNavbar';
@@ -100,8 +102,32 @@ export function HostelDirectoryPage() {
   const [listings, setListings] = useState<PublicPropertyCard[]>([]);
   const [dbHubs, setDbHubs] = useState<AutoExtractedLocationHub[]>([]);
   const [showAllHubs, setShowAllHubs] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const filterPopoverRef = useRef<HTMLDivElement | null>(null);
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!filtersOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setFiltersOpen(false);
+    };
+    const handleMouseDown = (e: MouseEvent) => {
+      if (
+        filterPopoverRef.current &&
+        !filterPopoverRef.current.contains(e.target as Node) &&
+        window.innerWidth >= 768
+      ) {
+        setFiltersOpen(false);
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    document.addEventListener('mousedown', handleMouseDown);
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+      document.removeEventListener('mousedown', handleMouseDown);
+    };
+  }, [filtersOpen]);
 
   useEffect(() => {
     setQuery(searchParams.get('q') || '');
@@ -315,6 +341,128 @@ export function HostelDirectoryPage() {
     setSearchParams(next, { replace: true });
   };
 
+  const activeFilterCount =
+    (activeLocation ? 1 : 0) +
+    (gender !== 'ALL' ? 1 : 0) +
+    (sortBy !== 'recommended' ? 1 : 0) +
+    (radiusKm !== '' ? 1 : 0);
+
+  const resetAllFilters = () => {
+    setGender('ALL');
+    setSortBy('recommended');
+    setRadiusKm('');
+    const next = new URLSearchParams(searchParams);
+    next.delete('gender');
+    setSearchParams(next, { replace: true });
+    if (activeLocation) {
+      navigate('/hostels');
+    }
+  };
+
+  const renderFilterControls = () => (
+    <div className="space-y-4">
+      <div>
+        <label className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+          City
+        </label>
+        <Select
+          aria-label="Select city"
+          value={activeLocation?.slug ?? ''}
+          onChange={(e) => {
+            navigate(e.target.value ? `/hostels/${e.target.value}` : '/hostels');
+          }}
+          className="min-h-[40px] w-full rounded-xl border border-slate-200 bg-[#FAFCFB] px-3 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 dark:border-slate-700 dark:bg-[#050A14] dark:text-white"
+        >
+          <option value="">All Cities (India)</option>
+          {SEO_LOCATIONS.map((loc) => (
+            <option key={loc.slug} value={loc.slug}>
+              {loc.city} — {loc.state}
+            </option>
+          ))}
+        </Select>
+      </div>
+
+      <div>
+        <span className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+          Category
+        </span>
+        <div className="grid grid-cols-4 gap-1.5">
+          {(['ALL', 'BOYS', 'GIRLS', 'COED'] as const).map((g) => (
+            <button
+              key={g}
+              type="button"
+              onClick={() => handleGenderChange(g)}
+              className={`min-h-[38px] rounded-xl px-2 text-xs font-semibold transition-colors ${
+                gender === g
+                  ? 'bg-[#065F46] text-white shadow-2xs'
+                  : 'border border-slate-200 bg-white text-slate-700 hover:border-emerald-500/40 hover:text-[#065F46] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+              }`}
+            >
+              {g === 'ALL' ? 'All' : g === 'BOYS' ? 'Boys' : g === 'GIRLS' ? 'Girls' : 'Co-Ed'}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div>
+          <label className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            Sort By
+          </label>
+          <Select
+            aria-label="Sort hostel listings"
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+            className="min-h-[40px] w-full rounded-xl border border-slate-200 bg-[#FAFCFB] px-3 text-xs font-semibold dark:border-slate-700 dark:bg-[#050A14] dark:text-white"
+          >
+            <option value="recommended">Recommended</option>
+            <option value="nearest">Nearest First</option>
+            <option value="rating">Top Rated</option>
+            <option value="price_low">Lowest Monthly Rent</option>
+          </Select>
+        </div>
+
+        <div>
+          <label className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            Radius
+          </label>
+          <Select
+            aria-label="Filter distance radius"
+            value={radiusKm}
+            disabled={!userCoords}
+            onChange={(e) => setRadiusKm(e.target.value)}
+            className="min-h-[40px] w-full rounded-xl border border-slate-200 bg-[#FAFCFB] px-3 text-xs font-semibold disabled:opacity-50 dark:border-slate-700 dark:bg-[#050A14] dark:text-white"
+          >
+            <option value="">{userCoords ? 'Any distance' : 'Use GPS first'}</option>
+            <option value="1">Within 1 km</option>
+            <option value="2">Within 2 km</option>
+            <option value="5">Within 5 km</option>
+            <option value="10">Within 10 km</option>
+            <option value="25">Within 25 km</option>
+          </Select>
+        </div>
+      </div>
+
+      <div className="flex items-center justify-between border-t border-slate-100 pt-3 dark:border-slate-800">
+        <button
+          type="button"
+          onClick={resetAllFilters}
+          disabled={activeFilterCount === 0}
+          className="text-xs font-semibold text-slate-500 hover:text-slate-800 disabled:opacity-40 dark:text-slate-400 dark:hover:text-slate-200"
+        >
+          Reset filters
+        </button>
+        <button
+          type="button"
+          onClick={() => setFiltersOpen(false)}
+          className="rounded-xl bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B]"
+        >
+          Show {listings.length} {listings.length === 1 ? 'hostel' : 'hostels'}
+        </button>
+      </div>
+    </div>
+  );
+
   return (
     <div className="min-h-screen bg-[#FAFCFB] text-slate-900 dark:bg-[#030712] dark:text-slate-100">
       <SeoHead
@@ -327,7 +475,8 @@ export function HostelDirectoryPage() {
 
       <PublicNavbar primaryCtaLabel="List Your Hostel" primaryCtaHref="/#request-demo" />
 
-      <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
+      {/* Compact Unboxed Hero (Scrolls Away Naturally) */}
+      <section className="mx-auto max-w-7xl px-4 pt-5 pb-4 sm:px-6 lg:px-8">
         <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
           <Link to="/" className="hover:text-[#065F46] dark:hover:text-emerald-400">Home</Link>
           <span>/</span>
@@ -342,231 +491,261 @@ export function HostelDirectoryPage() {
           )}
         </nav>
 
-        {/* Location Hero & Search Filter Bar */}
-        <section className="pg-card-static mt-4 p-6 sm:p-8">
-          <div className="flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
-            <div className="max-w-3xl">
-              <p className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50/80 px-3 py-1 text-xs font-semibold text-[#065F46] dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-300">
-                <MapPin className="h-3.5 w-3.5 text-[#10B981]" />
-                {activeLocation
-                  ? `${activeLocation.city}, ${activeLocation.state}`
-                  : 'Andhra Pradesh · Telangana · Pan-India'}
-              </p>
-              <h1 className="mt-3 font-display text-3xl font-extrabold tracking-tight text-slate-900 sm:text-4xl dark:text-white">
-                {activeLocation
-                  ? `Hostels & PGs in ${activeLocation.city}`
-                  : 'Search Student Hostels & PGs Across India'}
-              </h1>
-              <p className="mt-2.5 text-base leading-relaxed text-slate-600 dark:text-slate-300">
-                {activeLocation
-                  ? activeLocation.tagline
-                  : 'Starting across major AP & TS college belts like Guntur, Vijayawada, Visakhapatnam, Tirupati, and Hyderabad — expanding across Bengaluru, Chennai, Pune, Mumbai, Delhi NCR, and beyond.'}
-              </p>
-            </div>
-            {activeLocation && (
-              <div className="shrink-0 rounded-2xl border border-slate-200 bg-[#FAFCFB] px-4 py-3 text-sm dark:border-slate-800 dark:bg-slate-950">
-                <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Typical Monthly Sharing</p>
-                <p className="mt-0.5 font-mono font-bold tabular-nums text-[#065F46] dark:text-emerald-400">
-                  {activeLocation.typicalMonthlyRentRange}
-                </p>
-              </div>
-            )}
+        <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+          <div>
+            <p className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/20 bg-emerald-500/5 px-2.5 py-0.5 text-[11px] font-medium text-[#065F46] dark:border-emerald-500/25 dark:bg-emerald-500/10 dark:text-emerald-300">
+              <MapPin className="h-3 w-3 text-[#10B981]" />
+              {activeLocation
+                ? `${activeLocation.city}, ${activeLocation.state}`
+                : 'Andhra Pradesh · Telangana · Pan-India'}
+            </p>
+            <h1 className="mt-2 font-display text-2xl font-semibold tracking-tight text-slate-900 sm:text-3xl dark:text-white">
+              {activeLocation
+                ? `Hostels & PGs in ${activeLocation.city}`
+                : 'Find Student Hostels & PGs'}
+            </h1>
+            <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+              {activeLocation
+                ? activeLocation.tagline
+                : 'Verified stays near colleges in AP, TS & major Indian cities.'}
+            </p>
           </div>
+          {activeLocation && (
+            <div className="inline-flex shrink-0 items-center gap-2 self-start rounded-xl border border-slate-200/80 bg-white/80 px-3 py-1.5 text-xs sm:self-auto dark:border-slate-800 dark:bg-slate-900/70">
+              <span className="text-slate-500 dark:text-slate-400">Sharing:</span>
+              <span className="font-mono font-semibold tabular-nums text-[#065F46] dark:text-emerald-400">
+                {activeLocation.typicalMonthlyRentRange}
+              </span>
+            </div>
+          )}
+        </div>
+      </section>
 
-          <div className="mt-6 grid gap-3 md:grid-cols-12">
-            <div className="relative md:col-span-5">
-              <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+      {/* Dedicated Single-Row Sticky Search Bar */}
+      <div className="sticky top-[57px] z-40 border-y border-slate-200/80 bg-[#FAFCFB]/88 py-2.5 backdrop-blur-md transition-shadow dark:border-white/10 dark:bg-[#030712]/85">
+        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+          <div ref={filterPopoverRef} className="relative flex items-center gap-2">
+            {/* Main Search Input */}
+            <div className="relative min-w-0 flex-1">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
               <input
                 type="search"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder={
                   activeLocation
-                    ? `Search areas in ${activeLocation.city} (e.g. ${activeLocation.famousAreas[0]})`
-                    : 'Search hostel, landmark, college or city'
+                    ? `Search ${activeLocation.city}…`
+                    : 'Search college, area or PG…'
                 }
                 aria-label="Search hostels and college areas"
-                className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-[#FAFCFB] pl-10 pr-4 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 dark:border-slate-800 dark:bg-[#050A14] dark:text-white"
+                className={`h-[42px] w-full rounded-xl border border-slate-200/90 bg-white/95 pl-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 dark:border-slate-800 dark:bg-[#070D19]/95 dark:text-white ${
+                  query.trim().length >= 2 ? 'pr-14' : 'pr-3'
+                }`}
               />
-            </div>
-
-              <div className="flex gap-1.5 md:col-span-2">
-                <button
-                  type="button"
-                  onClick={requestNearMeLocation}
-                  disabled={locating}
-                  className={`inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors ${
-                    userCoords
-                      ? 'border-emerald-500 bg-emerald-500/10 text-[#065F46] dark:border-emerald-400 dark:text-emerald-300'
-                      : 'border-slate-200 bg-[#FAFCFB] text-slate-700 hover:border-emerald-500/50 dark:border-slate-800 dark:bg-[#050A14] dark:text-slate-200'
-                  }`}
-                >
-                  <LocateFixed className="h-3.5 w-3.5 shrink-0" />
-                  <span>{locating ? 'Locating…' : userCoords ? `Near ${userCoords.label || 'Me'}` : 'Near Me (GPS)'}</span>
-                </button>
-                {userCoords && (
-                  <button
-                    type="button"
-                    aria-label="Clear location filter"
-                    onClick={() => {
-                      setUserCoords(null);
-                      setRadiusKm('');
-                      setLocationNotice(null);
-                    }}
-                    className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-slate-200 px-2.5 text-xs font-semibold text-slate-500 hover:text-slate-800 dark:border-slate-800 dark:text-slate-400"
-                  >
-                    ✕
-                  </button>
-                )}
-              </div>
-
-            <div className="md:col-span-2">
-              <Select
-                aria-label="Select city"
-                value={activeLocation?.slug ?? ''}
-                onChange={(e) => navigate(e.target.value ? `/hostels/${e.target.value}` : '/hostels')}
-                className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-[#FAFCFB] px-3 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 dark:border-slate-800 dark:bg-[#050A14] dark:text-white"
-              >
-                <option value="">All Cities (India)</option>
-                {SEO_LOCATIONS.map((loc) => (
-                  <option key={loc.slug} value={loc.slug}>
-                    {loc.city} — {loc.state}
-                  </option>
-                ))}
-              </Select>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1.5 md:col-span-3">
-              {(['ALL', 'BOYS', 'GIRLS', 'COED'] as const).map((g) => (
-                <button
-                  key={g}
-                  type="button"
-                  onClick={() => handleGenderChange(g)}
-                  className={`min-h-[40px] flex-1 rounded-full px-2.5 text-xs font-semibold transition-colors ${
-                    gender === g
-                      ? 'bg-[#065F46] text-white shadow-2xs'
-                      : 'border border-slate-200 bg-white text-slate-700 hover:border-emerald-500/40 hover:text-[#065F46] dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300'
-                  }`}
-                >
-                  {g === 'ALL' ? 'All' : g === 'BOYS' ? 'Boys' : g === 'GIRLS' ? 'Girls' : 'Co-Ed'}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3.5 text-xs dark:border-slate-800/80">
-            <div className="flex flex-wrap items-center gap-2">
-              <label className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
-                <span>Sort:</span>
-                <Select
-                  aria-label="Sort hostel listings"
-                  value={sortBy}
-                  onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
-                  className="min-h-[34px] rounded-lg border border-slate-200 bg-[#FAFCFB] px-2.5 text-xs font-semibold dark:border-slate-800 dark:bg-[#050A14]"
-                >
-                  <option value="recommended">Recommended</option>
-                  <option value="nearest">Nearest First</option>
-                  <option value="rating">Top Rated</option>
-                  <option value="price_low">Lowest Monthly Rent</option>
-                </Select>
-              </label>
               {query.trim().length >= 2 && (
                 <button
                   type="button"
                   onClick={handleUseTypedAreaPin}
                   disabled={locating}
-                  className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-2.5 text-xs font-semibold text-cyan-800 hover:bg-cyan-500/20 dark:text-cyan-300"
+                  title={`Pin "${query.trim()}" for exact distance`}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 inline-flex items-center gap-1 rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-2 py-1 text-[11px] font-semibold text-cyan-700 hover:bg-cyan-500/20 dark:text-cyan-300"
                 >
                   <MapPin className="h-3 w-3" />
-                  <span>Pin "{query.trim()}"</span>
+                  <span className="hidden sm:inline">Pin</span>
                 </button>
               )}
+            </div>
+
+            {/* Compact Near GPS Button + inline reset when active */}
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                onClick={requestNearMeLocation}
+                disabled={locating}
+                aria-label="Find hostels near my current GPS location"
+                className={`inline-flex h-[42px] items-center justify-center gap-1.5 rounded-xl border px-2.5 sm:px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  userCoords
+                    ? 'border-emerald-500 bg-emerald-500/12 text-[#065F46] dark:border-emerald-400/70 dark:text-emerald-300'
+                    : 'border-slate-200/90 bg-white/95 text-slate-700 hover:border-emerald-500/50 dark:border-slate-800 dark:bg-[#070D19]/95 dark:text-slate-200'
+                }`}
+              >
+                <LocateFixed className="h-3.5 w-3.5 shrink-0" />
+                {locating ? (
+                  <span>Locating…</span>
+                ) : userCoords ? (
+                  <span>{userCoords.label || 'GPS'}</span>
+                ) : (
+                  <span>
+                    <span className="hidden sm:inline">Near </span>GPS
+                  </span>
+                )}
+              </button>
               {userCoords && (
-                <label className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
-                  <span>Radius:</span>
-                  <Select
-                    aria-label="Filter distance radius"
-                    value={radiusKm}
-                    onChange={(e) => setRadiusKm(e.target.value)}
-                    className="min-h-[34px] rounded-lg border border-slate-200 bg-[#FAFCFB] px-2.5 text-xs font-semibold dark:border-slate-800 dark:bg-[#050A14]"
-                  >
-                    <option value="">Any distance</option>
-                    <option value="1">Within 1 km</option>
-                    <option value="2">Within 2 km</option>
-                    <option value="5">Within 5 km</option>
-                    <option value="10">Within 10 km</option>
-                    <option value="25">Within 25 km</option>
-                  </Select>
-                </label>
-              )}
-            </div>
-            {locationNotice && (
-              <p className="text-xs text-amber-700 dark:text-amber-300">{locationNotice}</p>
-            )}
-          </div>
-
-          {activeLocation && (
-            <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-4 dark:border-slate-800">
-              <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                Popular areas in {activeLocation.city}:
-              </span>
-              {activeLocation.famousAreas.map((area) => (
-                <button
-                  key={area}
-                  type="button"
-                  onClick={() => applyAreaFilter(area)}
-                  className="rounded-full border border-slate-200 bg-[#FAFCFB] px-3 py-1 text-xs font-medium text-slate-700 transition-colors hover:border-emerald-500/60 hover:text-[#065F46] dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300"
-                >
-                  {area}
-                </button>
-              ))}
-              {query && (
                 <button
                   type="button"
-                  onClick={() => applyAreaFilter('')}
-                  className="text-xs font-semibold text-[#065F46] hover:underline dark:text-emerald-400"
+                  aria-label="Clear location filter"
+                  onClick={() => {
+                    setUserCoords(null);
+                    setRadiusKm('');
+                    setLocationNotice(null);
+                  }}
+                  className="inline-flex h-[42px] w-9 items-center justify-center rounded-xl border border-slate-200/90 bg-white/95 text-xs font-semibold text-slate-500 hover:text-slate-900 dark:border-slate-800 dark:bg-[#070D19]/95 dark:text-slate-400 dark:hover:text-white"
                 >
-                  Clear filter
+                  ✕
                 </button>
               )}
             </div>
-          )}
 
-          {dbHubs.length > 0 && (() => {
-            const PREVIEW_COUNT = 4;
-            const visibleHubs = showAllHubs ? dbHubs : dbHubs.slice(0, PREVIEW_COUNT);
-            const hiddenCount = Math.max(0, dbHubs.length - PREVIEW_COUNT);
-            return (
-              <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-4 dark:border-slate-800">
-                <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                  Live Hostel Locations &amp; Colleges:
+            {/* Compact Filters Button + Active Count Badge */}
+            <button
+              type="button"
+              aria-expanded={filtersOpen}
+              aria-haspopup="dialog"
+              onClick={() => setFiltersOpen((prev) => !prev)}
+              className={`inline-flex h-[42px] shrink-0 items-center justify-center gap-1.5 rounded-xl border px-2.5 sm:px-3.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                filtersOpen || activeFilterCount > 0
+                  ? 'border-emerald-600/50 bg-emerald-50 text-[#065F46] dark:border-emerald-500/50 dark:bg-emerald-950/50 dark:text-emerald-300'
+                  : 'border-slate-200/90 bg-white/95 text-slate-700 hover:border-emerald-500/50 dark:border-slate-800 dark:bg-[#070D19]/95 dark:text-slate-200'
+              }`}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
+              <span>Filters</span>
+              {activeFilterCount > 0 && (
+                <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#065F46] px-1 text-[10px] font-bold text-white dark:bg-emerald-500 dark:text-slate-950">
+                  {activeFilterCount}
                 </span>
-                {visibleHubs.map((hub) => (
-                  <Link
-                    key={hub.slug}
-                    to={`/hostels/${hub.slug}`}
-                    className="rounded-full border border-emerald-600/30 bg-emerald-50/70 px-3 py-1 text-xs font-semibold text-[#065F46] transition-colors hover:bg-emerald-100 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-300"
-                  >
-                    {hub.label} ({hub.hostelCount})
-                  </Link>
-                ))}
-                {hiddenCount > 0 && (
+              )}
+            </button>
+
+            {/* Desktop Filters Popover */}
+            {filtersOpen && (
+              <div
+                role="dialog"
+                aria-label="Hostel search filters"
+                className="hidden md:block absolute right-0 top-[calc(100%+10px)] z-50 w-[390px] rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-800 dark:bg-[#080F1E]"
+              >
+                <div className="mb-3 flex items-center justify-between">
+                  <span className="font-display text-sm font-semibold text-slate-900 dark:text-white">
+                    Filter Hostels
+                  </span>
                   <button
                     type="button"
-                    aria-expanded={showAllHubs}
-                    onClick={() => setShowAllHubs((prev) => !prev)}
-                    className="rounded-full border border-slate-300 bg-white px-3 py-1 text-xs font-semibold text-slate-700 transition-colors hover:border-emerald-500 hover:text-[#065F46] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-emerald-600 dark:hover:text-emerald-300"
+                    aria-label="Close filters"
+                    onClick={() => setFiltersOpen(false)}
+                    className="rounded-lg p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
                   >
-                    {showAllHubs ? 'Show less' : `+${hiddenCount} more`}
+                    <X className="h-4 w-4" />
                   </button>
-                )}
+                </div>
+                {renderFilterControls()}
               </div>
-            );
-          })()}
-        </section>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Mobile Bottom Sheet for Filters */}
+      {filtersOpen && (
+        <div className="md:hidden fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60 backdrop-blur-xs">
+          <div
+            className="fixed inset-0"
+            aria-hidden="true"
+            onClick={() => setFiltersOpen(false)}
+          />
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Hostel search filters"
+            className="relative z-10 w-full rounded-t-3xl border-t border-slate-200 bg-white px-5 pt-3 pb-[max(1.5rem,env(safe-area-inset-bottom))] shadow-2xl dark:border-slate-800 dark:bg-[#080F1E]"
+          >
+            <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-slate-300 dark:bg-slate-700" />
+            <div className="mb-4 flex items-center justify-between">
+              <span className="font-display text-base font-semibold text-slate-900 dark:text-white">
+                Filter Hostels
+              </span>
+              <button
+                type="button"
+                aria-label="Close filters"
+                onClick={() => setFiltersOpen(false)}
+                className="rounded-lg p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            {renderFilterControls()}
+          </div>
+        </div>
+      )}
+
+      <main className="mx-auto max-w-7xl px-4 pt-5 pb-10 sm:px-6 lg:px-8">
+        {locationNotice && (
+          <p className="mb-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-800 dark:text-amber-300">
+            {locationNotice}
+          </p>
+        )}
+
+        {/* Scroll-Away Horizontal Chip Strips */}
+        {activeLocation && (
+          <div className="mb-3 flex items-center gap-2 overflow-x-auto no-scrollbar whitespace-nowrap pb-1">
+            <span className="shrink-0 text-xs font-medium text-slate-500 dark:text-slate-400">
+              Popular in {activeLocation.city}:
+            </span>
+            {activeLocation.famousAreas.map((area) => (
+              <button
+                key={area}
+                type="button"
+                onClick={() => applyAreaFilter(area)}
+                className="shrink-0 rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-700 transition-colors hover:border-emerald-500/60 hover:text-[#065F46] dark:border-slate-800 dark:bg-slate-900/80 dark:text-slate-300"
+              >
+                {area}
+              </button>
+            ))}
+            {query && (
+              <button
+                type="button"
+                onClick={() => applyAreaFilter('')}
+                className="shrink-0 text-xs font-semibold text-[#065F46] hover:underline dark:text-emerald-400"
+              >
+                Clear
+              </button>
+            )}
+          </div>
+        )}
+
+        {dbHubs.length > 0 && (() => {
+          const PREVIEW_COUNT = 4;
+          const visibleHubs = showAllHubs ? dbHubs : dbHubs.slice(0, PREVIEW_COUNT);
+          const hiddenCount = Math.max(0, dbHubs.length - PREVIEW_COUNT);
+          return (
+            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar whitespace-nowrap pb-1">
+              <span className="shrink-0 text-xs font-medium text-slate-500 dark:text-slate-400">
+                Live Hostel Locations &amp; Colleges:
+              </span>
+              {visibleHubs.map((hub) => (
+                <Link
+                  key={hub.slug}
+                  to={`/hostels/${hub.slug}`}
+                  className="shrink-0 rounded-full border border-emerald-600/25 bg-emerald-50/70 px-3 py-1 text-xs font-medium text-[#065F46] transition-colors hover:bg-emerald-100 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-300"
+                >
+                  {hub.label} ({hub.hostelCount})
+                </Link>
+              ))}
+              {hiddenCount > 0 && (
+                <button
+                  type="button"
+                  aria-expanded={showAllHubs}
+                  onClick={() => setShowAllHubs((prev) => !prev)}
+                  className="shrink-0 rounded-full border border-slate-300 bg-white px-3 py-1 text-xs font-semibold text-slate-700 transition-colors hover:border-emerald-500 hover:text-[#065F46] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-emerald-600 dark:hover:text-emerald-300"
+                >
+                  {showAllHubs ? 'Show less' : `+${hiddenCount} more`}
+                </button>
+              )}
+            </div>
+          );
+        })()}
 
         {/* Live Search Listings */}
-        <section className="mt-8">
+        <section className="mt-6">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="font-display text-xl font-bold text-slate-900 dark:text-white">
               {loading
