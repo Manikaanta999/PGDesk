@@ -42,6 +42,7 @@ import {
   revokeInvitation,
 } from '../invitations.ts';
 import { loadUploadedMediaMetaMap, splitPropertyMedia } from '../propertyMediaDb.ts';
+import { loadPropertyReviewMetaMap } from '../propertyReviewMeta.ts';
 import { logServerError } from '../safeLogger.ts';
 import { isUploadedFileReference, parseUploadedFileId } from './authorization.ts';
 import {
@@ -188,6 +189,121 @@ export function createPlatformDirectoryHostelsRouter(deps: PlatformDirectoryHost
         actorId: req.user?.id,
       });
       return res.status(500).json({ error: 'Failed to resolve location coordinates.' });
+    }
+  });
+
+  router.get('/reviews/pending', async (req: AuthRequest, res: Response) => {
+    try {
+      const rows = await database
+        .select({
+          id: schema.propertyReviews.id,
+          propertyId: schema.propertyReviews.propertyId,
+          propertyName: schema.properties.name,
+          propertySlug: schema.properties.slug,
+          locality: schema.properties.locality,
+          city: schema.properties.city,
+          reviewerName: schema.propertyReviews.reviewerName,
+          stayDurationLabel: schema.propertyReviews.stayDurationLabel,
+          rating: schema.propertyReviews.rating,
+          title: schema.propertyReviews.title,
+          comment: schema.propertyReviews.comment,
+          isVerifiedStay: schema.propertyReviews.isVerifiedStay,
+          moderationStatus: schema.propertyReviews.moderationStatus,
+          createdAt: schema.propertyReviews.createdAt,
+        })
+        .from(schema.propertyReviews)
+        .innerJoin(schema.properties, eq(schema.propertyReviews.propertyId, schema.properties.id))
+        .where(eq(schema.propertyReviews.moderationStatus, 'PENDING'))
+        .orderBy(desc(schema.propertyReviews.createdAt))
+        .limit(100);
+
+      const metaMap =
+        rows.length > 0
+          ? await loadPropertyReviewMetaMap(
+              database,
+              rows.map((r) => r.id)
+            )
+          : new Map();
+
+      return res.json({
+        reviews: rows.map((r) => {
+          const meta = metaMap.get(r.id);
+          return {
+            ...r,
+            subRatings: meta?.subRatings ?? null,
+            exactOverall: meta?.exactOverall ?? r.rating,
+            anomalyReason: meta?.anomalyReason ?? '',
+          };
+        }),
+      });
+    } catch (err) {
+      logServerError('platform.pending_reviews_list_failed', err, {
+        req,
+        res,
+        actorId: req.user?.id,
+      });
+      return res.status(500).json({ error: 'Failed to load held ratings.' });
+    }
+  });
+
+  router.post('/reviews/:reviewId/moderate', async (req: AuthRequest, res: Response) => {
+    const actor = req.user!;
+    const reviewId = Number(req.params.reviewId);
+    if (!Number.isSafeInteger(reviewId) || reviewId < 1) {
+      return res.status(404).json({ error: 'Rating entry not found.' });
+    }
+    const parsed = z.object({ action: z.enum(['APPROVE', 'HIDE']) }).safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Action must be APPROVE or HIDE.' });
+    }
+    try {
+      const moderationStatus = parsed.data.action === 'APPROVE' ? 'APPROVED' : 'HIDDEN';
+      const currentTime = (deps.now ?? (() => new Date()))();
+      const updated = await database.transaction(async (tx) => {
+        const [row] = await tx
+          .select()
+          .from(schema.propertyReviews)
+          .where(eq(schema.propertyReviews.id, reviewId))
+          .limit(1);
+        if (!row) return null;
+
+        await tx
+          .update(schema.propertyReviews)
+          .set({ moderationStatus, updatedAt: currentTime })
+          .where(eq(schema.propertyReviews.id, reviewId));
+
+        await recordAuditTx(tx, {
+          organizationId: row.organizationId,
+          actorUserId: actor.id,
+          actorName: actor.name,
+          actorRole: 'ADMIN',
+          action: 'ADMIN_REVIEW_MODERATED',
+          entityType: 'PROPERTY_REVIEW',
+          entityId: reviewId,
+          metadata: {
+            propertyId: row.propertyId,
+            previousStatus: row.moderationStatus,
+            newStatus: moderationStatus,
+          },
+        });
+        return { ...row, moderationStatus };
+      });
+
+      if (!updated) {
+        return res.status(404).json({ error: 'Rating entry not found.' });
+      }
+      return res.json({
+        ok: true,
+        id: reviewId,
+        moderationStatus: updated.moderationStatus,
+      });
+    } catch (err) {
+      logServerError('platform.review_moderate_failed', err, {
+        req,
+        res,
+        actorId: actor.id,
+      });
+      return res.status(500).json({ error: 'Failed to update rating status.' });
     }
   });
 

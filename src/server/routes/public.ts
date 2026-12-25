@@ -29,6 +29,20 @@ import {
 } from '../../lib/socialLinks.ts';
 import { loadPropertyPublicExtrasMap } from '../propertySocialLinks.ts';
 import {
+  computeHostelRatingAggregate,
+  computeOverallScaleRating,
+  evaluateAntiSpamDecision,
+  formatSubFeatureSummaryText,
+  RATING_FEATURES,
+  sanitizeSubFeatureRatings,
+} from '../../lib/ratingPolicy.ts';
+import {
+  hashReviewSignal,
+  loadPropertyReviewMetaMap,
+  loadRecentReviewAntiSpamSignals,
+  recordPropertyReviewMetaTx,
+} from '../propertyReviewMeta.ts';
+import {
   platformDemoRequestSchema,
   publicEnquirySchema,
   publicHostelClaimRequestSchema,
@@ -216,8 +230,10 @@ publicRouter.get('/properties', async (req, res) => {
           db.select().from(schema.beds).where(inArray(schema.beds.propertyId, propIds)),
           db
             .select({
+              id: schema.propertyReviews.id,
               propertyId: schema.propertyReviews.propertyId,
               rating: schema.propertyReviews.rating,
+              isVerifiedStay: schema.propertyReviews.isVerifiedStay,
             })
             .from(schema.propertyReviews)
             .where(
@@ -230,6 +246,14 @@ publicRouter.get('/properties', async (req, res) => {
           loadPropertyPublicExtrasMap(db, propIds),
         ])
       : [[], [], [], new Map(), new Map()];
+
+    const allReviewMetaMap =
+      allReviews.length > 0
+        ? await loadPropertyReviewMetaMap(
+            db,
+            allReviews.map((r) => r.id)
+          )
+        : new Map();
 
     const latRaw = typeof req.query.lat === 'string' ? Number(req.query.lat) : NaN;
     const lngRaw = typeof req.query.lng === 'string' ? Number(req.query.lng) : NaN;
@@ -275,11 +299,20 @@ publicRouter.get('/properties', async (req, res) => {
         Array.isArray(p.roomPricingSummary) ? p.roomPricingSummary : []
       );
       const pReviews = allReviews.filter((rev) => rev.propertyId === p.id);
-      const reviewCount = pReviews.length;
-      const avgRating =
-        reviewCount > 0
-          ? Math.round((pReviews.reduce((acc, r) => acc + r.rating, 0) / reviewCount) * 10) / 10
-          : null;
+      const ratingAgg = computeHostelRatingAggregate(
+        pReviews.map((rev) => {
+          const meta = allReviewMetaMap.get(rev.id);
+          return {
+            rating: rev.rating,
+            isVerifiedStay: rev.isVerifiedStay,
+            subRatings: meta?.subRatings,
+            exactOverall: meta?.exactOverall,
+            trustWeight: meta?.trustWeight,
+          };
+        })
+      );
+      const reviewCount = ratingAgg.reviewCount;
+      const avgRating = ratingAgg.avgRating;
 
       const resolvedCoords = resolvePropertyCoordinates({
         latitude: p.latitude,
@@ -381,6 +414,7 @@ publicRouter.get('/properties', async (req, res) => {
         roomSummary: pricing.roomSummary,
         avgRating,
         reviewCount,
+        bestFeatures: ratingAgg.bestFeatures,
         softwareFeatures,
         listingOrigin: p.listingOrigin,
         ownerClaimStatus: p.ownerClaimStatus,
@@ -625,10 +659,18 @@ publicRouter.get('/properties/:slug', async (req, res) => {
           )
         )
         .orderBy(desc(schema.propertyReviews.createdAt))
-        .limit(40),
+        .limit(200),
       loadUploadedMediaMetaMap([Array.isArray(prop.photos) ? prop.photos : []]),
       loadPropertyPublicExtrasMap(db, [prop.id]),
     ]);
+
+    const reviewMetaMap =
+      reviews.length > 0
+        ? await loadPropertyReviewMetaMap(
+            db,
+            reviews.map((r) => r.id)
+          )
+        : new Map();
 
     const inventorySummary = summarizeRoomsByType(pRooms, pBeds);
 
@@ -637,11 +679,28 @@ publicRouter.get('/properties/:slug', async (req, res) => {
       Array.isArray(prop.roomPricingSummary) ? prop.roomPricingSummary : []
     );
 
-    const reviewCount = reviews.length;
-    const avgRating =
-      reviewCount > 0
-        ? Math.round((reviews.reduce((sum, r) => sum + r.rating, 0) / reviewCount) * 10) / 10
-        : null;
+    const ratingSummary = computeHostelRatingAggregate(
+      reviews.map((r) => {
+        const meta = reviewMetaMap.get(r.id);
+        return {
+          rating: r.rating,
+          isVerifiedStay: r.isVerifiedStay,
+          subRatings: meta?.subRatings,
+          exactOverall: meta?.exactOverall,
+          trustWeight: meta?.trustWeight,
+        };
+      })
+    );
+    const enrichedReviews = reviews.slice(0, 40).map((r) => {
+      const meta = reviewMetaMap.get(r.id);
+      return {
+        ...r,
+        subRatings: meta?.subRatings ?? null,
+        exactOverall: meta?.exactOverall ?? r.rating,
+      };
+    });
+    const reviewCount = ratingSummary.reviewCount;
+    const avgRating = ratingSummary.avgRating;
     const resolvedCoords = resolvePropertyCoordinates({
       latitude: prop.latitude,
       longitude: prop.longitude,
@@ -714,11 +773,12 @@ publicRouter.get('/properties/:slug', async (req, res) => {
         roomSummary: pricing.roomSummary,
         avgRating,
         reviewCount,
+        ratingSummary,
         softwareFeatures,
         listingOrigin: prop.listingOrigin,
         ownerClaimStatus: prop.ownerClaimStatus,
         isOwnerConfigured: rawIsOwnerConfigured,
-        reviews,
+        reviews: enrichedReviews,
       },
       organization: org
         ? {
@@ -739,12 +799,9 @@ publicRouter.get('/properties/:slug', async (req, res) => {
 publicRouter.post('/properties/:slug/reviews', async (req, res) => {
   try {
     const ip = req.ip || 'unknown';
-    if (!(await checkRateLimit(`property-review:${ip}:${req.params.slug}`, 5, 60 * 60 * 1000))) {
-      return res.status(429).json({ error: 'Too many reviews submitted. Please try again later.' });
-    }
     const parsed = publicPropertyReviewSchema.safeParse(req.body);
     if (!parsed.success) {
-      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid review data.' });
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid rating data.' });
     }
     if (parsed.data.website.trim()) {
       return res.status(202).json({ message: 'Thank you for your feedback.' });
@@ -783,41 +840,169 @@ publicRouter.post('/properties/:slug/reviews', async (req, res) => {
         }
       }
     } catch {
-      // Anonymous public review remains allowed under rate limit
+      // Anonymous public rating remains allowed under anti-spam policy
     }
 
-    const [created] = await db
-      .insert(schema.propertyReviews)
-      .values({
-        organizationId: prop.organizationId,
-        propertyId: prop.id,
-        reviewerUserId,
-        reviewerName: parsed.data.reviewerName,
-        stayDurationLabel: parsed.data.stayDurationLabel || 'Hostel Resident',
-        rating: parsed.data.rating,
-        title: parsed.data.title || '',
-        comment: parsed.data.comment,
-        isVerifiedStay,
-        moderationStatus: 'APPROVED',
-      })
-      .returning({
-        id: schema.propertyReviews.id,
-        reviewerName: schema.propertyReviews.reviewerName,
-        stayDurationLabel: schema.propertyReviews.stayDurationLabel,
-        rating: schema.propertyReviews.rating,
-        title: schema.propertyReviews.title,
-        comment: schema.propertyReviews.comment,
-        isVerifiedStay: schema.propertyReviews.isVerifiedStay,
-        createdAt: schema.propertyReviews.createdAt,
+    const subRatings = sanitizeSubFeatureRatings(
+      parsed.data.subRatings as Record<string, unknown>
+    );
+    const { exactOverall, roundedRating, ratedCount } = computeOverallScaleRating(subRatings);
+    if (ratedCount < 5 || roundedRating < 1) {
+      return res.status(400).json({
+        error: 'Please rate all required hostel categories on the 1–5 scale.',
       });
+    }
 
-    return res.status(201).json({
-      review: created,
-      message: 'Review published! Thank you for helping future students choose safely.',
+    const ipHash = hashReviewSignal(ip);
+    const deviceHash = hashReviewSignal(
+      parsed.data.clientToken || String(req.headers['x-device-id'] || '')
+    );
+
+    const signals = await loadRecentReviewAntiSpamSignals(db, {
+      propertyId: prop.id,
+      deviceHash,
+      ipHash,
+      reviewerUserId,
+    });
+
+    const decision = evaluateAntiSpamDecision({
+      isVerifiedStay,
+      exactOverall,
+      subRatings,
+      recentLowUnverifiedIn6h: signals.recentLowUnverifiedIn6h,
+      recentTotalUnverifiedIn2h: signals.recentTotalUnverifiedIn2h,
+      sameDeviceRecentCount24h: isVerifiedStay
+        ? signals.isWithinVerifiedCooldown14d
+          ? 1
+          : 0
+        : signals.sameDeviceRecentCount24h,
+      sameIpLowRecentCount24h: signals.sameIpLowRecentCount24h,
+      sameIpTotalRecentCount24h: signals.sameIpTotalRecentCount24h,
+    });
+
+    if (decision.action === 'COOLDOWN') {
+      return res.status(decision.status).json({
+        code: decision.reason,
+        error:
+          isVerifiedStay && signals.isWithinVerifiedCooldown14d
+            ? 'You already rated your stay within the last 14 days. You can submit a fresh scale rating after 14 days.'
+            : decision.message,
+      });
+    }
+
+    const topRatedTags = RATING_FEATURES.filter((f) => {
+      const val = subRatings[f.key];
+      return typeof val === 'number' && val >= 4;
+    })
+      .sort((a, b) => (subRatings[b.key] ?? 0) - (subRatings[a.key] ?? 0))
+      .slice(0, 3)
+      .map((f) => `${f.shortLabel} (${subRatings[f.key]}/5)`);
+
+    const generatedTitle =
+      parsed.data.title?.trim() ||
+      (topRatedTags.length > 0
+        ? `Best rated: ${topRatedTags.join(', ')}`
+        : `Overall ${exactOverall.toFixed(1)}/5 scale rating`);
+    const generatedComment =
+      parsed.data.comment?.trim() || formatSubFeatureSummaryText(subRatings);
+
+    const created = await db.transaction(async (tx) => {
+      const [inserted] = await tx
+        .insert(schema.propertyReviews)
+        .values({
+          organizationId: prop.organizationId,
+          propertyId: prop.id,
+          reviewerUserId,
+          reviewerName: parsed.data.reviewerName,
+          stayDurationLabel:
+            parsed.data.stayDurationLabel ||
+            (isVerifiedStay ? 'Verified Resident' : 'Visitor / Student'),
+          rating: roundedRating,
+          title: generatedTitle.slice(0, 120),
+          comment: generatedComment.slice(0, 800),
+          isVerifiedStay,
+          moderationStatus: decision.moderationStatus,
+        })
+        .returning({
+          id: schema.propertyReviews.id,
+          reviewerName: schema.propertyReviews.reviewerName,
+          stayDurationLabel: schema.propertyReviews.stayDurationLabel,
+          rating: schema.propertyReviews.rating,
+          title: schema.propertyReviews.title,
+          comment: schema.propertyReviews.comment,
+          isVerifiedStay: schema.propertyReviews.isVerifiedStay,
+          createdAt: schema.propertyReviews.createdAt,
+        });
+
+      if (inserted) {
+        await recordPropertyReviewMetaTx(tx, {
+          organizationId: prop.organizationId,
+          reviewId: inserted.id,
+          propertyId: prop.id,
+          actorUserId: reviewerUserId,
+          actorName: parsed.data.reviewerName,
+          subRatings,
+          exactOverall,
+          trustWeight: decision.trustWeight,
+          ipHash,
+          deviceHash,
+          anomalyReason: decision.reason,
+        });
+      }
+      return inserted;
+    });
+
+    const approvedReviews = await db
+      .select({
+        id: schema.propertyReviews.id,
+        rating: schema.propertyReviews.rating,
+        isVerifiedStay: schema.propertyReviews.isVerifiedStay,
+      })
+      .from(schema.propertyReviews)
+      .where(
+        and(
+          eq(schema.propertyReviews.propertyId, prop.id),
+          eq(schema.propertyReviews.moderationStatus, 'APPROVED')
+        )
+      )
+      .limit(200);
+
+    const metaMap =
+      approvedReviews.length > 0
+        ? await loadPropertyReviewMetaMap(
+            db,
+            approvedReviews.map((r) => r.id)
+          )
+        : new Map();
+
+    const ratingSummary = computeHostelRatingAggregate(
+      approvedReviews.map((r) => {
+        const meta = metaMap.get(r.id);
+        return {
+          rating: r.rating,
+          isVerifiedStay: r.isVerifiedStay,
+          subRatings: meta?.subRatings,
+          exactOverall: meta?.exactOverall,
+          trustWeight: meta?.trustWeight,
+        };
+      })
+    );
+
+    const heldForVerification = decision.action === 'HOLD_SPIKE';
+    return res.status(heldForVerification ? 202 : 201).json({
+      review: {
+        ...created,
+        subRatings,
+        exactOverall,
+      },
+      moderationStatus: decision.moderationStatus,
+      heldForVerification,
+      ratingSummary,
+      message: decision.message,
     });
   } catch (err) {
     logServerError('public.property_review_create_failed', err, { req, res });
-    return res.status(500).json({ error: 'Could not save review right now.' });
+    return res.status(500).json({ error: 'Could not save rating right now.' });
   }
 });
 

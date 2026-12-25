@@ -47,12 +47,23 @@ export const roomPricingSummaryItemSchema = z.object({
   vacantBeds: z.coerce.number().int().min(0).max(500).optional().default(0),
 });
 
+const scaleScoreField = z.coerce.number().int().min(1, 'Select a score from 1 to 5').max(5);
+
 export const publicPropertyReviewSchema = z.object({
   reviewerName: z.string().trim().min(2, 'Please enter your name').max(80),
   stayDurationLabel: z.string().trim().max(60).optional().default('Resident'),
-  rating: z.coerce.number().int().min(1).max(5),
+  subRatings: z.object({
+    food: scaleScoreField.nullable().optional(),
+    ambience: scaleScoreField,
+    maintenance: scaleScoreField,
+    cleanliness: scaleScoreField,
+    safety: scaleScoreField,
+    valueForMoney: scaleScoreField,
+  }),
+  rating: z.coerce.number().int().min(1).max(5).optional(),
   title: z.string().trim().max(120).optional().default(''),
-  comment: z.string().trim().min(10, 'Share at least 10 characters about your hostel experience').max(800),
+  comment: z.string().trim().max(800).optional().default(''),
+  clientToken: z.string().trim().max(120).optional().default(''),
   website: z.string().max(0).optional().default(''),
 });
 

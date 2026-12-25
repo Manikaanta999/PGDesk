@@ -35,6 +35,7 @@ import {
 import { FILE_CATEGORY_POLICIES, validateClientFile } from '../../lib/fileValidation';
 import { formatDateTimeIST, formatINR } from '../../lib/format';
 import { extractCoordinatesFromMapUrl } from '../../lib/geoRanking';
+import { RATING_FEATURES, type SubFeatureRatings } from '../../lib/ratingPolicy';
 import {
   extractUploadedFileIdFromPath,
   resolveExternalVideoEmbed,
@@ -113,6 +114,26 @@ interface HostelClaimRequestRow {
   createdAt: string;
 }
 
+interface PendingHeldReviewRow {
+  id: number;
+  propertyId: number;
+  propertyName: string;
+  propertySlug: string;
+  locality: string;
+  city: string;
+  reviewerName: string;
+  stayDurationLabel: string;
+  rating: number;
+  exactOverall: number;
+  subRatings: SubFeatureRatings | null;
+  anomalyReason: string;
+  title: string;
+  comment: string;
+  isVerifiedStay: boolean;
+  moderationStatus: string;
+  createdAt: string;
+}
+
 const inputClass =
   'mt-1 min-h-[40px] w-full rounded-xl border border-slate-200 bg-[#FAFCFB] px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:bg-slate-950';
 
@@ -120,10 +141,11 @@ export function PlatformDirectoryHostelsWorkspace() {
   const { showToast } = useToast();
   const [hostels, setHostels] = useState<DirectoryHostelRow[]>([]);
   const [claims, setClaims] = useState<HostelClaimRequestRow[]>([]);
+  const [pendingReviews, setPendingReviews] = useState<PendingHeldReviewRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
-  const [activeTab, setActiveTab] = useState<'hostels' | 'claims'>('hostels');
+  const [activeTab, setActiveTab] = useState<'hostels' | 'claims' | 'reviews'>('hostels');
 
   // Create Hostel Form
   const [createOpen, setCreateOpen] = useState(false);
@@ -191,12 +213,18 @@ export function PlatformDirectoryHostelsWorkspace() {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await apiFetch<{
-        hostels: DirectoryHostelRow[];
-        claimRequests: HostelClaimRequestRow[];
-      }>('/api/platform/directory-hostels');
+      const [res, heldRes] = await Promise.all([
+        apiFetch<{
+          hostels: DirectoryHostelRow[];
+          claimRequests: HostelClaimRequestRow[];
+        }>('/api/platform/directory-hostels'),
+        apiFetch<{ reviews: PendingHeldReviewRow[] }>(
+          '/api/platform/directory-hostels/reviews/pending'
+        ).catch(() => ({ reviews: [] })),
+      ]);
       setHostels(res.hostels);
       setClaims(res.claimRequests);
+      setPendingReviews(heldRes.reviews);
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not load curated directory hostels.');
@@ -204,6 +232,23 @@ export function PlatformDirectoryHostelsWorkspace() {
       setLoading(false);
     }
   }, []);
+
+  const handleModerateReview = async (reviewId: number, action: 'APPROVE' | 'HIDE') => {
+    try {
+      await apiFetch(`/api/platform/directory-hostels/reviews/${reviewId}/moderate`, {
+        method: 'POST',
+        body: JSON.stringify({ action }),
+      });
+      setPendingReviews((prev) => prev.filter((r) => r.id !== reviewId));
+      showToast(
+        action === 'APPROVE'
+          ? 'Rating approved and published.'
+          : 'Suspicious rating hidden permanently.'
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not moderate rating', 'error');
+    }
+  };
 
   useEffect(() => {
     void loadData();
@@ -643,6 +688,23 @@ export function PlatformDirectoryHostelsWorkspace() {
               </span>
             )}
           </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('reviews')}
+            className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors ${
+              activeTab === 'reviews'
+                ? 'bg-[#065F46] text-white'
+                : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+            }`}
+          >
+            <ShieldAlert className="h-3.5 w-3.5" />
+            <span>Held Ratings</span>
+            {pendingReviews.length > 0 && (
+              <span className="rounded-full bg-rose-500 px-2 py-0.5 text-[11px] font-bold text-white">
+                {pendingReviews.length}
+              </span>
+            )}
+          </button>
         </div>
 
         {activeTab === 'hostels' && (
@@ -815,6 +877,81 @@ export function PlatformDirectoryHostelsWorkspace() {
                 </div>
               );
             })}
+          </div>
+        )
+      ) : activeTab === 'reviews' ? (
+        pendingReviews.length === 0 ? (
+          <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center dark:border-slate-700 dark:bg-slate-900">
+            <ShieldAlert className="mx-auto h-10 w-10 text-slate-400" />
+            <p className="mt-3 font-display text-base font-bold text-slate-900 dark:text-white">
+              No suspicious or held ratings right now
+            </p>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              When sudden low-rating spikes trigger anti-spam protection, held ratings appear here for verification.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {pendingReviews.map((rev) => (
+              <div
+                key={rev.id}
+                className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900 sm:flex-row sm:items-center"
+              >
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h4 className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                      {rev.propertyName} ({rev.locality}, {rev.city})
+                    </h4>
+                    <span className="rounded-full bg-amber-500/15 px-2 py-0.5 font-mono text-[11px] font-bold text-amber-700 dark:text-amber-300">
+                      {rev.exactOverall.toFixed(1)} / 5
+                    </span>
+                    {rev.anomalyReason && (
+                      <span className="rounded-full bg-rose-500/15 px-2 py-0.5 text-[10px] font-bold text-rose-700 dark:text-rose-300">
+                        {rev.anomalyReason}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-700 dark:text-slate-300">
+                    Rater: <strong>{rev.reviewerName}</strong> · {rev.stayDurationLabel} ·{' '}
+                    {formatDateTimeIST(rev.createdAt)}
+                  </p>
+                  {rev.subRatings && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {RATING_FEATURES.map((f) => {
+                        const val = rev.subRatings?.[f.key];
+                        if (typeof val !== 'number') return null;
+                        return (
+                          <span
+                            key={f.key}
+                            className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-[11px] text-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                          >
+                            {f.shortLabel}: {val}/5
+                          </span>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex shrink-0 flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleModerateReview(rev.id, 'APPROVE')}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#065F46] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#064E3B]"
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    <span>Approve &amp; Publish</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleModerateReview(rev.id, 'HIDE')}
+                    className="inline-flex min-h-[38px] items-center rounded-xl border border-rose-200 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50 dark:border-rose-900/50 dark:text-rose-300 dark:hover:bg-rose-950/30"
+                  >
+                    Hide Spam
+                  </button>
+                </div>
+              </div>
+            ))}
           </div>
         )
       ) : claims.length === 0 ? (

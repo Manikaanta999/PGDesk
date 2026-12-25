@@ -6,6 +6,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import {
   ArrowLeft,
+  Award,
   CheckCircle2,
   ExternalLink,
   Facebook,
@@ -13,7 +14,9 @@ import {
   MapPin,
   MessageCircle,
   Phone,
+  ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Star,
   Youtube,
 } from 'lucide-react';
@@ -33,6 +36,14 @@ import {
   buildHostelWhatsAppHref,
   formatPublicBedAvailability,
 } from '../lib/socialLinks';
+import {
+  computeOverallScaleRating,
+  RATING_FEATURES,
+  RATING_SCALE_LABELS,
+  type HostelRatingAggregate,
+  type RatingFeatureKey,
+  type SubFeatureRatings,
+} from '../lib/ratingPolicy';
 
 interface RoomSummary {
   roomType: string;
@@ -50,6 +61,8 @@ interface PropertyReviewItem {
   reviewerName: string;
   stayDurationLabel: string;
   rating: number;
+  exactOverall?: number;
+  subRatings?: SubFeatureRatings | null;
   title: string;
   comment: string;
   isVerifiedStay: boolean;
@@ -87,6 +100,7 @@ interface PublicPropertyDetail {
   roomSummary: RoomSummary[];
   avgRating?: number | null;
   reviewCount?: number;
+  ratingSummary?: HostelRatingAggregate;
   softwareFeatures?: {
     isSoftwarePowered: boolean;
     hasWhatsappAlerts: boolean;
@@ -127,10 +141,31 @@ export function PublicListingPage() {
 
   const [revName, setRevName] = useState('');
   const [revStay, setRevStay] = useState('Resident');
-  const [revRating, setRevRating] = useState(5);
-  const [revTitle, setRevTitle] = useState('');
-  const [revComment, setRevComment] = useState('');
+  const [foodNotProvided, setFoodNotProvided] = useState(false);
+  const [subRatings, setSubRatings] = useState<SubFeatureRatings>({
+    food: 4,
+    ambience: 4,
+    maintenance: 4,
+    cleanliness: 4,
+    safety: 5,
+    valueForMoney: 4,
+  });
+  const [revNotice, setRevNotice] = useState<{ held: boolean; message: string } | null>(null);
   const [revBusy, setRevBusy] = useState(false);
+  const [clientToken] = useState<string>(() => {
+    try {
+      const existing = window.localStorage.getItem('pgmantra_rater_id');
+      if (existing) return existing;
+      const generated =
+        typeof window.crypto?.randomUUID === 'function'
+          ? window.crypto.randomUUID()
+          : `pg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+      window.localStorage.setItem('pgmantra_rater_id', generated);
+      return generated;
+    } catch {
+      return '';
+    }
+  });
 
   // Owner handover / claim request state for Admin-curated reference listings
   const [claimOpen, setClaimOpen] = useState(false);
@@ -193,45 +228,56 @@ export function PublicListingPage() {
     }
   };
 
+  const effectiveSubRatings: SubFeatureRatings = {
+    ...subRatings,
+    food: foodNotProvided ? null : (subRatings.food ?? 4),
+  };
+  const liveScalePreview = computeOverallScaleRating(effectiveSubRatings);
+
   const submitReview = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!property || revBusy) return;
     setRevBusy(true);
+    setRevNotice(null);
     try {
-      const res = await apiFetch<{ review: PropertyReviewItem; message: string }>(
-        `/api/public/properties/${property.slug}/reviews`,
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            reviewerName: revName,
-            stayDurationLabel: revStay,
-            rating: revRating,
-            title: revTitle,
-            comment: revComment,
-            website: '',
-          }),
-        }
-      );
-      setProperty((prev) => {
-        if (!prev) return prev;
-        const nextReviews = [res.review, ...(prev.reviews ?? [])];
-        const nextCount = nextReviews.length;
-        const nextAvg =
-          Math.round((nextReviews.reduce((s, r) => s + r.rating, 0) / nextCount) * 10) / 10;
-        return {
-          ...prev,
-          reviews: nextReviews,
-          reviewCount: nextCount,
-          avgRating: nextAvg,
-        };
+      const res = await apiFetch<{
+        review: PropertyReviewItem;
+        moderationStatus: string;
+        heldForVerification?: boolean;
+        ratingSummary?: HostelRatingAggregate;
+        message: string;
+      }>(`/api/public/properties/${property.slug}/reviews`, {
+        method: 'POST',
+        body: JSON.stringify({
+          reviewerName: revName,
+          stayDurationLabel: revStay,
+          subRatings: effectiveSubRatings,
+          clientToken,
+          website: '',
+        }),
       });
+      if (!res.heldForVerification) {
+        setProperty((prev) => {
+          if (!prev) return prev;
+          const nextReviews = [res.review, ...(prev.reviews ?? [])];
+          const nextSummary = res.ratingSummary ?? prev.ratingSummary;
+          return {
+            ...prev,
+            reviews: nextReviews,
+            ratingSummary: nextSummary,
+            reviewCount: nextSummary?.reviewCount ?? nextReviews.length,
+            avgRating: nextSummary?.avgRating ?? prev.avgRating,
+          };
+        });
+      }
       setRevName('');
-      setRevTitle('');
-      setRevComment('');
-      setRevRating(5);
-      showToast(res.message || 'Review published!');
+      setRevNotice({
+        held: Boolean(res.heldForVerification),
+        message: res.message || 'Rating recorded!',
+      });
+      showToast(res.message || 'Rating published!');
     } catch (err: any) {
-      showToast(err.message || 'Could not publish review.', 'error');
+      showToast(err.message || 'Could not publish rating.', 'error');
     } finally {
       setRevBusy(false);
     }
@@ -665,32 +711,104 @@ export function PublicListingPage() {
               )}
             </section>
 
-            {/* Student Ratings & Reviews */}
-            <section className="border-t border-slate-200 pt-8 dark:border-slate-800">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+            {/* Sub-Feature Scale Ratings & Best Hostel Features */}
+            <section id="ratings" className="border-t border-slate-200 pt-8 dark:border-slate-800">
+              <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <h2 className="font-display text-xl font-semibold text-slate-900 dark:text-white">
-                    Student Ratings &amp; Reviews
+                    Hostel Score &amp; Best Features
                   </h2>
                   <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                    Real feedback from residents and visiting students.
+                    Calculated automatically from 1–5 sub-feature scale ratings · Spam &amp; review-bomb protected.
                   </p>
                 </div>
                 {typeof property.avgRating === 'number' && (property.reviewCount ?? 0) > 0 && (
-                  <div className="flex items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2">
-                    <Star className="h-4 w-4 fill-amber-500 text-amber-500" />
-                    <span className="font-mono text-base font-bold text-slate-900 dark:text-white">
-                      {property.avgRating.toFixed(1)}
-                    </span>
-                    <span className="text-xs text-slate-600 dark:text-slate-300">
-                      ({property.reviewCount})
-                    </span>
+                  <div className="flex items-center gap-2.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2">
+                    <Award className="h-5 w-5 text-[#065F46] dark:text-emerald-400" />
+                    <div>
+                      <div className="flex items-baseline gap-1.5">
+                        <span className="font-mono text-lg font-bold text-slate-900 dark:text-white">
+                          {property.avgRating.toFixed(1)}
+                        </span>
+                        <span className="text-xs font-medium text-slate-500 dark:text-slate-400">/ 5</span>
+                      </div>
+                      <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                        {property.reviewCount} {property.reviewCount === 1 ? 'rating' : 'ratings'}
+                        {(property.ratingSummary?.verifiedCount ?? 0) > 0
+                          ? ` · ${property.ratingSummary?.verifiedCount} verified stay`
+                          : ''}
+                      </p>
+                    </div>
                   </div>
                 )}
               </div>
 
+              {/* Best Features Ranked Highlights + Sub-Feature Bars */}
+              {property.ratingSummary && property.ratingSummary.featureScores.length > 0 && (
+                <div className="mt-5 grid gap-4 md:grid-cols-12">
+                  {property.ratingSummary.bestFeatures.length > 0 && (
+                    <div className="pg-card-static p-4 md:col-span-5">
+                      <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#065F46] dark:text-emerald-300">
+                        <Sparkles className="h-3.5 w-3.5" />
+                        <span>Best Features Here</span>
+                      </div>
+                      <ol className="mt-3 space-y-2.5">
+                        {property.ratingSummary.bestFeatures.map((feat, idx) => (
+                          <li
+                            key={feat.key}
+                            className="flex items-center justify-between gap-2 rounded-lg border border-emerald-500/20 bg-emerald-50/70 px-3 py-2 dark:bg-emerald-950/30"
+                          >
+                            <span className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-100">
+                              <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-emerald-600 text-[10px] font-bold text-white">
+                                #{idx + 1}
+                              </span>
+                              {feat.label}
+                            </span>
+                            <span className="font-mono text-xs font-bold text-[#065F46] dark:text-emerald-300">
+                              {feat.score.toFixed(1)}/5
+                            </span>
+                          </li>
+                        ))}
+                      </ol>
+                    </div>
+                  )}
+
+                  <div
+                    className={`pg-card-static p-4 ${
+                      property.ratingSummary.bestFeatures.length > 0
+                        ? 'md:col-span-7'
+                        : 'md:col-span-12'
+                    }`}
+                  >
+                    <p className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      Category Scale Averages
+                    </p>
+                    <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                      {property.ratingSummary.featureScores.map((feat) => (
+                        <div key={feat.key} className="space-y-1">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="font-medium text-slate-700 dark:text-slate-200">
+                              {feat.label}
+                            </span>
+                            <span className="font-mono font-bold text-slate-900 dark:text-white">
+                              {feat.score.toFixed(1)}/5
+                            </span>
+                          </div>
+                          <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                            <div
+                              className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-cyan-500 transition-all"
+                              style={{ width: `${Math.min(100, Math.max(0, (feat.score / 5) * 100))}%` }}
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {(property.reviews?.length ?? 0) > 0 ? (
-                <div className="mt-4 space-y-3">
+                <div className="mt-5 space-y-3">
                   {property.reviews!.map((rev) => (
                     <article key={rev.id} className="pg-card-static p-4">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -707,31 +825,66 @@ export function PublicListingPage() {
                             </span>
                           )}
                         </div>
-                        <span className="inline-flex items-center gap-1 font-mono text-xs font-bold text-amber-600 dark:text-amber-300">
-                          <Star className="h-3.5 w-3.5 fill-current" />
-                          {rev.rating}.0
+                        <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-500/10 px-2.5 py-0.5 font-mono text-xs font-bold text-[#065F46] dark:text-emerald-300">
+                          {(rev.exactOverall ?? rev.rating).toFixed(1)} / 5
                         </span>
                       </div>
-                      {rev.title && (
-                        <p className="mt-1.5 text-sm font-semibold text-slate-800 dark:text-slate-100">
-                          {rev.title}
-                        </p>
+
+                      {rev.subRatings && Object.keys(rev.subRatings).length > 0 ? (
+                        <div className="mt-2.5 flex flex-wrap gap-1.5">
+                          {RATING_FEATURES.map((f) => {
+                            const val = rev.subRatings?.[f.key];
+                            if (typeof val !== 'number') return null;
+                            return (
+                              <span
+                                key={f.key}
+                                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-700 dark:border-slate-800 dark:bg-slate-900/70 dark:text-slate-300"
+                              >
+                                <span>{f.shortLabel}:</span>
+                                <span className="font-mono font-bold text-slate-900 dark:text-white">
+                                  {val}/5
+                                </span>
+                              </span>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        rev.comment && (
+                          <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-300">
+                            {rev.comment}
+                          </p>
+                        )
                       )}
-                      <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">{rev.comment}</p>
                     </article>
                   ))}
                 </div>
               ) : (
                 <p className="mt-4 text-sm text-slate-500 dark:text-slate-400">
-                  No student reviews yet. Be the first to review {property.name}.
+                  No scale ratings yet. Be the first student or parent to rate {property.name}.
                 </p>
               )}
 
-              <form onSubmit={submitReview} className="pg-card-static mt-5 space-y-3 p-4">
-                <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white">
-                  Share Your Experience
-                </h3>
-                <div className="grid gap-3 sm:grid-cols-3">
+              <form onSubmit={submitReview} className="pg-card-static mt-5 space-y-4 p-4 sm:p-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                      Rate {property.name} by Feature (1–5 Scale)
+                    </h3>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      No typing required — tap scales below to auto-calculate overall score.
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-right">
+                    <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      Live Overall
+                    </span>
+                    <span className="font-mono text-sm font-bold text-[#065F46] dark:text-emerald-300">
+                      {liveScalePreview.exactOverall.toFixed(1)} / 5
+                    </span>
+                  </div>
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-2">
                   <input
                     required
                     minLength={2}
@@ -743,48 +896,116 @@ export function PublicListingPage() {
                   />
                   <input
                     maxLength={60}
-                    placeholder="Stay (e.g. 6 months)"
+                    placeholder="Stay status (e.g. 6 months resident, Visitor)"
                     value={revStay}
                     onChange={(e) => setRevStay(e.target.value)}
                     className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-800 dark:bg-[#050A14]"
                   />
-                  <Select
-                    aria-label="Rating out of 5"
-                    value={String(revRating)}
-                    onChange={(e) => setRevRating(Number(e.target.value))}
-                    className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-800 dark:bg-[#050A14]"
-                  >
-                    <option value="5">5 ★ — Excellent</option>
-                    <option value="4">4 ★ — Very Good</option>
-                    <option value="3">3 ★ — Good</option>
-                    <option value="2">2 ★ — Fair</option>
-                    <option value="1">1 ★ — Poor</option>
-                  </Select>
                 </div>
-                <input
-                  maxLength={120}
-                  placeholder="Headline (optional, e.g., Clean rooms & homely Andhra mess)"
-                  value={revTitle}
-                  onChange={(e) => setRevTitle(e.target.value)}
-                  className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-800 dark:bg-[#050A14]"
-                />
-                <textarea
-                  required
-                  minLength={10}
-                  maxLength={800}
-                  rows={2}
-                  placeholder="Describe rooms, cleanliness, food quality, and owner support..."
-                  value={revComment}
-                  onChange={(e) => setRevComment(e.target.value)}
-                  className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-800 dark:bg-[#050A14]"
-                />
-                <button
-                  type="submit"
-                  disabled={revBusy}
-                  className="pg-btn-secondary min-h-[38px] px-4 py-1.5 text-xs"
-                >
-                  {revBusy ? 'Publishing…' : 'Submit Review'}
-                </button>
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {RATING_FEATURES.map((feat) => {
+                    const isFoodNa = feat.key === 'food' && foodNotProvided;
+                    const currentVal = (subRatings[feat.key] ?? 4) as 1 | 2 | 3 | 4 | 5;
+                    return (
+                      <div
+                        key={feat.key}
+                        className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-[#050A14]/70"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                            {feat.label}
+                          </span>
+                          <div className="flex items-center gap-2">
+                            {feat.optional && (
+                              <button
+                                type="button"
+                                onClick={() => setFoodNotProvided((prev) => !prev)}
+                                className={`rounded px-1.5 py-0.5 text-[10px] font-semibold transition-colors ${
+                                  isFoodNa
+                                    ? 'bg-slate-700 text-white dark:bg-slate-600'
+                                    : 'bg-slate-200 text-slate-700 hover:bg-slate-300 dark:bg-slate-800 dark:text-slate-300'
+                                }`}
+                              >
+                                {isFoodNa ? 'Food: N/A' : 'No Mess?'}
+                              </button>
+                            )}
+                            <span className="font-mono text-[11px] font-bold text-[#065F46] dark:text-emerald-300">
+                              {isFoodNa
+                                ? 'N/A'
+                                : `${currentVal}/5 · ${RATING_SCALE_LABELS[currentVal]}`}
+                            </span>
+                          </div>
+                        </div>
+
+                        {!isFoodNa && (
+                          <div
+                            className="mt-2 grid grid-cols-5 gap-1.5"
+                            role="group"
+                            aria-label={`${feat.label} 1 to 5 scale`}
+                          >
+                            {([1, 2, 3, 4, 5] as const).map((score) => {
+                              const active = currentVal === score;
+                              return (
+                                <button
+                                  key={score}
+                                  type="button"
+                                  aria-pressed={active}
+                                  onClick={() =>
+                                    setSubRatings((prev) => ({
+                                      ...prev,
+                                      [feat.key as RatingFeatureKey]: score,
+                                    }))
+                                  }
+                                  className={`rounded-lg border py-1.5 text-center font-mono text-xs font-bold transition-all ${
+                                    active
+                                      ? 'border-emerald-500 bg-emerald-600 text-white shadow-sm'
+                                      : score < currentVal
+                                        ? 'border-emerald-500/35 bg-emerald-500/10 text-[#065F46] dark:text-emerald-300'
+                                        : 'border-slate-200 bg-white text-slate-600 hover:border-emerald-400 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                                  }`}
+                                >
+                                  {score}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {revNotice && (
+                  <div
+                    role="status"
+                    className={`flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-xs ${
+                      revNotice.held
+                        ? 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300'
+                        : 'border-emerald-500/40 bg-emerald-500/10 text-[#065F46] dark:text-emerald-300'
+                    }`}
+                  >
+                    {revNotice.held ? (
+                      <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
+                    ) : (
+                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                    )}
+                    <span>{revNotice.message}</span>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    1 rating per hostel per 24h · Verified residents carry higher trust weight.
+                  </span>
+                  <button
+                    type="submit"
+                    disabled={revBusy}
+                    className="pg-btn-secondary min-h-[38px] px-4 py-1.5 text-xs"
+                  >
+                    {revBusy ? 'Submitting…' : 'Submit Scale Rating'}
+                  </button>
+                </div>
               </form>
             </section>
           </div>

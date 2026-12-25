@@ -154,9 +154,14 @@ test('two-tier account request, reviews, and listing pricing settings validate s
   const okReview = publicPropertyReviewSchema.safeParse({
     reviewerName: 'Suresh Kumar',
     stayDurationLabel: '1 year',
-    rating: 5,
-    title: 'Great Andhra meals & prompt receipts',
-    comment: 'Always received digital WhatsApp receipts on time and rooms were clean.',
+    subRatings: {
+      food: 5,
+      ambience: 5,
+      maintenance: 4,
+      cleanliness: 5,
+      safety: 5,
+      valueForMoney: 5,
+    },
   });
   assert.equal(okReview.success, true);
 

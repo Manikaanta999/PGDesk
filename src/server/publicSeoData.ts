@@ -38,6 +38,11 @@ import {
 } from '../lib/socialLinks.ts';
 import { loadUploadedMediaMetaMap, splitPropertyMedia } from './propertyMediaDb.ts';
 import { loadPropertyPublicExtrasMap } from './propertySocialLinks.ts';
+import {
+  computeHostelRatingAggregate,
+  type FeatureScoreSummary,
+} from '../lib/ratingPolicy.ts';
+import { loadPropertyReviewMetaMap } from './propertyReviewMeta.ts';
 
 function buildVisiblePropertiesWhere(demoEnabled: boolean) {
   return demoEnabled
@@ -82,6 +87,7 @@ export interface LiveSeoHostelRecord {
   isSoftwarePowered: boolean;
   averageRating: number | null;
   reviewCount: number;
+  bestFeatures: FeatureScoreSummary[];
   reviews: Array<{
     reviewerName: string;
     stayDurationLabel: string;
@@ -155,10 +161,12 @@ export async function queryAllLivePublicHostelsForSeo(): Promise<LiveSeoHostelRe
           db.select().from(schema.beds).where(inArray(schema.beds.propertyId, propIds)),
           db
             .select({
+              id: schema.propertyReviews.id,
               propertyId: schema.propertyReviews.propertyId,
               reviewerName: schema.propertyReviews.reviewerName,
               stayDurationLabel: schema.propertyReviews.stayDurationLabel,
               rating: schema.propertyReviews.rating,
+              isVerifiedStay: schema.propertyReviews.isVerifiedStay,
               comment: schema.propertyReviews.comment,
               createdAt: schema.propertyReviews.createdAt,
             })
@@ -176,6 +184,14 @@ export async function queryAllLivePublicHostelsForSeo(): Promise<LiveSeoHostelRe
           loadPropertyPublicExtrasMap(db, propIds),
         ]);
 
+        const reviewMetaMap =
+          reviews.length > 0
+            ? await loadPropertyReviewMetaMap(
+                db,
+                reviews.map((r) => r.id)
+              )
+            : new Map();
+
         return rawProps.map(({ property: p, accountTier }) => {
           const pRooms = rooms.filter((r) => r.propertyId === p.id);
           const pBeds = beds.filter((b) => b.propertyId === p.id);
@@ -191,13 +207,20 @@ export async function queryAllLivePublicHostelsForSeo(): Promise<LiveSeoHostelRe
           const vacantBedsIsTenPlus = useManual && extras.manualVacantBeds! >= 10;
 
           const pReviews = reviews.filter((rev) => rev.propertyId === p.id);
-          const reviewCount = pReviews.length;
-          const averageRating =
-            reviewCount > 0
-              ? Math.round(
-                  (pReviews.reduce((acc, r) => acc + r.rating, 0) / reviewCount) * 10
-                ) / 10
-              : null;
+          const ratingAgg = computeHostelRatingAggregate(
+            pReviews.map((rev) => {
+              const meta = reviewMetaMap.get(rev.id);
+              return {
+                rating: rev.rating,
+                isVerifiedStay: rev.isVerifiedStay,
+                subRatings: meta?.subRatings,
+                exactOverall: meta?.exactOverall,
+                trustWeight: meta?.trustWeight,
+              };
+            })
+          );
+          const reviewCount = ratingAgg.reviewCount;
+          const averageRating = ratingAgg.avgRating;
 
           const resolvedCoords = resolvePropertyCoordinates({
             latitude: p.latitude,
@@ -242,6 +265,7 @@ export async function queryAllLivePublicHostelsForSeo(): Promise<LiveSeoHostelRe
             isSoftwarePowered: isOwnerConfigured && accountTier === 'LISTING_AND_SOFTWARE',
             averageRating,
             reviewCount,
+            bestFeatures: ratingAgg.bestFeatures,
             reviews: pReviews.slice(0, 5),
             socialLinks: isOwnerConfigured
               ? {
@@ -652,6 +676,7 @@ export async function resolveDynamicPublicRouteSeo(
         longitude: prop.longitude,
         amenities: prop.amenities,
         photos: prop.photos,
+        bestFeatures: prop.bestFeatures,
         reviewCount: prop.reviewCount,
         averageRating: prop.averageRating,
         reviews: prop.reviews,

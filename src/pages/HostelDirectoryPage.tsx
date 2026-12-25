@@ -68,6 +68,13 @@ interface PublicPropertyCard {
   maxRent: number;
   avgRating?: number | null;
   reviewCount?: number;
+  bestFeatures?: Array<{
+    key: string;
+    label: string;
+    shortLabel: string;
+    score: number;
+    count: number;
+  }>;
   softwareFeatures?: {
     isSoftwarePowered: boolean;
     hasWhatsappAlerts: boolean;
@@ -879,6 +886,22 @@ export function HostelDirectoryPage() {
                         </p>
                       )}
 
+                      {Array.isArray(pg.bestFeatures) && pg.bestFeatures.length > 0 && (
+                        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                            Best:
+                          </span>
+                          {pg.bestFeatures.slice(0, 2).map((feat) => (
+                            <span
+                              key={feat.key}
+                              className="inline-flex items-center gap-1 rounded-md border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-[#065F46] dark:text-emerald-300"
+                            >
+                              <span>{feat.shortLabel}</span>
+                              <span className="font-mono font-bold">{feat.score.toFixed(1)}</span>
+                            </span>
+                          ))}
+                        </div>
+                      )}
                       {pg.softwareFeatures?.isSoftwarePowered && (
                         <div className="mt-3 flex flex-wrap gap-1.5 border-t border-slate-100 pt-2.5 dark:border-slate-800/80">
                           <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-[#065F46] dark:text-emerald-300">

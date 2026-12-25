@@ -142,6 +142,11 @@ export function buildPropertyLodgingJsonLd(params: {
   longitude?: number | null;
   amenities?: readonly string[];
   photos?: readonly string[];
+  bestFeatures?: ReadonlyArray<{
+    label: string;
+    shortLabel?: string;
+    score: number;
+  }>;
   reviewCount?: number;
   averageRating?: number | null;
   reviews?: ReadonlyArray<{
@@ -174,6 +179,16 @@ export function buildPropertyLodgingJsonLd(params: {
       '@type': 'PropertyValue',
       name: 'Nearby Colleges & Landmarks',
       value: params.nearbyLandmarks.join(', '),
+    });
+  }
+  if (params.bestFeatures && params.bestFeatures.length > 0) {
+    additionalProperty.push({
+      '@type': 'PropertyValue',
+      name: 'Top Rated Hostel Features',
+      value: params.bestFeatures
+        .slice(0, 3)
+        .map((f) => `${f.label} (${f.score.toFixed(1)}/5)`)
+        .join(', '),
     });
   }
 
@@ -281,7 +296,7 @@ export function buildPropertyLodgingJsonLd(params: {
         bestRating: 5,
         worstRating: 1,
       },
-      reviewBody: r.comment,
+      reviewBody: r.comment || 'Verified sub-feature scale rating',
       ...(r.createdAt
         ? { datePublished: new Date(r.createdAt).toISOString().slice(0, 10) }
         : {}),
