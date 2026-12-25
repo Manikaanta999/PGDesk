@@ -99,6 +99,7 @@ export function HostelDirectoryPage() {
   const [locationNotice, setLocationNotice] = useState<string | null>(null);
   const [listings, setListings] = useState<PublicPropertyCard[]>([]);
   const [dbHubs, setDbHubs] = useState<AutoExtractedLocationHub[]>([]);
+  const [showAllHubs, setShowAllHubs] = useState(false);
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
 
@@ -531,22 +532,37 @@ export function HostelDirectoryPage() {
             </div>
           )}
 
-          {dbHubs.length > 0 && (
-            <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-4 dark:border-slate-800">
-              <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                Live Hostel Locations &amp; Colleges:
-              </span>
-              {dbHubs.slice(0, 12).map((hub) => (
-                <Link
-                  key={hub.slug}
-                  to={`/hostels/${hub.slug}`}
-                  className="rounded-full border border-emerald-600/30 bg-emerald-50/70 px-3 py-1 text-xs font-semibold text-[#065F46] transition-colors hover:bg-emerald-100 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-300"
-                >
-                  {hub.label} ({hub.hostelCount})
-                </Link>
-              ))}
-            </div>
-          )}
+          {dbHubs.length > 0 && (() => {
+            const PREVIEW_COUNT = 4;
+            const visibleHubs = showAllHubs ? dbHubs : dbHubs.slice(0, PREVIEW_COUNT);
+            const hiddenCount = Math.max(0, dbHubs.length - PREVIEW_COUNT);
+            return (
+              <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-4 dark:border-slate-800">
+                <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                  Live Hostel Locations &amp; Colleges:
+                </span>
+                {visibleHubs.map((hub) => (
+                  <Link
+                    key={hub.slug}
+                    to={`/hostels/${hub.slug}`}
+                    className="rounded-full border border-emerald-600/30 bg-emerald-50/70 px-3 py-1 text-xs font-semibold text-[#065F46] transition-colors hover:bg-emerald-100 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-300"
+                  >
+                    {hub.label} ({hub.hostelCount})
+                  </Link>
+                ))}
+                {hiddenCount > 0 && (
+                  <button
+                    type="button"
+                    aria-expanded={showAllHubs}
+                    onClick={() => setShowAllHubs((prev) => !prev)}
+                    className="rounded-full border border-slate-300 bg-white px-3 py-1 text-xs font-semibold text-slate-700 transition-colors hover:border-emerald-500 hover:text-[#065F46] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-emerald-600 dark:hover:text-emerald-300"
+                  >
+                    {showAllHubs ? 'Show less' : `+${hiddenCount} more`}
+                  </button>
+                )}
+              </div>
+            );
+          })()}
         </section>
 
         {/* Live Search Listings */}
