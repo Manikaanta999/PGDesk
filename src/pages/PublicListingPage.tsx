@@ -259,7 +259,10 @@ export function PublicListingPage() {
       if (!res.heldForVerification) {
         setProperty((prev) => {
           if (!prev) return prev;
-          const nextReviews = [res.review, ...(prev.reviews ?? [])];
+          const nextReviews = [
+            res.review,
+            ...(prev.reviews ?? []).filter((r) => r.id !== res.review.id),
+          ];
           const nextSummary = res.ratingSummary ?? prev.ratingSummary;
           return {
             ...prev,
@@ -996,7 +999,7 @@ export function PublicListingPage() {
 
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                    1 rating per hostel per 24h · Verified residents carry higher trust weight.
+                    1 active rating per person per hostel (editable after 24h, or 14 days for Verified Stays).
                   </span>
                   <button
                     type="submit"

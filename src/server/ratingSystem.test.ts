@@ -20,7 +20,12 @@ process.env.SQL_USER = 'rating_system_test_unused';
 process.env.SQL_PASSWORD = 'rating_system_test_unused';
 
 const [
-  { hashReviewSignal, loadPropertyReviewMetaMap, loadRecentReviewAntiSpamSignals },
+  {
+    findExistingReviewForRater,
+    hashReviewSignal,
+    loadPropertyReviewMetaMap,
+    loadRecentReviewAntiSpamSignals,
+  },
   { createPlatformDirectoryHostelsRouter },
 ] = await Promise.all([
   import('./propertyReviewMeta.ts'),
@@ -411,4 +416,99 @@ test('Platform Admin can list and moderate PENDING held ratings via directory ro
   } finally {
     await closeServer(server);
   }
+});
+
+test('findExistingReviewForRater locates prior user or device rating across time so re-rating updates single vote', async () => {
+  const deviceDigest = hashReviewSignal('returning-guest-device-99');
+  const fiveDaysAgo = new Date('2026-12-21T09:00:00Z');
+  const twentyDaysAgo = new Date('2026-12-06T09:00:00Z');
+
+  const priorRows = [
+    {
+      id: 41,
+      reviewerUserId: 505,
+      isVerifiedStay: true,
+      moderationStatus: 'APPROVED',
+      createdAt: twentyDaysAgo,
+      updatedAt: twentyDaysAgo,
+    },
+    {
+      id: 42,
+      reviewerUserId: null,
+      isVerifiedStay: false,
+      moderationStatus: 'HIDDEN',
+      createdAt: fiveDaysAgo,
+      updatedAt: fiveDaysAgo,
+    },
+  ];
+  const priorAuditRows = [
+    {
+      entityId: '41',
+      metadata: {
+        propertyId: 7,
+        subRatings: { ambience: 5 },
+        exactOverall: 5,
+        trustWeight: 1.5,
+        ipHash: 'ip1',
+        deviceHash: 'verified-dev',
+      },
+    },
+    {
+      entityId: '42',
+      metadata: {
+        propertyId: 7,
+        subRatings: { ambience: 1 },
+        exactOverall: 1,
+        trustWeight: 0.4,
+        ipHash: 'ip2',
+        deviceHash: deviceDigest,
+      },
+    },
+  ];
+
+  const fakeExecutor = {
+    select: () => ({
+      from: (tbl: unknown) => ({
+        where: () => {
+          if (tbl === schema.propertyReviews) {
+            return {
+              orderBy: () => ({
+                limit: async () => priorRows,
+              }),
+            };
+          }
+          return {
+            orderBy: async () => priorAuditRows,
+          };
+        },
+      }),
+    }),
+    insert: () => ({ values: async () => [] }),
+  } as unknown as Parameters<typeof findExistingReviewForRater>[0];
+
+  const verifiedMatch = await findExistingReviewForRater(fakeExecutor, {
+    propertyId: 7,
+    deviceHash: 'brand-new-phone',
+    reviewerUserId: 505,
+  });
+  assert.ok(verifiedMatch !== null);
+  assert.equal(verifiedMatch.id, 41);
+  assert.equal(verifiedMatch.isVerifiedStay, true);
+  assert.equal(verifiedMatch.moderationStatus, 'APPROVED');
+
+  const guestDeviceMatch = await findExistingReviewForRater(fakeExecutor, {
+    propertyId: 7,
+    deviceHash: deviceDigest,
+    reviewerUserId: null,
+  });
+  assert.ok(guestDeviceMatch !== null);
+  assert.equal(guestDeviceMatch.id, 42);
+  assert.equal(guestDeviceMatch.moderationStatus, 'HIDDEN');
+
+  const freshVisitorMatch = await findExistingReviewForRater(fakeExecutor, {
+    propertyId: 7,
+    deviceHash: hashReviewSignal('never-seen-device'),
+    reviewerUserId: null,
+  });
+  assert.equal(freshVisitorMatch, null);
 });

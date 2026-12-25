@@ -37,6 +37,7 @@ import {
   sanitizeSubFeatureRatings,
 } from '../../lib/ratingPolicy.ts';
 import {
+  findExistingReviewForRater,
   hashReviewSignal,
   loadPropertyReviewMetaMap,
   loadRecentReviewAntiSpamSignals,
@@ -655,7 +656,7 @@ publicRouter.get('/properties/:slug', async (req, res) => {
             eq(schema.propertyReviews.moderationStatus, 'APPROVED')
           )
         )
-        .orderBy(desc(schema.propertyReviews.createdAt))
+        .orderBy(desc(schema.propertyReviews.updatedAt), desc(schema.propertyReviews.createdAt))
         .limit(200),
       loadUploadedMediaMetaMap([Array.isArray(prop.photos) ? prop.photos : []]),
       loadPropertyPublicExtrasMap(db, [prop.id]),
@@ -855,12 +856,42 @@ publicRouter.post('/properties/:slug/reviews', async (req, res) => {
       parsed.data.clientToken || String(req.headers['x-device-id'] || '')
     );
 
-    const signals = await loadRecentReviewAntiSpamSignals(db, {
-      propertyId: prop.id,
-      deviceHash,
-      ipHash,
-      reviewerUserId,
-    });
+    const [signals, existingPrior] = await Promise.all([
+      loadRecentReviewAntiSpamSignals(db, {
+        propertyId: prop.id,
+        deviceHash,
+        ipHash,
+        reviewerUserId,
+      }),
+      findExistingReviewForRater(db, {
+        propertyId: prop.id,
+        deviceHash,
+        reviewerUserId,
+      }),
+    ]);
+
+    if (existingPrior?.moderationStatus === 'HIDDEN') {
+      return res.status(403).json({
+        code: 'REVIEW_MODERATION_BLOCKED',
+        error: 'Your previous rating for this hostel was removed by moderation and cannot be resubmitted.',
+      });
+    }
+
+    const now = new Date();
+    if (existingPrior) {
+      const effectiveVerified = isVerifiedStay || existingPrior.isVerifiedStay;
+      const cooldownMs = effectiveVerified
+        ? 14 * 24 * 60 * 60 * 1000
+        : 24 * 60 * 60 * 1000;
+      if (now.getTime() - existingPrior.lastRatedAt.getTime() < cooldownMs) {
+        return res.status(429).json({
+          code: 'DEVICE_COOLDOWN_24H',
+          error: effectiveVerified
+            ? 'You already rated your stay within the last 14 days. You can update your rating after 14 days.'
+            : 'You already submitted a rating for this hostel recently. To keep ratings fair, please wait 24 hours before updating it.',
+        });
+      }
+    }
 
     const decision = evaluateAntiSpamDecision({
       isVerifiedStay,
@@ -882,7 +913,7 @@ publicRouter.post('/properties/:slug/reviews', async (req, res) => {
         code: decision.reason,
         error:
           isVerifiedStay && signals.isWithinVerifiedCooldown14d
-            ? 'You already rated your stay within the last 14 days. You can submit a fresh scale rating after 14 days.'
+            ? 'You already rated your stay within the last 14 days. You can update your rating after 14 days.'
             : decision.message,
       });
     }
@@ -903,7 +934,54 @@ publicRouter.post('/properties/:slug/reviews', async (req, res) => {
     const generatedComment =
       parsed.data.comment?.trim() || formatSubFeatureSummaryText(subRatings);
 
-    const created = await db.transaction(async (tx) => {
+    const effectiveVerifiedOnWrite = Boolean(isVerifiedStay || existingPrior?.isVerifiedStay);
+    const saved = await db.transaction(async (tx) => {
+      if (existingPrior) {
+        const [updatedRow] = await tx
+          .update(schema.propertyReviews)
+          .set({
+            ...(reviewerUserId != null ? { reviewerUserId } : {}),
+            reviewerName: parsed.data.reviewerName,
+            stayDurationLabel:
+              parsed.data.stayDurationLabel ||
+              (effectiveVerifiedOnWrite ? 'Verified Resident' : 'Visitor / Student'),
+            rating: roundedRating,
+            title: generatedTitle.slice(0, 120),
+            comment: generatedComment.slice(0, 800),
+            isVerifiedStay: effectiveVerifiedOnWrite,
+            moderationStatus: decision.moderationStatus,
+            updatedAt: now,
+          })
+          .where(eq(schema.propertyReviews.id, existingPrior.id))
+          .returning({
+            id: schema.propertyReviews.id,
+            reviewerName: schema.propertyReviews.reviewerName,
+            stayDurationLabel: schema.propertyReviews.stayDurationLabel,
+            rating: schema.propertyReviews.rating,
+            title: schema.propertyReviews.title,
+            comment: schema.propertyReviews.comment,
+            isVerifiedStay: schema.propertyReviews.isVerifiedStay,
+            createdAt: schema.propertyReviews.createdAt,
+          });
+
+        if (updatedRow) {
+          await recordPropertyReviewMetaTx(tx, {
+            organizationId: prop.organizationId,
+            reviewId: updatedRow.id,
+            propertyId: prop.id,
+            actorUserId: reviewerUserId,
+            actorName: parsed.data.reviewerName,
+            subRatings,
+            exactOverall,
+            trustWeight: decision.trustWeight,
+            ipHash,
+            deviceHash,
+            anomalyReason: decision.reason,
+          });
+        }
+        return updatedRow;
+      }
+
       const [inserted] = await tx
         .insert(schema.propertyReviews)
         .values({
@@ -986,16 +1064,24 @@ publicRouter.post('/properties/:slug/reviews', async (req, res) => {
     );
 
     const heldForVerification = decision.action === 'HOLD_SPIKE';
-    return res.status(heldForVerification ? 202 : 201).json({
+    const isUpdate = Boolean(existingPrior);
+    const responseMessage = heldForVerification
+      ? decision.message
+      : isUpdate
+        ? 'Your existing rating has been updated! Each person keeps one active score per hostel.'
+        : decision.message;
+
+    return res.status(heldForVerification ? 202 : isUpdate ? 200 : 201).json({
       review: {
-        ...created,
+        ...saved,
         subRatings,
         exactOverall,
       },
+      updated: isUpdate,
       moderationStatus: decision.moderationStatus,
       heldForVerification,
       ratingSummary,
-      message: decision.message,
+      message: responseMessage,
     });
   } catch (err) {
     logServerError('public.property_review_create_failed', err, { req, res });

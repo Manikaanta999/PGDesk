@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto';
-import { and, desc, eq, gt, inArray } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, or } from 'drizzle-orm';
 import { db, schema } from '../db/index.ts';
 import {
   sanitizeSubFeatureRatings,
@@ -28,6 +28,13 @@ export interface ReviewAntiSpamSignals {
   sameIpLowRecentCount24h: number;
   sameIpTotalRecentCount24h: number;
   isWithinVerifiedCooldown14d: boolean;
+}
+
+export interface ExistingRaterReview {
+  id: number;
+  moderationStatus: string;
+  lastRatedAt: Date;
+  isVerifiedStay: boolean;
 }
 
 function getReviewHashSecret(): string {
@@ -169,12 +176,16 @@ export async function loadRecentReviewAntiSpamSignals(
         isVerifiedStay: schema.propertyReviews.isVerifiedStay,
         reviewerUserId: schema.propertyReviews.reviewerUserId,
         createdAt: schema.propertyReviews.createdAt,
+        updatedAt: schema.propertyReviews.updatedAt,
       })
       .from(schema.propertyReviews)
       .where(
         and(
           eq(schema.propertyReviews.propertyId, params.propertyId),
-          gt(schema.propertyReviews.createdAt, cutoff24h)
+          or(
+            gt(schema.propertyReviews.updatedAt, cutoff24h),
+            gt(schema.propertyReviews.createdAt, cutoff24h)
+          )
         )
       ),
     params.reviewerUserId != null
@@ -185,7 +196,10 @@ export async function loadRecentReviewAntiSpamSignals(
             and(
               eq(schema.propertyReviews.propertyId, params.propertyId),
               eq(schema.propertyReviews.reviewerUserId, params.reviewerUserId),
-              gt(schema.propertyReviews.createdAt, cutoff14d)
+              or(
+                gt(schema.propertyReviews.updatedAt, cutoff14d),
+                gt(schema.propertyReviews.createdAt, cutoff14d)
+              )
             )
           )
           .limit(1)
@@ -205,7 +219,8 @@ export async function loadRecentReviewAntiSpamSignals(
 
   for (const row of recentReviews) {
     const meta = metaMap.get(row.id);
-    const createdMs = new Date(row.createdAt).getTime();
+    const touchedAt = (row as { updatedAt?: Date }).updatedAt ?? row.createdAt;
+    const createdMs = new Date(touchedAt).getTime();
     const score = meta && meta.exactOverall >= 1 ? meta.exactOverall : row.rating;
     const isLow = score <= 2.2;
 
@@ -241,4 +256,67 @@ export async function loadRecentReviewAntiSpamSignals(
     sameIpTotalRecentCount24h,
     isWithinVerifiedCooldown14d: verifiedUserRecent.length > 0,
   };
+}
+
+/**
+ * Finds the most recent prior rating submitted by the same user account or anonymous device
+ * for this hostel (across all time) so re-rating updates their single vote instead of stacking rows.
+ */
+export async function findExistingReviewForRater(
+  executor: DbExecutor,
+  params: {
+    propertyId: number;
+    deviceHash: string;
+    reviewerUserId: number | null;
+  }
+): Promise<ExistingRaterReview | null> {
+  if (params.reviewerUserId == null && !params.deviceHash) {
+    return null;
+  }
+
+  const rows = await executor
+    .select({
+      id: schema.propertyReviews.id,
+      reviewerUserId: schema.propertyReviews.reviewerUserId,
+      isVerifiedStay: schema.propertyReviews.isVerifiedStay,
+      moderationStatus: schema.propertyReviews.moderationStatus,
+      createdAt: schema.propertyReviews.createdAt,
+      updatedAt: schema.propertyReviews.updatedAt,
+    })
+    .from(schema.propertyReviews)
+    .where(eq(schema.propertyReviews.propertyId, params.propertyId))
+    .orderBy(desc(schema.propertyReviews.updatedAt), desc(schema.propertyReviews.id))
+    .limit(500);
+
+  if (rows.length === 0) return null;
+
+  if (params.reviewerUserId != null) {
+    const byUser = rows.find((r) => r.reviewerUserId === params.reviewerUserId);
+    if (byUser) {
+      return {
+        id: byUser.id,
+        moderationStatus: byUser.moderationStatus,
+        lastRatedAt: new Date((byUser as { updatedAt?: Date }).updatedAt ?? byUser.createdAt),
+        isVerifiedStay: byUser.isVerifiedStay,
+      };
+    }
+  }
+
+  if (params.deviceHash) {
+    const metaMap = await loadPropertyReviewMetaMap(
+      executor,
+      rows.map((r) => r.id)
+    );
+    const byDevice = rows.find((r) => metaMap.get(r.id)?.deviceHash === params.deviceHash);
+    if (byDevice) {
+      return {
+        id: byDevice.id,
+        moderationStatus: byDevice.moderationStatus,
+        lastRatedAt: new Date((byDevice as { updatedAt?: Date }).updatedAt ?? byDevice.createdAt),
+        isVerifiedStay: byDevice.isVerifiedStay,
+      };
+    }
+  }
+
+  return null;
 }
