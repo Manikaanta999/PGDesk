@@ -23,6 +23,7 @@ import {
   formatTitleCase,
 } from '../../lib/format';
 import { buildTenantsCsv, getTenantsCsvFilename } from '../../lib/tenantCsv';
+import { uploadFileWithProgress } from '../../lib/fileUpload';
 
 interface TenantRow {
   id: number;
@@ -344,23 +345,13 @@ export function TenantsPage() {
     if (!file) return;
     setUploadingId(true);
     try {
-      const reader = new FileReader();
-      const base64Data = await new Promise<string>((resolve, reject) => {
-        reader.onload = () => resolve(String(reader.result));
-        reader.onerror = reject;
-        reader.readAsDataURL(file);
+      const uploaded = await uploadFileWithProgress({
+        file,
+        category: 'KYC_DOCUMENT',
       });
-      const res = await apiFetch<{ file: { url: string } }>('/api/files/upload', {
-        method: 'POST',
-        body: JSON.stringify({
-          fileName: file.name,
-          mimeType: file.type || 'image/jpeg',
-          base64Data,
-          folder: 'id-docs',
-        }),
-      });
-      setForm((prev) => ({ ...prev, idDocumentUrl: res.file.url }));
-      showToast('ID document securely uploaded');
+      setForm((prev) => ({ ...prev, idDocumentUrl: uploaded.url }));
+      const kb = Math.max(1, Math.round(uploaded.sizeBytes / 1024));
+      showToast(`ID document securely uploaded (${kb} KB)`);
     } catch (err: any) {
       showToast(err.message || 'Document upload failed', 'error');
     } finally {

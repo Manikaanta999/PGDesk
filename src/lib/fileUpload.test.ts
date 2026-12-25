@@ -6,6 +6,12 @@ import {
   UploadCancelledError,
   uploadFileWithProgress,
 } from './fileUpload.ts';
+import {
+  compressImageFile,
+  computeTargetDimensions,
+  IMAGE_COMPRESSION_PROFILES,
+  replaceFilenameExtensionForMime,
+} from './imageCompression.ts';
 
 const PNG_BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
@@ -655,4 +661,154 @@ test('downloadAuthorizedFile handles ?format=json R2 signed URL (credentials: om
     URL.createObjectURL = originalCreateObjectURL;
     URL.revokeObjectURL = originalRevokeObjectURL;
   }
+});
+
+test('imageCompression helpers scale dimensions proportionally and align extensions with output MIME', () => {
+  assert.deepEqual(computeTargetDimensions(4000, 3000, 1600), {
+    width: 1600,
+    height: 1200,
+    scaled: true,
+  });
+  assert.deepEqual(computeTargetDimensions(800, 600, 1600), {
+    width: 800,
+    height: 600,
+    scaled: false,
+  });
+  assert.equal(replaceFilenameExtensionForMime('IMG_1024.PNG', 'image/webp'), 'IMG_1024.webp');
+  assert.equal(replaceFilenameExtensionForMime('receipt.png', 'image/jpeg'), 'receipt.jpg');
+});
+
+test('compressImageFile skips non-images/tiny files and compresses multi-MB photos down into KB budget with WebP or JPEG fallback', async () => {
+  // 1. PDFs and videos bypass image compression
+  const pdfFile = makeTestFile('aadhaar.pdf', new Uint8Array(400 * 1024), 'application/pdf');
+  const pdfOut = await compressImageFile(pdfFile, 'KYC_DOCUMENT', {
+    isBrowserSupported: () => true,
+  });
+  assert.equal(pdfOut.compressed, false);
+  assert.equal(pdfOut.file, pdfFile);
+
+  // 2. Tiny images already under skipBelowBytes without oversized dimensions remain untouched
+  const tinyFile = makeTestFile('avatar.png', new Uint8Array(12 * 1024), 'image/png');
+  const tinyOut = await compressImageFile(tinyFile, 'PROFILE_AVATAR', {
+    isBrowserSupported: () => true,
+    decodeImage: async () => ({ width: 320, height: 320, raw: {} as CanvasImageSource }),
+  });
+  assert.equal(tinyOut.compressed, false);
+  assert.equal(tinyOut.finalBytes, 12 * 1024);
+
+  // 3. Large 2.4 MB hostel photo steps down quality/dimensions until <= 220 KB WebP
+  const largeHostelPhoto = makeTestFile(
+    'front_view.PNG',
+    new Uint8Array(2_400 * 1024),
+    'image/png'
+  );
+  const renderCalls: Array<{ width: number; height: number; mimeType: string; quality: number }> = [];
+  const compressedHostel = await compressImageFile(largeHostelPhoto, 'PROPERTY_IMAGE', {
+    isBrowserSupported: () => true,
+    decodeImage: async () => ({ width: 4000, height: 3000, raw: {} as CanvasImageSource }),
+    renderToBlob: async ({ width, height, mimeType, quality }) => {
+      renderCalls.push({ width, height, mimeType, quality });
+      // Simulate first step (0.84) still 340 KB, second step (0.72) -> 165 KB (< 220 KB)
+      const bytes = quality >= 0.8 ? 340 * 1024 : 165 * 1024;
+      return new Blob([new Uint8Array(bytes)], { type: mimeType });
+    },
+  });
+  assert.equal(compressedHostel.compressed, true);
+  assert.equal(compressedHostel.originalBytes, 2_400 * 1024);
+  assert.equal(compressedHostel.finalBytes, 165 * 1024);
+  assert.ok(compressedHostel.finalBytes <= IMAGE_COMPRESSION_PROFILES.PROPERTY_IMAGE.targetMaxBytes);
+  assert.equal(compressedHostel.file.name, 'front_view.webp');
+  assert.equal(compressedHostel.file.type, 'image/webp');
+  assert.equal(renderCalls[0]!.width, 1600);
+  assert.equal(renderCalls[0]!.height, 1200);
+
+  // 4. Browser without WebP encoder (toBlob falls back to PNG) automatically switches to JPEG
+  const safariPhoto = makeTestFile('upi.png', new Uint8Array(900 * 1024), 'image/png');
+  const jpegFallback = await compressImageFile(safariPhoto, 'PAYMENT_PROOF', {
+    isBrowserSupported: () => true,
+    decodeImage: async () => ({ width: 1440, height: 2560, raw: {} as CanvasImageSource }),
+    renderToBlob: async ({ mimeType }) => {
+      if (mimeType === 'image/webp') {
+        return new Blob([new Uint8Array(800 * 1024)], { type: 'image/png' });
+      }
+      return new Blob([new Uint8Array(130 * 1024)], { type: 'image/jpeg' });
+    },
+  });
+  assert.equal(jpegFallback.compressed, true);
+  assert.equal(jpegFallback.file.type, 'image/jpeg');
+  assert.equal(jpegFallback.file.name, 'upi.jpg');
+  assert.equal(jpegFallback.finalBytes, 130 * 1024);
+});
+
+test('uploadFileWithProgress sends compressed KB size and aligned extension to presign and PUT', async () => {
+  const presignBodies: Array<Record<string, unknown>> = [];
+  const rawBigPhoto = makeTestFile('room-tour.png', new Uint8Array(3 * 1024 * 1024), 'image/png');
+  const smallWebpFile = new File([new Uint8Array(140 * 1024)], 'room-tour.webp', {
+    type: 'image/webp',
+  });
+
+  await withMockEnvironment(
+    {
+      fetchImpl: (async (input, init) => {
+        const url = String(input);
+        const body = init?.body ? JSON.parse(String(init.body)) : null;
+        if (url === '/api/files/presign') {
+          presignBodies.push(body);
+          return new Response(
+            JSON.stringify({
+              fileId: 412,
+              uploadUrl: 'https://s3.ap-south-1.amazonaws.com/bucket/org/1/property_image/room-tour.webp',
+              method: 'PUT',
+              headers: { 'Content-Type': 'image/webp' },
+              key: 'org/1/property_image/room-tour.webp',
+            }),
+            { status: 201, headers: { 'content-type': 'application/json' } }
+          );
+        }
+        if (url === '/api/files/confirm') {
+          return new Response(
+            JSON.stringify({
+              file: {
+                id: 412,
+                url: '/api/files/412',
+                fileName: 'room-tour.webp',
+                mimeType: 'image/webp',
+                sizeBytes: 140 * 1024,
+                provider: 's3',
+                status: 'READY',
+                category: 'PROPERTY_IMAGE',
+              },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          );
+        }
+        throw new Error(`Unexpected fetch: ${url}`);
+      }) as typeof globalThis.fetch,
+      xhrBehavior: (xhr) => {
+        xhr.status = 200;
+        xhr.onload?.({} as ProgressEvent);
+      },
+    },
+    async (xhrs) => {
+      const result = await uploadFileWithProgress({
+        file: rawBigPhoto,
+        category: 'PROPERTY_IMAGE',
+        compressImage: async () => ({
+          file: smallWebpFile,
+          compressed: true,
+          originalBytes: rawBigPhoto.size,
+          finalBytes: smallWebpFile.size,
+        }),
+      });
+      assert.equal(result.sizeBytes, 140 * 1024);
+      assert.equal(result.fileName, 'room-tour.webp');
+      assert.deepEqual(presignBodies[0], {
+        fileName: 'room-tour.webp',
+        mimeType: 'image/webp',
+        sizeBytes: 140 * 1024,
+        category: 'PROPERTY_IMAGE',
+      });
+      assert.equal((xhrs[0].body as File).size, 140 * 1024);
+    }
+  );
 });

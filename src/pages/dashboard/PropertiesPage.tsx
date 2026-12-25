@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
+import { ExactLocationPinField } from '../../components/properties/ExactLocationPinField';
 import { HostelAmenitiesRulesEditor } from '../../components/properties/HostelAmenitiesRulesEditor';
 import { HostelMediaEditor } from '../../components/properties/HostelMediaEditor';
 import { AccessibleModal } from '../../components/ui/AccessibleModal';
@@ -41,6 +42,20 @@ import {
   formatTenantStatus,
 } from '../../lib/dashboardHelpers';
 import { formatDateIN, formatIndianPhone, formatINR, formatTitleCase } from '../../lib/format';
+
+function extractPincodeFromAddress(address: string): string {
+  const match = String(address || '').match(/\b([1-9]\d{5})\b/);
+  return match ? match[1] : '';
+}
+
+function mergeAddressWithPincode(address: string, pincode: string): string {
+  const cleanAddress = address.trim();
+  const cleanPin = pincode.replace(/\D/g, '').slice(0, 6);
+  if (!cleanPin) return cleanAddress;
+  if (!cleanAddress) return cleanPin;
+  if (cleanAddress.includes(cleanPin)) return cleanAddress;
+  return `${cleanAddress}, ${cleanPin}`;
+}
 
 interface PropertyItem {
   id: number;
@@ -192,6 +207,7 @@ export function PropertiesPage() {
   const [propForm, setPropForm] = useState({
     name: '',
     address: '',
+    pincode: '',
     locality: '',
     city: 'Guntur',
     latitude: '',
@@ -212,13 +228,13 @@ export function PropertiesPage() {
     photos: [] as string[],
     videos: [] as string[],
   });
-  const [resolvingCoords, setResolvingCoords] = useState(false);
 
   // Edit Hostel Modal
   const [editingProp, setEditingProp] = useState<PropertyItem | null>(null);
   const [editPropForm, setEditPropForm] = useState({
     name: '',
     address: '',
+    pincode: '',
     locality: '',
     city: '',
     latitude: '',
@@ -340,6 +356,7 @@ export function PropertiesPage() {
     setEditPropForm({
       name: p.name,
       address: p.address,
+      pincode: extractPincodeFromAddress(p.address),
       locality: p.locality,
       city: p.city,
       latitude: p.latitude != null ? String(p.latitude) : '',
@@ -453,7 +470,7 @@ export function PropertiesPage() {
         method: 'PATCH',
         body: JSON.stringify({
           name: editPropForm.name,
-          address: editPropForm.address,
+          address: mergeAddressWithPincode(editPropForm.address, editPropForm.pincode),
           locality: editPropForm.locality,
           city: editPropForm.city,
           latitude: editPropForm.latitude.trim() ? Number(editPropForm.latitude) : null,
@@ -489,88 +506,6 @@ export function PropertiesPage() {
     }
   };
 
-  const applyCoordsToTarget = (
-    target: 'create' | 'edit',
-    latitude: number,
-    longitude: number
-  ) => {
-    const latStr = latitude.toFixed(5);
-    const lngStr = longitude.toFixed(5);
-    if (target === 'create') {
-      setPropForm((prev) => ({ ...prev, latitude: latStr, longitude: lngStr }));
-    } else {
-      setEditPropForm((prev) => ({ ...prev, latitude: latStr, longitude: lngStr }));
-    }
-  };
-
-  const captureHostelGpsPin = (target: 'create' | 'edit') => {
-    if (typeof navigator === 'undefined' || !navigator.geolocation) {
-      showToast('GPS is not supported in this browser.', 'error');
-      return;
-    }
-    setResolvingCoords(true);
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        applyCoordsToTarget(target, pos.coords.latitude, pos.coords.longitude);
-        setResolvingCoords(false);
-        showToast(
-          pos.coords.accuracy > 1500
-            ? 'Captured approximate browser location. If off, paste a Google Maps link or tap Auto-Find Pin.'
-            : 'Captured exact GPS coordinates for Near-Me directory.'
-        );
-      },
-      () => {
-        navigator.geolocation.getCurrentPosition(
-          (pos) => {
-            applyCoordsToTarget(target, pos.coords.latitude, pos.coords.longitude);
-            setResolvingCoords(false);
-            showToast('Captured GPS coordinates.');
-          },
-          () => {
-            setResolvingCoords(false);
-            showToast('Could not read GPS location. Paste a Google Maps link or click Auto-Find Pin.', 'error');
-          },
-          { enableHighAccuracy: false, timeout: 6000, maximumAge: 60000 }
-        );
-      },
-      { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }
-    );
-  };
-
-  const autoDetectHostelPin = async (
-    target: 'create' | 'edit',
-    fields: { address: string; locality: string; city: string; landmarks?: string }
-  ) => {
-    if (!fields.locality.trim() && !fields.address.trim() && !fields.city.trim()) {
-      showToast('Enter area, village, or city first.', 'error');
-      return;
-    }
-    setResolvingCoords(true);
-    try {
-      const qs = new URLSearchParams();
-      if (fields.address.trim()) qs.set('address', fields.address.trim());
-      if (fields.locality.trim()) qs.set('locality', fields.locality.trim());
-      if (fields.city.trim()) qs.set('city', fields.city.trim());
-      if (fields.landmarks?.trim()) qs.set('landmarks', fields.landmarks.trim());
-      const res = await apiFetch<{ latitude: number; longitude: number; displayName: string }>(
-        `/api/properties/geocode?${qs.toString()}`
-      );
-      applyCoordsToTarget(target, res.latitude, res.longitude);
-      showToast(`Pinned location: ${res.displayName}`);
-    } catch (err: any) {
-      showToast(err.message || 'Could not auto-detect coordinates.', 'error');
-    } finally {
-      setResolvingCoords(false);
-    }
-  };
-
-  const handleMapsPastePin = (target: 'create' | 'edit', rawText: string) => {
-    const parsed = extractCoordinatesFromMapUrl(rawText);
-    if (!parsed) return;
-    applyCoordsToTarget(target, parsed.latitude, parsed.longitude);
-    showToast('Extracted exact coordinates from Google Maps link!');
-  };
-
   const handleCreateProperty = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
@@ -583,7 +518,7 @@ export function PropertiesPage() {
         method: 'POST',
         body: JSON.stringify({
           name: propForm.name,
-          address: propForm.address,
+          address: mergeAddressWithPincode(propForm.address, propForm.pincode),
           locality: propForm.locality,
           city: propForm.city,
           latitude: propForm.latitude.trim() ? Number(propForm.latitude) : null,
@@ -1518,11 +1453,33 @@ export function PropertiesPage() {
                 />
               </div>
               <div className="sm:col-span-2">
-                <label className="block text-xs font-medium">Street Address *</label>
+                <label className="block text-xs font-medium">
+                  Hostel Block / Street Address &amp; Plus Code *
+                </label>
                 <input
                   required
                   value={editPropForm.address}
-                  onChange={(e) => setEditPropForm({ ...editPropForm, address: e.target.value })}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    const detectedPin = extractPincodeFromAddress(val);
+                    const extracted = extractCoordinatesFromMapUrl(val, {
+                      address: val,
+                      locality: editPropForm.locality,
+                      city: editPropForm.city,
+                    });
+                    setEditPropForm((prev) => ({
+                      ...prev,
+                      address: val,
+                      ...(detectedPin && !prev.pincode ? { pincode: detectedPin } : {}),
+                      ...(extracted
+                        ? {
+                            latitude: extracted.latitude.toFixed(5),
+                            longitude: extracted.longitude.toFixed(5),
+                          }
+                        : {}),
+                    }));
+                  }}
+                  placeholder="e.g., Block B, 6HP2+55M, Vignan University Main Rd"
                   className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
                 />
               </div>
@@ -1535,14 +1492,32 @@ export function PropertiesPage() {
                   className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
                 />
               </div>
-              <div>
-                <label className="block text-xs font-medium">City *</label>
-                <input
-                  required
-                  value={editPropForm.city}
-                  onChange={(e) => setEditPropForm({ ...editPropForm, city: e.target.value })}
-                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
-                />
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-xs font-medium">City *</label>
+                  <input
+                    required
+                    value={editPropForm.city}
+                    onChange={(e) => setEditPropForm({ ...editPropForm, city: e.target.value })}
+                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium">Pincode</label>
+                  <input
+                    value={editPropForm.pincode}
+                    maxLength={6}
+                    inputMode="numeric"
+                    onChange={(e) =>
+                      setEditPropForm({
+                        ...editPropForm,
+                        pincode: e.target.value.replace(/\D/g, '').slice(0, 6),
+                      })
+                    }
+                    placeholder="522213"
+                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-sm dark:border-slate-700 dark:bg-slate-950"
+                  />
+                </div>
               </div>
               <div>
                 <label className="block text-xs font-medium">Hostel Category</label>
@@ -1709,56 +1684,20 @@ export function PropertiesPage() {
                   setEditPropForm((prev) => ({ ...prev, rules: nextRules }))
                 }
               />
-              <div className="sm:col-span-2 rounded-lg border border-slate-200/80 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/60">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-semibold">GPS Location Pin (Near Me Search)</span>
-                  <div className="flex flex-wrap items-center gap-3">
-                    <button
-                      type="button"
-                      disabled={resolvingCoords}
-                      onClick={() =>
-                        autoDetectHostelPin('edit', {
-                          address: editPropForm.address,
-                          locality: editPropForm.locality,
-                          city: editPropForm.city,
-                          landmarks: editPropForm.nearbyLandmarksText,
-                        })
-                      }
-                      className="text-xs font-semibold text-cyan-700 hover:underline disabled:opacity-50 dark:text-cyan-400"
-                    >
-                      {resolvingCoords ? 'Finding...' : 'Auto-Find from Village / Address'}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={resolvingCoords}
-                      onClick={() => captureHostelGpsPin('edit')}
-                      className="text-xs font-semibold text-[#065F46] hover:underline disabled:opacity-50 dark:text-emerald-400"
-                    >
-                      Capture Current GPS
-                    </button>
-                  </div>
-                </div>
-                <input
-                  type="text"
-                  placeholder="Optional: Paste Google Maps link or coordinates (e.g. .../@16.233,80.549)"
-                  onChange={(e) => handleMapsPastePin('edit', e.target.value)}
-                  className="mt-2 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
-                />
-                <div className="mt-2 grid grid-cols-2 gap-2">
-                  <input
-                    value={editPropForm.latitude}
-                    onChange={(e) => setEditPropForm({ ...editPropForm, latitude: e.target.value })}
-                    placeholder="Latitude (e.g., 16.2330)"
-                    className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
-                  />
-                  <input
-                    value={editPropForm.longitude}
-                    onChange={(e) => setEditPropForm({ ...editPropForm, longitude: e.target.value })}
-                    placeholder="Longitude (e.g., 80.5498)"
-                    className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
-                  />
-                </div>
-              </div>
+              <ExactLocationPinField
+                address={editPropForm.address}
+                locality={editPropForm.locality}
+                city={editPropForm.city}
+                pincode={editPropForm.pincode}
+                landmarks={editPropForm.nearbyLandmarksText}
+                latitude={editPropForm.latitude}
+                longitude={editPropForm.longitude}
+                geocodeEndpoint="/api/properties/geocode"
+                onChangeCoordinates={(latitude, longitude) =>
+                  setEditPropForm((prev) => ({ ...prev, latitude, longitude }))
+                }
+                onNotify={showToast}
+              />
               <HostelMediaEditor
                 photos={editPropForm.photos}
                 videos={editPropForm.videos}
@@ -2056,12 +1995,33 @@ export function PropertiesPage() {
                 />
               </div>
               <div className="sm:col-span-2">
-                <label className="block text-xs font-medium">Street Address *</label>
+                <label className="block text-xs font-medium">
+                  Hostel Block / Street Address &amp; Plus Code *
+                </label>
                 <input
                   required
                   value={propForm.address}
-                  onChange={(e) => setPropForm({ ...propForm, address: e.target.value })}
-                  placeholder="4th Lane, Arundelpet"
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    const detectedPin = extractPincodeFromAddress(val);
+                    const extracted = extractCoordinatesFromMapUrl(val, {
+                      address: val,
+                      locality: propForm.locality,
+                      city: propForm.city,
+                    });
+                    setPropForm((prev) => ({
+                      ...prev,
+                      address: val,
+                      ...(detectedPin && !prev.pincode ? { pincode: detectedPin } : {}),
+                      ...(extracted
+                        ? {
+                            latitude: extracted.latitude.toFixed(5),
+                            longitude: extracted.longitude.toFixed(5),
+                          }
+                        : {}),
+                    }));
+                  }}
+                  placeholder="e.g., Block B, 6HP2+55M, Vignan University Main Rd"
                   className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
                 />
               </div>
@@ -2071,18 +2031,36 @@ export function PropertiesPage() {
                   required
                   value={propForm.locality}
                   onChange={(e) => setPropForm({ ...propForm, locality: e.target.value })}
-                  placeholder="e.g., Brodipet"
+                  placeholder="e.g., Vadlamudi"
                   className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
                 />
               </div>
-              <div>
-                <label className="block text-xs font-medium">City *</label>
-                <input
-                  required
-                  value={propForm.city}
-                  onChange={(e) => setPropForm({ ...propForm, city: e.target.value })}
-                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
-                />
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-xs font-medium">City *</label>
+                  <input
+                    required
+                    value={propForm.city}
+                    onChange={(e) => setPropForm({ ...propForm, city: e.target.value })}
+                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium">Pincode</label>
+                  <input
+                    value={propForm.pincode}
+                    maxLength={6}
+                    inputMode="numeric"
+                    onChange={(e) =>
+                      setPropForm({
+                        ...propForm,
+                        pincode: e.target.value.replace(/\D/g, '').slice(0, 6),
+                      })
+                    }
+                    placeholder="522213"
+                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-sm dark:border-slate-700 dark:bg-slate-950"
+                  />
+                </div>
               </div>
               <div>
                 <label className="block text-xs font-medium">Hostel Category</label>
@@ -2154,56 +2132,20 @@ export function PropertiesPage() {
                   className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
                 />
               </div>
-              <div className="sm:col-span-2 rounded-lg border border-slate-200/80 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/60">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-semibold">Exact Location Pin (Near Me Search)</span>
-                  <div className="flex flex-wrap items-center gap-3">
-                    <button
-                      type="button"
-                      disabled={resolvingCoords}
-                      onClick={() =>
-                        autoDetectHostelPin('create', {
-                          address: propForm.address,
-                          locality: propForm.locality,
-                          city: propForm.city,
-                          landmarks: propForm.nearbyLandmarksText,
-                        })
-                      }
-                      className="text-xs font-semibold text-cyan-700 hover:underline disabled:opacity-50 dark:text-cyan-400"
-                    >
-                      {resolvingCoords ? 'Finding...' : 'Auto-Find from Village / Address'}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={resolvingCoords}
-                      onClick={() => captureHostelGpsPin('create')}
-                      className="text-xs font-semibold text-[#065F46] hover:underline disabled:opacity-50 dark:text-emerald-400"
-                    >
-                      Capture Current GPS
-                    </button>
-                  </div>
-                </div>
-                <input
-                  type="text"
-                  placeholder="Optional: Paste Google Maps link (auto-extracts pin) — or leave blank to auto-detect on save"
-                  onChange={(e) => handleMapsPastePin('create', e.target.value)}
-                  className="mt-2 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
-                />
-                <div className="mt-2 grid grid-cols-2 gap-2">
-                  <input
-                    value={propForm.latitude}
-                    onChange={(e) => setPropForm({ ...propForm, latitude: e.target.value })}
-                    placeholder="Latitude (optional)"
-                    className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
-                  />
-                  <input
-                    value={propForm.longitude}
-                    onChange={(e) => setPropForm({ ...propForm, longitude: e.target.value })}
-                    placeholder="Longitude (optional)"
-                    className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
-                  />
-                </div>
-              </div>
+              <ExactLocationPinField
+                address={propForm.address}
+                locality={propForm.locality}
+                city={propForm.city}
+                pincode={propForm.pincode}
+                landmarks={propForm.nearbyLandmarksText}
+                latitude={propForm.latitude}
+                longitude={propForm.longitude}
+                geocodeEndpoint="/api/properties/geocode"
+                onChangeCoordinates={(latitude, longitude) =>
+                  setPropForm((prev) => ({ ...prev, latitude, longitude }))
+                }
+                onNotify={showToast}
+              />
               <HostelMediaEditor
                 photos={propForm.photos}
                 videos={propForm.videos}

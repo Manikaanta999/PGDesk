@@ -317,7 +317,175 @@ function findBestEntryMatch(
   return null;
 }
 
-export function extractCoordinatesFromMapUrl(rawInput: string): GeoPoint | null {
+const OLC_ALPHABET = '23456789CFGHJMPQRVWX';
+const OLC_SEPARATOR = '+';
+const OLC_PAIR_RESOLUTIONS = [20, 1, 0.05, 0.0025, 0.000125] as const;
+
+export interface ExtractedPlusCode {
+  code: string;
+  isFull: boolean;
+  remainderText: string;
+}
+
+export function extractPlusCode(rawInput: string): ExtractedPlusCode | null {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return null;
+  let decoded = trimmed;
+  try {
+    decoded = decodeURIComponent(trimmed);
+  } catch {
+    decoded = trimmed;
+  }
+
+  // Matches standard 8+2/3 full codes (e.g. 7M826HP2+55M) or 4-6+2/3 short codes (e.g. 6HP2+55M)
+  const re =
+    /(?:^|[^A-Z0-9+])([23456789CFGHJMPQRVWX]{4,8}\+[23456789CFGHJMPQRVWX]{2,3})(?=$|[^A-Z0-9+])/i;
+  const match = decoded.match(re);
+  if (!match) return null;
+
+  const code = match[1].toUpperCase();
+  const plusIdx = code.indexOf(OLC_SEPARATOR);
+  if (plusIdx < 4 || plusIdx > 8 || plusIdx % 2 !== 0) return null;
+
+  const idx = decoded.toUpperCase().indexOf(code);
+  const before = idx > 0 ? decoded.slice(0, idx) : '';
+  const after = idx >= 0 ? decoded.slice(idx + code.length) : '';
+  const remainderText = `${after} ${before}`
+    .replace(/^[\s,/+_-]+|[\s,/+_-]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return {
+    code,
+    isFull: plusIdx === 8,
+    remainderText,
+  };
+}
+
+function encodePlusCodePrefix(latitude: number, longitude: number, prefixLen: number): string {
+  let lat = Math.min(90, Math.max(-90, latitude)) + 90;
+  let lng = (((longitude + 180) % 360) + 360) % 360;
+  if (lat >= 180) lat = 179.999999;
+
+  let code = '';
+  for (let i = 0; i < OLC_PAIR_RESOLUTIONS.length && code.length < prefixLen; i += 1) {
+    const res = OLC_PAIR_RESOLUTIONS[i];
+    const latDigit = Math.min(19, Math.max(0, Math.floor(lat / res)));
+    const lngDigit = Math.min(19, Math.max(0, Math.floor(lng / res)));
+    lat -= latDigit * res;
+    lng -= lngDigit * res;
+    code += OLC_ALPHABET[latDigit] + OLC_ALPHABET[lngDigit];
+  }
+  return code.slice(0, prefixLen);
+}
+
+export function decodeOpenLocationCode(
+  rawCode: string,
+  reference?: GeoPoint | null
+): GeoPoint | null {
+  const cleaned = rawCode.trim().toUpperCase();
+  const plusIdx = cleaned.indexOf(OLC_SEPARATOR);
+  if (plusIdx < 4 || plusIdx > 8 || plusIdx % 2 !== 0) return null;
+
+  let fullCode = cleaned;
+  const missingPrefixLen = 8 - plusIdx;
+  if (missingPrefixLen > 0) {
+    if (!reference || !Number.isFinite(reference.latitude) || !Number.isFinite(reference.longitude)) {
+      return null;
+    }
+    const prefix = encodePlusCodePrefix(reference.latitude, reference.longitude, missingPrefixLen);
+    fullCode = `${prefix}${cleaned}`;
+  }
+
+  const stripped = fullCode.replace(OLC_SEPARATOR, '');
+  if (stripped.length < 10) return null;
+
+  let lat = -90;
+  let lng = -180;
+  let latRes = 400;
+  let lngRes = 400;
+
+  for (let i = 0; i < 10; i += 2) {
+    latRes /= 20;
+    lngRes /= 20;
+    const latIdx = OLC_ALPHABET.indexOf(stripped[i]);
+    const lngIdx = OLC_ALPHABET.indexOf(stripped[i + 1]);
+    if (latIdx < 0 || lngIdx < 0) return null;
+    lat += latIdx * latRes;
+    lng += lngIdx * lngRes;
+  }
+
+  for (let i = 10; i < Math.min(15, stripped.length); i += 1) {
+    const val = OLC_ALPHABET.indexOf(stripped[i]);
+    if (val < 0) return null;
+    latRes /= 5;
+    lngRes /= 4;
+    lat += Math.floor(val / 4) * latRes;
+    lng += (val % 4) * lngRes;
+  }
+
+  let centerLat = lat + latRes / 2;
+  let centerLng = lng + lngRes / 2;
+
+  if (missingPrefixLen > 0 && reference) {
+    const recoveryResolution = OLC_PAIR_RESOLUTIONS[missingPrefixLen / 2 - 1] ?? 1;
+    const half = recoveryResolution / 2;
+    if (centerLat - reference.latitude > half) centerLat -= recoveryResolution;
+    else if (centerLat - reference.latitude < -half) centerLat += recoveryResolution;
+
+    if (centerLng - reference.longitude > half) centerLng -= recoveryResolution;
+    else if (centerLng - reference.longitude < -half) centerLng += recoveryResolution;
+  }
+
+  if (
+    !Number.isFinite(centerLat) ||
+    centerLat < -90 ||
+    centerLat > 90 ||
+    !Number.isFinite(centerLng) ||
+    centerLng < -180 ||
+    centerLng > 180
+  ) {
+    return null;
+  }
+
+  return {
+    latitude: Math.round(centerLat * 100000) / 100000,
+    longitude: Math.round(centerLng * 100000) / 100000,
+  };
+}
+
+export function extractCoordinatesFromPlusCodeText(
+  rawInput: string,
+  hint?: { locality?: string | null; city?: string | null; address?: string | null }
+): { coords: GeoPoint; code: string } | null {
+  const extracted = extractPlusCode(rawInput);
+  if (!extracted) return null;
+
+  if (extracted.isFull) {
+    const coords = decodeOpenLocationCode(extracted.code);
+    return coords ? { coords, code: extracted.code } : null;
+  }
+
+  // Short Plus Code (e.g. 6HP2+55M): try reference center from trailing address or provided locality/city
+  const refLookup = resolvePropertyCoordinates({
+    address: extracted.remainderText || hint?.address,
+    locality: hint?.locality,
+    city: hint?.city,
+  });
+  const refPoint =
+    refLookup.latitude !== null && refLookup.longitude !== null
+      ? { latitude: refLookup.latitude, longitude: refLookup.longitude }
+      : lookupCityOrAreaCenter(extracted.remainderText);
+
+  if (!refPoint) return null;
+  const coords = decodeOpenLocationCode(extracted.code, refPoint);
+  return coords ? { coords, code: extracted.code } : null;
+}
+
+export function extractCoordinatesFromMapUrl(
+  rawInput: string,
+  hint?: { locality?: string | null; city?: string | null; address?: string | null }
+): GeoPoint | null {
   const trimmed = rawInput.trim();
   if (!trimmed) return null;
 
@@ -347,7 +515,9 @@ export function extractCoordinatesFromMapUrl(rawInput: string): GeoPoint | null 
       };
     }
   }
-  return null;
+
+  const plusResult = extractCoordinatesFromPlusCodeText(trimmed, hint);
+  return plusResult?.coords ?? null;
 }
 
 export function formatDistanceLabel(distanceKm: number): string {

@@ -18,6 +18,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { ExactLocationPinField } from '../properties/ExactLocationPinField';
 import { HostelMediaEditor } from '../properties/HostelMediaEditor';
 import { AccessibleModal } from '../ui/AccessibleModal';
 import { Select } from '../ui/Select';
@@ -33,6 +34,7 @@ import {
 } from '../../lib/fileUploadClient';
 import { FILE_CATEGORY_POLICIES, validateClientFile } from '../../lib/fileValidation';
 import { formatDateTimeIST, formatINR } from '../../lib/format';
+import { extractCoordinatesFromMapUrl } from '../../lib/geoRanking';
 import {
   extractUploadedFileIdFromPath,
   resolveExternalVideoEmbed,
@@ -55,6 +57,20 @@ function resolveDirectoryPreviewUrl(
   return rawUrl;
 }
 
+function extractPincode(rawAddress: string): string {
+  const m = String(rawAddress || '').match(/\b([1-9]\d{5})\b/);
+  return m ? m[1] : '';
+}
+
+function appendPincodeIfMissing(address: string, pincode: string): string {
+  const cleanAddr = address.trim();
+  const cleanPin = pincode.replace(/\D/g, '').slice(0, 6);
+  if (!cleanPin) return cleanAddr;
+  if (!cleanAddr) return cleanPin;
+  if (cleanAddr.includes(cleanPin)) return cleanAddr;
+  return `${cleanAddr}, ${cleanPin}`;
+}
+
 interface DirectoryHostelRow {
   id: number;
   organizationId: number;
@@ -63,6 +79,8 @@ interface DirectoryHostelRow {
   address: string;
   locality: string;
   city: string;
+  latitude?: number | null;
+  longitude?: number | null;
   genderType: 'BOYS' | 'GIRLS' | 'COED';
   nearbyLandmarks: string[];
   amenities: string[];
@@ -119,7 +137,10 @@ export function PlatformDirectoryHostelsWorkspace() {
     name: '',
     locality: '',
     city: '',
+    pincode: '',
     address: '',
+    latitude: '',
+    longitude: '',
     genderType: 'BOYS' as 'BOYS' | 'GIRLS' | 'COED',
     landmarksText: '',
     indicativeRentMin: '',
@@ -136,7 +157,10 @@ export function PlatformDirectoryHostelsWorkspace() {
     name: '',
     locality: '',
     city: '',
+    pincode: '',
     address: '',
+    latitude: '',
+    longitude: '',
     genderType: 'BOYS' as 'BOYS' | 'GIRLS' | 'COED',
     landmarksText: '',
     indicativeRentMin: '',
@@ -200,7 +224,10 @@ export function PlatformDirectoryHostelsWorkspace() {
       name: '',
       locality: '',
       city: '',
+      pincode: '',
       address: '',
+      latitude: '',
+      longitude: '',
       genderType: 'BOYS',
       landmarksText: '',
       indicativeRentMin: '',
@@ -219,7 +246,10 @@ export function PlatformDirectoryHostelsWorkspace() {
     }
     const next: Array<{ file: File; previewUrl: string }> = [];
     for (const file of Array.from(files).slice(0, remaining)) {
-      const check = validateClientFile(file, 'PROPERTY_IMAGE');
+      const check = validateClientFile(
+        { name: file.name, size: Math.min(file.size, 1024), type: file.type },
+        'PROPERTY_IMAGE'
+      );
       if (!check.valid) {
         showToast(check.error, 'error');
         continue;
@@ -295,7 +325,9 @@ export function PlatformDirectoryHostelsWorkspace() {
             name: form.name.trim(),
             locality: form.locality.trim(),
             city: form.city.trim(),
-            address: form.address.trim(),
+            address: appendPincodeIfMissing(form.address, form.pincode),
+            latitude: form.latitude.trim() ? Number(form.latitude) : null,
+            longitude: form.longitude.trim() ? Number(form.longitude) : null,
             genderType: form.genderType,
             nearbyLandmarks: landmarks,
             indicativeRentMin: Number.isFinite(minRent) ? Math.max(0, Math.round(minRent)) : 0,
@@ -375,7 +407,10 @@ export function PlatformDirectoryHostelsWorkspace() {
       name: row.name,
       locality: row.locality,
       city: row.city,
+      pincode: extractPincode(row.address || ''),
       address: row.address || '',
+      latitude: row.latitude != null ? String(row.latitude) : '',
+      longitude: row.longitude != null ? String(row.longitude) : '',
       genderType: row.genderType,
       landmarksText: (row.nearbyLandmarks || []).join(', '),
       indicativeRentMin: minRent > 0 ? String(minRent) : '',
@@ -419,7 +454,9 @@ export function PlatformDirectoryHostelsWorkspace() {
           name: editForm.name.trim(),
           locality: editForm.locality.trim(),
           city: editForm.city.trim(),
-          address: editForm.address.trim(),
+          address: appendPincodeIfMissing(editForm.address, editForm.pincode),
+          latitude: editForm.latitude.trim() ? Number(editForm.latitude) : null,
+          longitude: editForm.longitude.trim() ? Number(editForm.longitude) : null,
           genderType: editForm.genderType,
           nearbyLandmarks: landmarks,
           indicativeRentMin: Number.isFinite(minRent) ? Math.max(0, Math.round(minRent)) : 0,
@@ -926,6 +963,22 @@ export function PlatformDirectoryHostelsWorkspace() {
 
             <div>
               <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                Pincode (6 digits, optional)
+              </label>
+              <input
+                className={`${inputClass} font-mono`}
+                maxLength={6}
+                inputMode="numeric"
+                value={form.pincode}
+                onChange={(e) =>
+                  setForm({ ...form, pincode: e.target.value.replace(/\D/g, '').slice(0, 6) })
+                }
+                placeholder="e.g. 522213"
+              />
+            </div>
+
+            <div>
+              <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
                 Category *
               </label>
               <Select
@@ -941,7 +994,7 @@ export function PlatformDirectoryHostelsWorkspace() {
               </Select>
             </div>
 
-            <div>
+            <div className="sm:col-span-2">
               <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
                 Nearby College / Landmarks
               </label>
@@ -955,15 +1008,49 @@ export function PlatformDirectoryHostelsWorkspace() {
 
             <div className="sm:col-span-2">
               <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                Street Address (optional)
+                Block / Street Address &amp; Plus Code (optional)
               </label>
               <input
                 className={inputClass}
                 value={form.address}
-                onChange={(e) => setForm({ ...form, address: e.target.value })}
-                placeholder="Opp. Main Gate, Vadlamudi Road"
+                onChange={(e) => {
+                  const val = e.target.value;
+                  const detectedPin = extractPincode(val);
+                  const extracted = extractCoordinatesFromMapUrl(val, {
+                    address: val,
+                    locality: form.locality,
+                    city: form.city,
+                  });
+                  setForm((prev) => ({
+                    ...prev,
+                    address: val,
+                    ...(detectedPin && !prev.pincode ? { pincode: detectedPin } : {}),
+                    ...(extracted
+                      ? {
+                          latitude: extracted.latitude.toFixed(5),
+                          longitude: extracted.longitude.toFixed(5),
+                        }
+                      : {}),
+                  }));
+                }}
+                placeholder="e.g. 6HP2+55M, Vignan University Main Rd, Vadlamudi"
               />
             </div>
+
+            <ExactLocationPinField
+              address={form.address}
+              locality={form.locality}
+              city={form.city}
+              pincode={form.pincode}
+              landmarks={form.landmarksText}
+              latitude={form.latitude}
+              longitude={form.longitude}
+              geocodeEndpoint="/api/platform/directory-hostels/geocode"
+              onChangeCoordinates={(latitude, longitude) =>
+                setForm((prev) => ({ ...prev, latitude, longitude }))
+              }
+              onNotify={showToast}
+            />
 
             <div>
               <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
@@ -1014,7 +1101,7 @@ export function PlatformDirectoryHostelsWorkspace() {
                     Hostel Photos ({pendingCreatePhotos.length}/6)
                   </span>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    {FILE_CATEGORY_POLICIES.PROPERTY_IMAGE.helperLabel}. Transferred automatically to owner on handover.
+                    {FILE_CATEGORY_POLICIES.PROPERTY_IMAGE.helperLabel}. Auto-compressed to KB and transferred automatically on handover.
                   </p>
                 </div>
                 <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-emerald-600/40 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-[#065F46] hover:bg-emerald-100 dark:border-emerald-700/60 dark:bg-emerald-950/60 dark:text-emerald-300">
@@ -1263,6 +1350,24 @@ export function PlatformDirectoryHostelsWorkspace() {
                 </div>
                 <div>
                   <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Pincode (6 digits)
+                  </label>
+                  <input
+                    className={`${inputClass} font-mono`}
+                    maxLength={6}
+                    inputMode="numeric"
+                    value={editForm.pincode}
+                    onChange={(e) =>
+                      setEditForm({
+                        ...editForm,
+                        pincode: e.target.value.replace(/\D/g, '').slice(0, 6),
+                      })
+                    }
+                    placeholder="522213"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
                     Nearby Landmarks
                   </label>
                   <input
@@ -1273,14 +1378,48 @@ export function PlatformDirectoryHostelsWorkspace() {
                 </div>
                 <div className="sm:col-span-2">
                   <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                    Street Address
+                    Block / Street Address &amp; Plus Code
                   </label>
                   <input
                     className={inputClass}
                     value={editForm.address}
-                    onChange={(e) => setEditForm({ ...editForm, address: e.target.value })}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      const detectedPin = extractPincode(val);
+                      const extracted = extractCoordinatesFromMapUrl(val, {
+                        address: val,
+                        locality: editForm.locality,
+                        city: editForm.city,
+                      });
+                      setEditForm((prev) => ({
+                        ...prev,
+                        address: val,
+                        ...(detectedPin && !prev.pincode ? { pincode: detectedPin } : {}),
+                        ...(extracted
+                          ? {
+                              latitude: extracted.latitude.toFixed(5),
+                              longitude: extracted.longitude.toFixed(5),
+                            }
+                          : {}),
+                      }));
+                    }}
+                    placeholder="e.g. 6HP2+55M, Vignan University Main Rd, Vadlamudi"
                   />
                 </div>
+                <ExactLocationPinField
+                  address={editForm.address}
+                  locality={editForm.locality}
+                  city={editForm.city}
+                  pincode={editForm.pincode}
+                  landmarks={editForm.landmarksText}
+                  latitude={editForm.latitude}
+                  longitude={editForm.longitude}
+                  geocodeEndpoint="/api/platform/directory-hostels/geocode"
+                  onChangeCoordinates={(latitude, longitude) =>
+                    setEditForm((prev) => ({ ...prev, latitude, longitude }))
+                  }
+                  onNotify={showToast}
+                />
                 <div>
                   <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
                     Indicative Min Rent (₹/mo)

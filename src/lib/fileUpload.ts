@@ -10,6 +10,10 @@ import {
   validateClientFile,
   type FileCategory,
 } from './fileValidation.ts';
+import {
+  compressImageFile,
+  type ImageCompressionResult,
+} from './imageCompression.ts';
 
 export class UploadCancelledError extends Error {
   constructor(message = 'File upload was cancelled.') {
@@ -43,6 +47,8 @@ export interface UploadFileWithProgressParams {
   onPendingFileId?: (fileId: number) => void;
   registerAbort?: (abort: () => void) => void;
   endpoints?: FileUploadEndpoints;
+  compressImage?: (file: File, category: FileCategory) => Promise<ImageCompressionResult>;
+  onCompressionResult?: (result: ImageCompressionResult) => void;
 }
 
 interface PresignResponse {
@@ -118,17 +124,14 @@ export async function uploadFileWithProgress({
   onPendingFileId,
   registerAbort,
   endpoints,
+  compressImage = compressImageFile,
+  onCompressionResult,
 }: UploadFileWithProgressParams): Promise<UploadedFileResult> {
   const presignEndpoint = endpoints?.presignUrl || '/api/files/presign';
   const confirmEndpoint = endpoints?.confirmUrl || '/api/files/confirm';
   const uploadEndpoint = endpoints?.uploadUrl || '/api/files/upload';
   const deleteUrlBase = endpoints?.deleteUrlBase || '/api/files';
-  const validation = validateClientFile(file, category);
-  if (!validation.valid) {
-    throw new Error(validation.error);
-  }
 
-  const { sanitizedFileName, mimeType } = validation;
   let aborted = false;
   let activeXhr: XMLHttpRequest | null = null;
   const presignController = new AbortController();
@@ -141,6 +144,29 @@ export async function uploadFileWithProgress({
     activeXhr?.abort();
   });
 
+  // Always check extension/type safely before compressing (compression never runs on PDFs/videos or bad extensions)
+  const initialValidation = validateClientFile(
+    { name: file.name, size: Math.min(file.size, 1024), type: file.type },
+    category
+  );
+  if (!initialValidation.valid && file.size > 0) {
+    throw new Error(initialValidation.error);
+  }
+
+  const compression = await compressImage(file, category);
+  if (aborted) {
+    throw new UploadCancelledError();
+  }
+  const fileToUpload = compression.file;
+  onCompressionResult?.(compression);
+
+  const validation = validateClientFile(fileToUpload, category);
+  if (!validation.valid) {
+    throw new Error(validation.error);
+  }
+
+  const { sanitizedFileName, mimeType } = validation;
+
   let presign: PresignResponse | null = null;
   let useDirectFallback = false;
 
@@ -151,7 +177,7 @@ export async function uploadFileWithProgress({
       body: JSON.stringify({
         fileName: sanitizedFileName,
         mimeType,
-        sizeBytes: file.size,
+        sizeBytes: fileToUpload.size,
         category,
       }),
     });
@@ -237,7 +263,7 @@ export async function uploadFileWithProgress({
           finish(() => reject(new Error('File upload timed out. Please retry.')));
         xhr.onabort = () => finish(() => reject(new UploadCancelledError()));
 
-        xhr.send(file);
+        xhr.send(fileToUpload);
       });
 
       if (aborted) {
@@ -267,7 +293,7 @@ export async function uploadFileWithProgress({
   }
 
   // Fallback path: local_db / direct JSON upload via /api/files/upload
-  const base64Data = await readFileAsDataUrl(file);
+  const base64Data = await readFileAsDataUrl(fileToUpload);
   if (aborted) {
     throw new UploadCancelledError();
   }

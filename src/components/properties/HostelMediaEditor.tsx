@@ -151,7 +151,7 @@ export function HostelMediaEditor({
               Hostel Photos ({photos.length}/{MAX_HOSTEL_PHOTOS})
             </span>
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              {FILE_CATEGORY_POLICIES.PROPERTY_IMAGE.helperLabel}. First image becomes the cover photo.
+              {FILE_CATEGORY_POLICIES.PROPERTY_IMAGE.helperLabel}. Auto-compressed to KB to save storage. First image becomes the cover photo.
             </p>
           </div>
           <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-emerald-600/40 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-[#065F46] hover:bg-emerald-100 dark:border-emerald-700/60 dark:bg-emerald-950/60 dark:text-emerald-300">

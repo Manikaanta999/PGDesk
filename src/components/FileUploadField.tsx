@@ -17,6 +17,7 @@ import {
   type ConfirmedUploadedFile,
   type UploadReservation,
 } from '../lib/fileUploadClient.ts';
+import { compressImageFile } from '../lib/imageCompression.ts';
 import { FILE_CATEGORY_POLICIES, validateClientFile, type FileCategory } from '../lib/fileValidation.ts';
 
 interface UploadTask {
@@ -145,13 +146,15 @@ export const FileUploadField = forwardRef<FileUploadFieldHandle, FileUploadField
           if (!mounted.current) return;
         }
 
-        const validation = validateClientFile(task.file, category);
+        const compression = await compressImageFile(task.file, category);
+        const preparedFile = compression.file;
+        const validation = validateClientFile(preparedFile, category);
         if (!validation.valid) {
           updateTask(task.key, { status: 'failed', error: validation.error, retryable: false });
           return;
         }
 
-        ticket = await requestPresignedUpload(task.file, category, undefined, controller.signal);
+        ticket = await requestPresignedUpload(preparedFile, category, undefined, controller.signal);
         pendingTicketIds.current.add(ticket.fileId);
         if (controller.signal.aborted || !mounted.current) throw new Error('Upload was cancelled.');
         updateTask(task.key, {
@@ -161,7 +164,7 @@ export const FileUploadField = forwardRef<FileUploadFieldHandle, FileUploadField
           uploadedToStorage: false,
           error: undefined,
         });
-        await putFileToPresignedUrl(task.file, ticket, (progress) => {
+        await putFileToPresignedUrl(preparedFile, ticket, (progress) => {
           updateTask(task.key, { progress });
         }, undefined, controller.signal);
         if (controller.signal.aborted || !mounted.current) throw new Error('Upload was cancelled.');

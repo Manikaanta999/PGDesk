@@ -478,3 +478,26 @@ test('manual free beds (0-9 and 10+) and software auto total/free bed formatters
   assert.equal(createPropertySchema.partial().safeParse({ manualVacantBeds: 10 }).success, true);
   assert.equal(createPropertySchema.partial().safeParse({ manualVacantBeds: 11 }).success, false);
 });
+
+test('Google Plus Codes (6HP2+55M & full 7M826HP2+55M) resolve exact hostel block rather than Vignan College center', async () => {
+  // Full 11-char OLC code decodes globally without needing any hint
+  const fullCoords = extractCoordinatesFromMapUrl('7M826HP2+55M');
+  assert.deepEqual(fullCoords, { latitude: 16.23546, longitude: 80.55042 });
+
+  // Short Plus Code copied directly from Google Maps recovers exact block using locality context
+  const shortText = '6HP2+55M, Vignan University Main Rd, Vadlamudi, Andhra Pradesh 522213';
+  const shortCoords = extractCoordinatesFromMapUrl(shortText);
+  assert.deepEqual(shortCoords, { latitude: 16.23546, longitude: 80.55042 });
+
+  // Geocoding prioritizes Plus Code in address instead of snapping to Vignan University center (16.2335, 80.5509)
+  const resolved = await geocodeIndianPlace({
+    address: shortText,
+    locality: 'Vadlamudi',
+    landmarks: ['Vignan University'],
+    city: 'Guntur',
+  });
+  assert.ok(resolved !== null);
+  assert.equal(resolved!.source, 'PLUS_CODE');
+  assert.equal(resolved!.latitude, 16.23546);
+  assert.equal(resolved!.longitude, 80.55042);
+});

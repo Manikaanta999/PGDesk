@@ -8,6 +8,10 @@ import {
   MAX_FILE_BYTES,
   validateFileMetadata,
 } from '../../lib/fileValidation.ts';
+import {
+  extractCoordinatesFromMapUrl,
+  extractPlusCode,
+} from '../../lib/geoRanking.ts';
 import { mergePhotosAndVideos, resolveExternalVideoEmbed } from '../../lib/propertyMedia.ts';
 import {
   buildStorageKey,
@@ -145,6 +149,47 @@ export function createPlatformDirectoryHostelsRouter(deps: PlatformDirectoryHost
     }
     return { ok: true as const, property: prop };
   }
+
+  router.get('/geocode', async (req: AuthRequest, res: Response) => {
+    try {
+      const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+      const address = typeof req.query.address === 'string' ? req.query.address.trim() : '';
+      const locality = typeof req.query.locality === 'string' ? req.query.locality.trim() : '';
+      const city = typeof req.query.city === 'string' ? req.query.city.trim() : '';
+      const landmarksRaw = typeof req.query.landmarks === 'string' ? req.query.landmarks : '';
+      const landmarks = landmarksRaw
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+      if (!q && !locality && !address && !city) {
+        return res
+          .status(400)
+          .json({ error: 'Enter a Google Maps link, Plus Code, address, or city to resolve pin.' });
+      }
+
+      const result = await geocode({
+        query: q || undefined,
+        address: address || undefined,
+        locality: locality || undefined,
+        landmarks: landmarks.length > 0 ? landmarks : undefined,
+        city: city || undefined,
+      });
+      if (!result) {
+        return res.status(404).json({
+          error: 'Could not auto-detect exact coordinates. Paste a Google Maps link or Plus Code.',
+        });
+      }
+      return res.json(result);
+    } catch (err) {
+      logServerError('platform.directory_geocode_failed', err, {
+        req,
+        res,
+        actorId: req.user?.id,
+      });
+      return res.status(500).json({ error: 'Failed to resolve location coordinates.' });
+    }
+  });
 
   router.get('/', async (req: AuthRequest, res: Response) => {
     try {
@@ -405,6 +450,25 @@ export function createPlatformDirectoryHostelsRouter(deps: PlatformDirectoryHost
     try {
       const data = parsed.data;
       const incomingMediaCandidates = [...(data.photos ?? []), ...(data.videos ?? [])];
+      const hasAddressOrPlaceChange =
+        data.address !== undefined ||
+        data.locality !== undefined ||
+        data.city !== undefined ||
+        data.nearbyLandmarks !== undefined;
+      const addressHasExplicitPlusCodeOrCoords = Boolean(
+        data.address && (extractPlusCode(data.address) || extractCoordinatesFromMapUrl(data.address))
+      );
+
+      let precomputedAutoGeo: { latitude: number; longitude: number } | null = null;
+      if (data.latitude === undefined && data.longitude === undefined && hasAddressOrPlaceChange) {
+        precomputedAutoGeo = await geocode({
+          address: data.address,
+          locality: data.locality,
+          landmarks: data.nearbyLandmarks,
+          city: data.city,
+        }).catch(() => null);
+      }
+
       const result = await database.transaction(async (tx) => {
         // Lock referenced uploaded_files ascending by ID before locking property row
         let lockedFilesById = new Map<
@@ -484,6 +548,15 @@ export function createPlatformDirectoryHostelsRouter(deps: PlatformDirectoryHost
           if (data.description !== undefined) patch.description = data.description;
           if (data.latitude !== undefined) patch.latitude = data.latitude;
           if (data.longitude !== undefined) patch.longitude = data.longitude;
+          if (
+            data.latitude === undefined &&
+            data.longitude === undefined &&
+            precomputedAutoGeo &&
+            (addressHasExplicitPlusCodeOrCoords || existing.latitude === null || existing.longitude === null)
+          ) {
+            patch.latitude = precomputedAutoGeo.latitude;
+            patch.longitude = precomputedAutoGeo.longitude;
+          }
           if (data.indicativeRentMin !== undefined) {
             patch.roomPricingSummary =
               data.indicativeRentMin >= 500

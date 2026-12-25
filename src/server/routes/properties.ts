@@ -29,7 +29,11 @@ import {
 } from './authorization.ts';
 import { logAudit, recordAuditTx } from '../audit.ts';
 import { geocodeIndianPlace } from '../geocoding.ts';
-import { mergeRoomPricing, summarizeRoomsByType } from '../../lib/geoRanking.ts';
+import {
+  extractPlusCode,
+  mergeRoomPricing,
+  summarizeRoomsByType,
+} from '../../lib/geoRanking.ts';
 import {
   EMPTY_PROPERTY_PUBLIC_EXTRAS,
   EMPTY_PROPERTY_SOCIAL_LINKS,
@@ -526,8 +530,11 @@ export function createPropertyWriteHandlers(deps: PropertyAttachmentDeps = {}) {
       }
 
       const needsAutoGeocode =
-        (parsed.data.latitude == null || parsed.data.longitude == null) &&
-        Boolean(parsed.data.address || parsed.data.locality || parsed.data.city || parsed.data.nearbyLandmarks);
+        ((parsed.data.latitude == null || parsed.data.longitude == null) &&
+          Boolean(parsed.data.address || parsed.data.locality || parsed.data.city || parsed.data.nearbyLandmarks)) ||
+        (parsed.data.latitude === undefined &&
+          parsed.data.longitude === undefined &&
+          Boolean(parsed.data.address && extractPlusCode(parsed.data.address)));
       if (needsAutoGeocode) {
         const autoGeo = await geocodeIndianPlace({
           address: parsed.data.address,
