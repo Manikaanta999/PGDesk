@@ -29,12 +29,20 @@ export interface UploadedFileResult {
   category?: FileCategory;
 }
 
+export interface FileUploadEndpoints {
+  presignUrl?: string;
+  confirmUrl?: string;
+  uploadUrl?: string;
+  deleteUrlBase?: string;
+}
+
 export interface UploadFileWithProgressParams {
   file: File;
   category: FileCategory;
   onProgress?: (pct: number) => void;
   onPendingFileId?: (fileId: number) => void;
   registerAbort?: (abort: () => void) => void;
+  endpoints?: FileUploadEndpoints;
 }
 
 interface PresignResponse {
@@ -85,10 +93,11 @@ async function readFileAsDataUrl(file: File): Promise<string> {
 
 export async function deleteUploadedFile(
   fileId: number,
-  opts?: { keepalive?: boolean }
+  opts?: { keepalive?: boolean; deleteUrlBase?: string }
 ): Promise<void> {
   const headers = await buildAuthHeaders();
-  const res = await fetch(`/api/files/${fileId}`, {
+  const base = (opts?.deleteUrlBase || '/api/files').replace(/\/$/, '');
+  const res = await fetch(`${base}/${fileId}`, {
     method: 'DELETE',
     headers,
     credentials: 'include',
@@ -108,7 +117,12 @@ export async function uploadFileWithProgress({
   onProgress,
   onPendingFileId,
   registerAbort,
+  endpoints,
 }: UploadFileWithProgressParams): Promise<UploadedFileResult> {
+  const presignEndpoint = endpoints?.presignUrl || '/api/files/presign';
+  const confirmEndpoint = endpoints?.confirmUrl || '/api/files/confirm';
+  const uploadEndpoint = endpoints?.uploadUrl || '/api/files/upload';
+  const deleteUrlBase = endpoints?.deleteUrlBase || '/api/files';
   const validation = validateClientFile(file, category);
   if (!validation.valid) {
     throw new Error(validation.error);
@@ -131,7 +145,7 @@ export async function uploadFileWithProgress({
   let useDirectFallback = false;
 
   try {
-    presign = await apiFetch<PresignResponse>('/api/files/presign', {
+    presign = await apiFetch<PresignResponse>(presignEndpoint, {
       method: 'POST',
       signal: presignController.signal,
       body: JSON.stringify({
@@ -231,7 +245,7 @@ export async function uploadFileWithProgress({
       }
 
       onProgress?.(95);
-      const confirmRes = await apiFetch<{ file: UploadedFileResult }>('/api/files/confirm', {
+      const confirmRes = await apiFetch<{ file: UploadedFileResult }>(confirmEndpoint, {
         method: 'POST',
         signal: confirmController.signal,
         body: JSON.stringify({ fileId: pendingFileId }),
@@ -244,7 +258,7 @@ export async function uploadFileWithProgress({
       onProgress?.(100);
       return confirmRes.file;
     } catch (err) {
-      await deleteUploadedFile(pendingFileId).catch(() => {});
+      await deleteUploadedFile(pendingFileId, { deleteUrlBase }).catch(() => {});
       if (aborted && !(err instanceof UploadCancelledError)) {
         throw new UploadCancelledError();
       }
@@ -269,7 +283,7 @@ export async function uploadFileWithProgress({
       fn();
     };
 
-    xhr.open('POST', '/api/files/upload', true);
+    xhr.open('POST', uploadEndpoint, true);
     xhr.withCredentials = true;
     xhr.setRequestHeader('Content-Type', 'application/json');
     const token = getStoredToken();

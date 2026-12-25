@@ -1,7 +1,23 @@
 import crypto from 'node:crypto';
-import { and, desc, eq, isNull, ne } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, ne } from 'drizzle-orm';
 import { Response, Router } from 'express';
+import { z } from 'zod';
 import { db, schema } from '../../db/index.ts';
+import {
+  FILE_CATEGORY_POLICIES,
+  MAX_FILE_BYTES,
+  validateFileMetadata,
+} from '../../lib/fileValidation.ts';
+import { mergePhotosAndVideos, resolveExternalVideoEmbed } from '../../lib/propertyMedia.ts';
+import {
+  buildStorageKey,
+  getProviderStorageLocation,
+  resolveStorageProvider,
+  storageService,
+  validateBufferMagicBytes,
+  type StorageProvider,
+  type StorageProviderKind,
+} from '../../lib/storage.ts';
 import { geocodeIndianPlace } from '../geocoding.ts';
 import { PLATFORM_ORG_SLUG } from '../../lib/platformAuth.ts';
 import { checkRateLimit } from '../../lib/security.ts';
@@ -21,7 +37,55 @@ import {
   InvitationConflictError,
   revokeInvitation,
 } from '../invitations.ts';
+import { loadUploadedMediaMetaMap, splitPropertyMedia } from '../propertyMediaDb.ts';
 import { logServerError } from '../safeLogger.ts';
+import { isUploadedFileReference, parseUploadedFileId } from './authorization.ts';
+import {
+  deleteStorageObjectForFile,
+  FILE_DELETE_LEASE_MS,
+  findReferencedFileIds,
+} from './files.ts';
+
+const DEFAULT_DIRECTORY_FALLBACK_PHOTO = '/src/assets/images/hero_pg_coliving_1794584162558.jpg';
+const ALLOWED_DIRECTORY_MEDIA_CATEGORIES = ['PROPERTY_IMAGE', 'PROPERTY_VIDEO'] as const;
+type DirectoryMediaCategory = (typeof ALLOWED_DIRECTORY_MEDIA_CATEGORIES)[number];
+
+const directoryMediaPresignSchema = z.object({
+  fileName: z.string().trim().min(1, 'File name is required').max(200),
+  mimeType: z.string().trim().min(1, 'MIME type is required'),
+  sizeBytes: z.coerce.number().int(),
+  category: z.enum(ALLOWED_DIRECTORY_MEDIA_CATEGORIES).optional(),
+  folder: z.string().trim().optional(),
+});
+
+const directoryMediaConfirmSchema = z.object({
+  fileId: z.coerce.number().int().positive(),
+});
+
+function resolveDirectoryMediaCategory(
+  rawCategory?: string,
+  rawFolder?: string
+): DirectoryMediaCategory | null {
+  const cat = (rawCategory || '').trim().toUpperCase();
+  if (cat === 'PROPERTY_IMAGE' || cat === 'PROPERTY_VIDEO') {
+    return cat;
+  }
+  if (cat) return null;
+  const folder = (rawFolder || '').trim().toLowerCase();
+  if (!folder || folder === 'properties') return 'PROPERTY_IMAGE';
+  return null;
+}
+
+function isSafeExternalPhotoUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (trimmed.startsWith('/src/assets/')) return true;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
 
 function createUniqueSlug(baseName: string): string {
   const clean =
@@ -38,6 +102,10 @@ export interface PlatformDirectoryHostelsDeps {
   geocode?: typeof geocodeIndianPlace;
   validateEmail?: typeof validateEmailForAccountFlow;
   deliverEmailInvitation?: typeof deliverInvitation;
+  resolveStorage?: () => StorageProvider;
+  resolveStorageByProvider?: (provider: StorageProviderKind) => StorageProvider;
+  checkUploadRateLimit?: (actorId: number) => Promise<boolean>;
+  now?: () => Date;
 }
 
 export function createPlatformDirectoryHostelsRouter(deps: PlatformDirectoryHostelsDeps = {}) {
@@ -46,6 +114,37 @@ export function createPlatformDirectoryHostelsRouter(deps: PlatformDirectoryHost
   const geocode = deps.geocode ?? geocodeIndianPlace;
   const validateEmail = deps.validateEmail ?? validateEmailForAccountFlow;
   const deliverEmailInvitation = deps.deliverEmailInvitation ?? deliverInvitation;
+  const resolveStorage = deps.resolveStorage ?? (() => storageService);
+  const resolveStorageByProvider =
+    deps.resolveStorageByProvider ?? ((provider: StorageProviderKind) => resolveStorageProvider(provider));
+  const checkUploadRateLimit =
+    deps.checkUploadRateLimit ?? ((actorId: number) => checkRateLimit(`upload:${actorId}`, 30, 60 * 60 * 1000));
+  const now = deps.now ?? (() => new Date());
+
+  async function loadUnclaimedCuratedProperty(propertyId: number) {
+    const [prop] = await database
+      .select()
+      .from(schema.properties)
+      .where(
+        and(
+          eq(schema.properties.id, propertyId),
+          eq(schema.properties.listingOrigin, 'ADMIN_CURATED'),
+          isNull(schema.properties.deletedAt)
+        )
+      )
+      .limit(1);
+    if (!prop) {
+      return { ok: false as const, status: 404 as const, error: 'Directory hostel not found.' };
+    }
+    if (prop.ownerClaimStatus !== 'UNCLAIMED') {
+      return {
+        ok: false as const,
+        status: 409 as const,
+        error: 'This hostel has already been claimed by its owner. Media can only be updated from the owner account.',
+      };
+    }
+    return { ok: true as const, property: prop };
+  }
 
   router.get('/', async (req: AuthRequest, res: Response) => {
     try {
@@ -88,31 +187,45 @@ export function createPlatformDirectoryHostelsRouter(deps: PlatformDirectoryHost
           .limit(150),
       ]);
 
+      const mediaMetaMap = await loadUploadedMediaMetaMap(
+        curatedRows.map(({ property }) => (Array.isArray(property.photos) ? property.photos : [])),
+        database
+      );
+
       return res.json({
-        hostels: curatedRows.map(({ property, accountTier, subscriptionStatus }) => ({
-          id: property.id,
-          organizationId: property.organizationId,
-          name: property.name,
-          slug: property.slug,
-          address: property.address,
-          locality: property.locality,
-          city: property.city,
-          genderType: property.genderType,
-          nearbyLandmarks: property.nearbyLandmarks,
-          amenities: property.amenities,
-          description: property.description,
-          roomPricingSummary: property.roomPricingSummary,
-          latitude: property.latitude,
-          longitude: property.longitude,
-          contactPhone: property.contactPhone,
-          isPublic: property.isPublic,
-          listingOrigin: property.listingOrigin,
-          ownerClaimStatus: property.ownerClaimStatus,
-          ownerConfiguredAt: property.ownerConfiguredAt,
-          accountTier,
-          subscriptionStatus,
-          createdAt: property.createdAt,
-        })),
+        hostels: curatedRows.map(({ property, accountTier, subscriptionStatus }) => {
+          const media = splitPropertyMedia(
+            Array.isArray(property.photos) ? property.photos : [],
+            mediaMetaMap,
+            false
+          );
+          return {
+            id: property.id,
+            organizationId: property.organizationId,
+            name: property.name,
+            slug: property.slug,
+            address: property.address,
+            locality: property.locality,
+            city: property.city,
+            genderType: property.genderType,
+            nearbyLandmarks: property.nearbyLandmarks,
+            amenities: property.amenities,
+            photos: media.photos,
+            videos: media.videos,
+            description: property.description,
+            roomPricingSummary: property.roomPricingSummary,
+            latitude: property.latitude,
+            longitude: property.longitude,
+            contactPhone: property.contactPhone,
+            isPublic: property.isPublic,
+            listingOrigin: property.listingOrigin,
+            ownerClaimStatus: property.ownerClaimStatus,
+            ownerConfiguredAt: property.ownerConfiguredAt,
+            accountTier,
+            subscriptionStatus,
+            createdAt: property.createdAt,
+          };
+        }),
         claimRequests: claimRows.map(({ claim, propertyName, propertySlug, locality, city }) => ({
           ...claim,
           propertyName,
@@ -218,7 +331,12 @@ export function createPlatformDirectoryHostelsRouter(deps: PlatformDirectoryHost
             roomPricingSummary,
             genderType: data.genderType,
             amenities: Array.from(new Set(data.amenities.map((s) => s.trim()).filter(Boolean))),
-            photos: ['/src/assets/images/hero_pg_coliving_1794584162558.jpg'],
+            photos: mergePhotosAndVideos(
+              data.photos.filter((u) => !isUploadedFileReference(u) && isSafeExternalPhotoUrl(u)).length > 0
+                ? data.photos.filter((u) => !isUploadedFileReference(u) && isSafeExternalPhotoUrl(u))
+                : [DEFAULT_DIRECTORY_FALLBACK_PHOTO],
+              data.videos.filter((u) => !isUploadedFileReference(u) && resolveExternalVideoEmbed(u) !== null)
+            ),
             rules: [],
             contactName: 'Hostel Office (Pending Owner Setup)',
             // Mobile number is explicitly customized by owner only once claimed
@@ -286,7 +404,49 @@ export function createPlatformDirectoryHostelsRouter(deps: PlatformDirectoryHost
 
     try {
       const data = parsed.data;
+      const incomingMediaCandidates = [...(data.photos ?? []), ...(data.videos ?? [])];
       const result = await database.transaction(async (tx) => {
+        // Lock referenced uploaded_files ascending by ID before locking property row
+        let lockedFilesById = new Map<
+          number,
+          {
+            id: number;
+            organizationId: number;
+            isPrivate: boolean;
+            status: string;
+            category: string;
+            mimeType: string;
+          }
+        >();
+        if (incomingMediaCandidates.length > 0) {
+          const requestedFileIds: number[] = [];
+          for (const item of incomingMediaCandidates) {
+            if (!isUploadedFileReference(item)) continue;
+            const fileId = parseUploadedFileId(item);
+            if (fileId === null) {
+              return { status: 400 as const, error: 'Invalid property media file URL.' };
+            }
+            requestedFileIds.push(fileId);
+          }
+          if (requestedFileIds.length > 0) {
+            const uniqueIds = [...new Set(requestedFileIds)].sort((a, b) => a - b);
+            const lockedRows = await tx
+              .select({
+                id: schema.uploadedFiles.id,
+                organizationId: schema.uploadedFiles.organizationId,
+                isPrivate: schema.uploadedFiles.isPrivate,
+                status: schema.uploadedFiles.status,
+                category: schema.uploadedFiles.category,
+                mimeType: schema.uploadedFiles.mimeType,
+              })
+              .from(schema.uploadedFiles)
+              .where(inArray(schema.uploadedFiles.id, uniqueIds))
+              .orderBy(asc(schema.uploadedFiles.id))
+              .for('update');
+            lockedFilesById = new Map(lockedRows.map((row) => [row.id, row]));
+          }
+        }
+
         const [existing] = await tx
           .select()
           .from(schema.properties)
@@ -301,11 +461,11 @@ export function createPlatformDirectoryHostelsRouter(deps: PlatformDirectoryHost
           .limit(1);
 
         if (!existing) {
-          return { notFound: true as const };
+          return { status: 404 as const, error: 'Directory hostel not found.' };
         }
 
         // Once claimed or configured by owner, only allow visibility toggle by admin;
-        // owner owns mobile, social media, and detailed hostel values.
+        // owner owns mobile, social media, media gallery, and detailed hostel values.
         const isUnclaimed = existing.ownerClaimStatus === 'UNCLAIMED';
         const patch: Record<string, unknown> = {
           updatedAt: new Date(),
@@ -347,15 +507,80 @@ export function createPlatformDirectoryHostelsRouter(deps: PlatformDirectoryHost
                   ]
                 : [];
           }
+          if (data.photos !== undefined || data.videos !== undefined) {
+            const existingRawPhotos = Array.isArray(existing.photos) ? existing.photos : [];
+            const existingMeta = await loadUploadedMediaMetaMap([existingRawPhotos], tx);
+            const existingSplit = splitPropertyMedia(existingRawPhotos, existingMeta, false);
+            const nextPhotos =
+              data.photos !== undefined
+                ? data.photos.length > 0
+                  ? data.photos
+                  : [DEFAULT_DIRECTORY_FALLBACK_PHOTO]
+                : existingSplit.photos;
+            const nextVideos = data.videos !== undefined ? data.videos : existingSplit.videos;
+
+            for (const photoUrl of nextPhotos) {
+              if (isUploadedFileReference(photoUrl)) {
+                const fileId = parseUploadedFileId(photoUrl);
+                const fileRow = fileId ? lockedFilesById.get(fileId) : undefined;
+                if (
+                  !fileRow ||
+                  fileRow.organizationId !== existing.organizationId ||
+                  fileRow.isPrivate ||
+                  fileRow.status !== 'READY' ||
+                  fileRow.category !== 'PROPERTY_IMAGE'
+                ) {
+                  return {
+                    status: 403 as const,
+                    error: 'Directory photos must be ready property images belonging to this hostel.',
+                  };
+                }
+              } else if (!isSafeExternalPhotoUrl(photoUrl)) {
+                return { status: 400 as const, error: 'Invalid hostel photo URL.' };
+              }
+            }
+
+            for (const videoUrl of nextVideos) {
+              if (isUploadedFileReference(videoUrl)) {
+                const fileId = parseUploadedFileId(videoUrl);
+                const fileRow = fileId ? lockedFilesById.get(fileId) : undefined;
+                if (
+                  !fileRow ||
+                  fileRow.organizationId !== existing.organizationId ||
+                  fileRow.isPrivate ||
+                  fileRow.status !== 'READY' ||
+                  fileRow.category !== 'PROPERTY_VIDEO'
+                ) {
+                  return {
+                    status: 403 as const,
+                    error: 'Directory videos must be ready property videos belonging to this hostel.',
+                  };
+                }
+              } else if (resolveExternalVideoEmbed(videoUrl) === null) {
+                return { status: 400 as const, error: 'Invalid hostel video URL.' };
+              }
+            }
+
+            patch.photos = mergePhotosAndVideos(nextPhotos, nextVideos);
+          }
         } else if (
           data.name !== undefined ||
+          data.locality !== undefined ||
+          data.city !== undefined ||
+          data.address !== undefined ||
+          data.genderType !== undefined ||
+          data.nearbyLandmarks !== undefined ||
           data.description !== undefined ||
           data.amenities !== undefined ||
-          data.indicativeRentMin !== undefined
+          data.indicativeRentMin !== undefined ||
+          data.indicativeRentMax !== undefined ||
+          data.photos !== undefined ||
+          data.videos !== undefined
         ) {
           return {
-            conflict:
-              'This hostel has already been claimed by its owner. Details must be updated from the owner account.',
+            status: 409 as const,
+            error:
+              'This hostel has already been claimed by its owner. Details and media must be updated from the owner account.',
           };
         }
 
@@ -376,13 +601,31 @@ export function createPlatformDirectoryHostelsRouter(deps: PlatformDirectoryHost
           metadata: { isPublic: updated.isPublic, ownerClaimStatus: updated.ownerClaimStatus },
         });
 
-        return { updated };
+        const updatedMediaMeta = await loadUploadedMediaMetaMap(
+          [Array.isArray(updated.photos) ? updated.photos : []],
+          tx
+        );
+        const updatedSplit = splitPropertyMedia(
+          Array.isArray(updated.photos) ? updated.photos : [],
+          updatedMediaMeta,
+          false
+        );
+
+        return {
+          status: 200 as const,
+          hostel: {
+            ...updated,
+            photos: updatedSplit.photos,
+            videos: updatedSplit.videos,
+          },
+        };
       });
 
-      if ('notFound' in result) return res.status(404).json({ error: 'Directory hostel not found.' });
-      if ('conflict' in result) return res.status(409).json({ error: result.conflict });
+      if (result.status !== 200) {
+        return res.status(result.status).json({ error: result.error });
+      }
 
-      return res.json({ hostel: result.updated });
+      return res.json({ hostel: result.hostel });
     } catch (err) {
       logServerError('platform.directory_hostel_update_failed', err, {
         req,
@@ -642,6 +885,500 @@ export function createPlatformDirectoryHostelsRouter(deps: PlatformDirectoryHost
         actorId: actor.id,
       });
       return res.status(500).json({ error: 'Failed to reject claim request.' });
+    }
+  });
+
+  router.post('/:propertyId/media/presign', async (req: AuthRequest, res: Response) => {
+    const actor = req.user!;
+    const propertyId = Number(req.params.propertyId);
+    if (!Number.isSafeInteger(propertyId) || propertyId < 1) {
+      return res.status(404).json({ error: 'Directory hostel not found.' });
+    }
+    try {
+      if (!(await checkUploadRateLimit(actor.id))) {
+        return res.status(429).json({ error: 'Too many file uploads. Please try again later.' });
+      }
+      const parsed = directoryMediaPresignSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid upload request.' });
+      }
+      const category = resolveDirectoryMediaCategory(parsed.data.category, parsed.data.folder);
+      if (!category) {
+        return res.status(403).json({
+          error: 'Admin directory uploads only support property images and walkthrough videos.',
+        });
+      }
+
+      const target = await loadUnclaimedCuratedProperty(propertyId);
+      if (!target.ok) {
+        return res.status(target.status).json({ error: target.error });
+      }
+      const prop = target.property;
+
+      const meta = validateFileMetadata({
+        fileName: parsed.data.fileName,
+        mimeType: parsed.data.mimeType,
+        sizeBytes: parsed.data.sizeBytes,
+        category,
+      });
+      if (!meta.valid) {
+        return res.status(400).json({ error: meta.error });
+      }
+
+      const storage = resolveStorage();
+      const providerInfo = storage.getProviderInfo();
+      if (!providerInfo.presignSupported) {
+        return res.status(501).json({
+          fallback: true,
+          code: 'PRESIGN_UNSUPPORTED',
+          error: 'Presigned uploads require R2 or S3 storage provider.',
+        });
+      }
+      const storageLocation = getProviderStorageLocation(storage);
+      if (!storageLocation) {
+        return res.status(503).json({ error: 'File storage destination is unavailable or unconfigured.' });
+      }
+
+      const storageKey = buildStorageKey(prop.organizationId, meta.category, meta.safeFileName);
+      const expiresAt = new Date(now().getTime() + 15 * 60 * 1000);
+      const [record] = await database
+        .insert(schema.uploadedFiles)
+        .values({
+          organizationId: prop.organizationId,
+          ownerUserId: actor.id,
+          tenantId: null,
+          fileName: meta.safeFileName,
+          mimeType: meta.mimeType,
+          sizeBytes: parsed.data.sizeBytes,
+          storageKey,
+          provider: providerInfo.provider,
+          storageLocation,
+          externalUrl: providerInfo.bucket ? `${providerInfo.provider}://${providerInfo.bucket}/${storageKey}` : null,
+          contentBase64: null,
+          isPrivate: false,
+          status: 'PENDING_UPLOAD',
+          category: meta.category,
+          encryptionVersion: 0,
+          encryptionKeyVersion: null,
+          expiresAt,
+        })
+        .returning();
+
+      const uploadUrl = await storage.getPresignedUploadUrl({
+        storageKey,
+        mimeType: meta.mimeType,
+        sizeBytes: parsed.data.sizeBytes,
+        expiresSeconds: 300,
+      });
+      if (!uploadUrl) {
+        return res.status(501).json({
+          fallback: true,
+          code: 'PRESIGN_UNSUPPORTED',
+          error: 'Presigned upload URL unavailable for active storage provider.',
+        });
+      }
+
+      return res.status(201).json({
+        fileId: record.id,
+        uploadUrl,
+        method: 'PUT',
+        headers: { 'Content-Type': meta.mimeType },
+        key: storageKey,
+        expiresAt: expiresAt.toISOString(),
+      });
+    } catch (err) {
+      logServerError('platform.directory_media_presign_failed', err, {
+        req,
+        res,
+        actorId: actor.id,
+      });
+      return res.status(500).json({ error: 'Could not prepare media upload.' });
+    }
+  });
+
+  router.post('/:propertyId/media/confirm', async (req: AuthRequest, res: Response) => {
+    const actor = req.user!;
+    const propertyId = Number(req.params.propertyId);
+    if (!Number.isSafeInteger(propertyId) || propertyId < 1) {
+      return res.status(404).json({ error: 'Directory hostel not found.' });
+    }
+    try {
+      const parsed = directoryMediaConfirmSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: 'Valid fileId is required.' });
+      }
+      const target = await loadUnclaimedCuratedProperty(propertyId);
+      if (!target.ok) {
+        return res.status(target.status).json({ error: target.error });
+      }
+      const prop = target.property;
+
+      const [file] = await database
+        .select()
+        .from(schema.uploadedFiles)
+        .where(
+          and(
+            eq(schema.uploadedFiles.id, parsed.data.fileId),
+            eq(schema.uploadedFiles.organizationId, prop.organizationId),
+            eq(schema.uploadedFiles.isPrivate, false),
+            inArray(schema.uploadedFiles.category, [...ALLOWED_DIRECTORY_MEDIA_CATEGORIES]),
+            inArray(schema.uploadedFiles.status, ['PENDING_UPLOAD', 'READY'])
+          )
+        )
+        .limit(1);
+
+      if (!file) {
+        return res.status(404).json({ error: 'Uploaded file not found for this directory hostel.' });
+      }
+      if (file.status === 'READY') {
+        return res.json({
+          file: {
+            id: file.id,
+            url: `/api/files/${file.id}`,
+            fileName: file.fileName,
+            mimeType: file.mimeType,
+            sizeBytes: file.sizeBytes,
+            provider: file.provider,
+            status: file.status,
+            category: file.category,
+          },
+        });
+      }
+
+      const currentTime = now();
+      if (file.expiresAt && file.expiresAt.getTime() < currentTime.getTime()) {
+        return res.status(410).json({ error: 'Upload window expired. Please upload again.' });
+      }
+
+      const storage = resolveStorage();
+      const head = await storage.objectExists(file.storageKey);
+      if (!head.exists) {
+        return res.status(400).json({ error: 'Uploaded object not found in storage.' });
+      }
+
+      const maxAllowedBytes =
+        FILE_CATEGORY_POLICIES[file.category as DirectoryMediaCategory]?.maxBytes ?? MAX_FILE_BYTES;
+      if (head.sizeBytes === undefined || head.sizeBytes <= 0 || head.sizeBytes > maxAllowedBytes) {
+        return res.status(400).json({ error: 'Uploaded file size is invalid or exceeds allowed limit.' });
+      }
+      if (head.contentType !== undefined) {
+        const normalizedHeadType = head.contentType.split(';')[0].trim().toLowerCase();
+        if (normalizedHeadType !== file.mimeType.toLowerCase()) {
+          return res.status(400).json({ error: 'Uploaded file MIME type does not match.' });
+        }
+      }
+
+      const headerBytes = storage.readObjectHeader
+        ? await storage.readObjectHeader(file.storageKey, 16)
+        : (await storage.downloadObject(file.storageKey, file.contentBase64))?.subarray(0, 16) ?? null;
+      if (!headerBytes || !validateBufferMagicBytes(headerBytes, file.mimeType)) {
+        return res.status(400).json({ error: 'File content does not match declared file type.' });
+      }
+
+      const [confirmed] = await database
+        .update(schema.uploadedFiles)
+        .set({
+          status: 'READY',
+          expiresAt: null,
+          sizeBytes: head.sizeBytes,
+        })
+        .where(
+          and(
+            eq(schema.uploadedFiles.id, file.id),
+            eq(schema.uploadedFiles.organizationId, prop.organizationId),
+            eq(schema.uploadedFiles.status, 'PENDING_UPLOAD')
+          )
+        )
+        .returning();
+
+      const finalFile = confirmed ?? file;
+      return res.json({
+        file: {
+          id: finalFile.id,
+          url: `/api/files/${finalFile.id}`,
+          fileName: finalFile.fileName,
+          mimeType: finalFile.mimeType,
+          sizeBytes: finalFile.sizeBytes,
+          provider: finalFile.provider,
+          status: finalFile.status,
+          category: finalFile.category,
+        },
+      });
+    } catch (err) {
+      logServerError('platform.directory_media_confirm_failed', err, {
+        req,
+        res,
+        actorId: actor.id,
+      });
+      return res.status(500).json({ error: 'Failed to confirm uploaded media.' });
+    }
+  });
+
+  router.post('/:propertyId/media/upload', async (req: AuthRequest, res: Response) => {
+    const actor = req.user!;
+    const propertyId = Number(req.params.propertyId);
+    if (!Number.isSafeInteger(propertyId) || propertyId < 1) {
+      return res.status(404).json({ error: 'Directory hostel not found.' });
+    }
+    try {
+      if (!(await checkUploadRateLimit(actor.id))) {
+        return res.status(429).json({ error: 'Too many file uploads. Please try again later.' });
+      }
+      const category = resolveDirectoryMediaCategory(
+        req.body?.category ? String(req.body.category) : undefined,
+        req.body?.folder ? String(req.body.folder) : undefined
+      );
+      if (!category) {
+        return res.status(403).json({
+          error: 'Admin directory uploads only support property images and walkthrough videos.',
+        });
+      }
+
+      const target = await loadUnclaimedCuratedProperty(propertyId);
+      if (!target.ok) {
+        return res.status(target.status).json({ error: target.error });
+      }
+      const prop = target.property;
+
+      const fileName = String(req.body?.fileName || 'hostel-photo.jpg');
+      const mimeType = String(req.body?.mimeType || '');
+      const base64Data = String(req.body?.base64Data || '');
+      if (!base64Data) {
+        return res.status(400).json({ error: 'File content is required.' });
+      }
+      const cleanedBase64 = base64Data.includes(',') ? base64Data.split(',')[1] || '' : base64Data;
+      const buffer = Buffer.from(cleanedBase64, 'base64');
+
+      const meta = validateFileMetadata({
+        fileName,
+        mimeType,
+        sizeBytes: buffer.length,
+        category,
+      });
+      if (!meta.valid) {
+        return res.status(400).json({ error: meta.error });
+      }
+      if (!validateBufferMagicBytes(buffer, meta.mimeType)) {
+        return res.status(400).json({ error: 'File content does not match declared file type.' });
+      }
+
+      const storage = resolveStorage();
+      const storageLocation = getProviderStorageLocation(storage);
+      if (!storageLocation) {
+        return res.status(503).json({ error: 'File storage destination is unavailable or unconfigured.' });
+      }
+
+      const storageKey = buildStorageKey(prop.organizationId, meta.category, meta.safeFileName);
+      const saved = await storage.uploadObject({
+        key: storageKey,
+        buffer,
+        mimeType: meta.mimeType,
+        fileName: meta.safeFileName,
+        organizationId: prop.organizationId,
+        category: meta.category,
+        base64Data: cleanedBase64,
+      });
+
+      const [record] = await database
+        .insert(schema.uploadedFiles)
+        .values({
+          organizationId: prop.organizationId,
+          ownerUserId: actor.id,
+          tenantId: null,
+          fileName: meta.safeFileName,
+          mimeType: meta.mimeType,
+          sizeBytes: saved.sizeBytes,
+          storageKey: saved.storageKey,
+          provider: saved.provider,
+          storageLocation,
+          externalUrl: saved.externalUrl || null,
+          contentBase64: saved.contentBase64 || null,
+          isPrivate: false,
+          status: 'READY',
+          category: meta.category,
+          encryptionVersion: 0,
+          encryptionKeyVersion: null,
+          expiresAt: null,
+        })
+        .returning();
+
+      return res.status(201).json({
+        file: {
+          id: record.id,
+          url: `/api/files/${record.id}`,
+          fileName: record.fileName,
+          mimeType: record.mimeType,
+          sizeBytes: record.sizeBytes,
+          provider: record.provider,
+          status: record.status,
+          category: record.category,
+        },
+      });
+    } catch (err) {
+      logServerError('platform.directory_media_upload_failed', err, {
+        req,
+        res,
+        actorId: actor.id,
+      });
+      return res.status(500).json({ error: 'Media upload failed.' });
+    }
+  });
+
+  router.get('/:propertyId/media/:fileId', async (req: AuthRequest, res: Response) => {
+    const actor = req.user!;
+    const propertyId = Number(req.params.propertyId);
+    const fileId = Number(req.params.fileId);
+    if (!Number.isSafeInteger(propertyId) || propertyId < 1 || !Number.isSafeInteger(fileId) || fileId < 1) {
+      return res.status(404).json({ error: 'Directory media not found.' });
+    }
+    try {
+      const target = await loadUnclaimedCuratedProperty(propertyId);
+      if (!target.ok) {
+        return res.status(target.status).json({ error: target.error });
+      }
+      const prop = target.property;
+
+      const [file] = await database
+        .select()
+        .from(schema.uploadedFiles)
+        .where(
+          and(
+            eq(schema.uploadedFiles.id, fileId),
+            eq(schema.uploadedFiles.organizationId, prop.organizationId),
+            eq(schema.uploadedFiles.isPrivate, false),
+            eq(schema.uploadedFiles.status, 'READY'),
+            inArray(schema.uploadedFiles.category, [...ALLOWED_DIRECTORY_MEDIA_CATEGORIES]),
+            isNull(schema.uploadedFiles.deletedAt)
+          )
+        )
+        .limit(1);
+
+      if (!file) {
+        return res.status(404).json({ error: 'Media not found.' });
+      }
+
+      const storage = resolveStorage();
+      const isRemote = ['r2', 's3', 'gcs'].includes(file.provider);
+      if (isRemote && storage.getPresignedDownloadUrl) {
+        const signedUrl = await storage.getPresignedDownloadUrl(file.storageKey, 600);
+        if (signedUrl) {
+          return res.redirect(302, signedUrl);
+        }
+      }
+
+      const buffer = await storage.downloadObject(file.storageKey, file.contentBase64);
+      if (!buffer) {
+        return res.status(404).json({ error: 'Media content unavailable.' });
+      }
+      res.setHeader('Content-Type', file.mimeType || 'application/octet-stream');
+      res.setHeader('Cache-Control', 'private, max-age=300');
+      return res.send(buffer);
+    } catch (err) {
+      logServerError('platform.directory_media_get_failed', err, {
+        req,
+        res,
+        actorId: actor.id,
+      });
+      return res.status(500).json({ error: 'Failed to load media.' });
+    }
+  });
+
+  router.delete('/:propertyId/media/:fileId', async (req: AuthRequest, res: Response) => {
+    const actor = req.user!;
+    const propertyId = Number(req.params.propertyId);
+    const fileId = Number(req.params.fileId);
+    if (!Number.isSafeInteger(propertyId) || propertyId < 1 || !Number.isSafeInteger(fileId) || fileId < 1) {
+      return res.status(404).json({ error: 'Directory media not found.' });
+    }
+    try {
+      const target = await loadUnclaimedCuratedProperty(propertyId);
+      if (!target.ok) {
+        return res.status(target.status).json({ error: target.error });
+      }
+      const prop = target.property;
+
+      const currentTime = now();
+      const claimToken = crypto.randomUUID();
+      const leaseUntil = new Date(currentTime.getTime() + FILE_DELETE_LEASE_MS);
+
+      const claimedOutcome = await database.transaction(async (tx) => {
+        const [locked] = await tx
+          .select()
+          .from(schema.uploadedFiles)
+          .where(
+            and(
+              eq(schema.uploadedFiles.id, fileId),
+              eq(schema.uploadedFiles.organizationId, prop.organizationId),
+              eq(schema.uploadedFiles.isPrivate, false),
+              inArray(schema.uploadedFiles.category, [...ALLOWED_DIRECTORY_MEDIA_CATEGORIES]),
+              inArray(schema.uploadedFiles.status, ['PENDING_UPLOAD', 'READY'])
+            )
+          )
+          .for('update')
+          .limit(1);
+
+        if (!locked) return { status: 404 as const, error: 'Media file not found.' };
+
+        const referenced = await findReferencedFileIds(prop.organizationId, [locked.id], tx);
+        if (referenced.has(locked.id)) {
+          return {
+            status: 409 as const,
+            error: 'Remove this photo or video from the hostel gallery before deleting it.',
+          };
+        }
+
+        const [claimed] = await tx
+          .update(schema.uploadedFiles)
+          .set({
+            status: 'DELETE_PENDING',
+            deleteRequestedAt: currentTime,
+            deleteAttempts: 0,
+            nextDeleteAttemptAt: leaseUntil,
+            deleteClaimToken: claimToken,
+            lastDeleteError: null,
+          })
+          .where(eq(schema.uploadedFiles.id, locked.id))
+          .returning();
+
+        return { status: 200 as const, file: claimed ?? locked };
+      });
+
+      if (claimedOutcome.status !== 200) {
+        return res.status(claimedOutcome.status).json({ error: claimedOutcome.error });
+      }
+
+      try {
+        await deleteStorageObjectForFile(
+          claimedOutcome.file,
+          resolveStorage,
+          resolveStorageByProvider
+        );
+        await database
+          .update(schema.uploadedFiles)
+          .set({
+            status: 'DELETED',
+            deletedAt: now(),
+            contentBase64: null,
+            deleteClaimToken: null,
+            lastDeleteError: null,
+          })
+          .where(
+            and(
+              eq(schema.uploadedFiles.id, claimedOutcome.file.id),
+              eq(schema.uploadedFiles.deleteClaimToken, claimToken)
+            )
+          );
+        return res.json({ ok: true });
+      } catch {
+        return res.json({ ok: true, storageCleanupPending: true });
+      }
+    } catch (err) {
+      logServerError('platform.directory_media_delete_failed', err, {
+        req,
+        res,
+        actorId: actor.id,
+      });
+      return res.status(500).json({ error: 'Failed to delete media.' });
     }
   });
 

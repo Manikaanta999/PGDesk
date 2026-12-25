@@ -1,4 +1,4 @@
-import { and, eq, gt, isNull, lte, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, lte, sql } from 'drizzle-orm';
 import { db, schema } from '../db/index.ts';
 import { AuthenticatedRole, AppUserRole } from '../lib/authRoles.ts';
 import {
@@ -441,6 +441,21 @@ export async function acceptInvitation(token: string, password: string, now = ne
         .returning({ id: schema.properties.id });
 
       if (claimedProperties.length > 0) {
+        await tx
+          .update(schema.uploadedFiles)
+          .set({
+            ownerUserId: user.id,
+          })
+          .where(
+            and(
+              eq(schema.uploadedFiles.organizationId, invitation.organizationId),
+              eq(schema.uploadedFiles.isPrivate, false),
+              eq(schema.uploadedFiles.status, 'READY'),
+              inArray(schema.uploadedFiles.category, ['PROPERTY_IMAGE', 'PROPERTY_VIDEO']),
+              isNull(schema.uploadedFiles.deletedAt)
+            )
+          );
+
         await tx
           .update(schema.hostelClaimRequests)
           .set({

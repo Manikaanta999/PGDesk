@@ -417,3 +417,285 @@ test('Owner & Tenant OTP-verified self-service account deletion verifies passwor
     await closeServer(server);
   }
 });
+
+test('Admin directory media endpoints scope uploads to hostel organizationId while UNCLAIMED and lock with 409 once CLAIMED', async () => {
+  const pngHeaderBase64 = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+  ]).toString('base64');
+
+  const storedBlobs = new Map<string, Buffer>();
+  const uploadedFileRows: Array<Record<string, any>> = [
+    {
+      id: 999,
+      organizationId: 888, // different org (must be rejected on PATCH)
+      ownerUserId: 1,
+      isPrivate: false,
+      status: 'READY',
+      category: 'PROPERTY_IMAGE',
+      mimeType: 'image/png',
+    },
+  ];
+  let nextFileId = 700;
+
+  const propertyRow: Record<string, any> = {
+    id: 55,
+    organizationId: 305,
+    name: 'Vignan Residency',
+    slug: 'vignan-residency-xyz',
+    locality: 'Vadlamudi',
+    city: 'Guntur',
+    listingOrigin: 'ADMIN_CURATED',
+    ownerClaimStatus: 'UNCLAIMED',
+    isPublic: false,
+    photos: ['/src/assets/images/hero_pg_coliving_1794584162558.jpg'],
+  };
+
+  const fakeStorage = {
+    providerName: 's3' as const,
+    getProviderInfo: () => ({
+      provider: 's3' as const,
+      configured: true,
+      presignSupported: true,
+      bucket: 'pgmantra-test',
+      endpoint: 'https://s3.ap-south-1.amazonaws.com',
+      publicBaseUrl: null,
+      location: 's3://https://s3.ap-south-1.amazonaws.com/ap-south-1/pgmantra-test',
+    }),
+    uploadObject: async (params: any) => {
+      const storageKey = params.key || `org-${params.organizationId}/properties/${params.fileName}`;
+      storedBlobs.set(storageKey, params.buffer);
+      return {
+        storageKey,
+        sizeBytes: params.buffer.length,
+        mimeType: params.mimeType,
+        fileName: params.fileName,
+        provider: 's3' as const,
+        contentBase64: null,
+        externalUrl: `s3://pgmantra-test/${storageKey}`,
+      };
+    },
+    downloadObject: async (storageKey: string) => storedBlobs.get(storageKey) ?? null,
+    readObjectHeader: async (storageKey: string, maxBytes = 16) =>
+      storedBlobs.get(storageKey)?.subarray(0, maxBytes) ?? null,
+    deleteObject: async (storageKey: string) => storedBlobs.delete(storageKey),
+    objectExists: async (storageKey: string) => {
+      const buf = storedBlobs.get(storageKey);
+      return buf ? { exists: true, sizeBytes: buf.length, contentType: 'image/png' } : { exists: false };
+    },
+    getPresignedUploadUrl: async ({ storageKey }: { storageKey: string }) => {
+      storedBlobs.set(storageKey, Buffer.from(pngHeaderBase64, 'base64'));
+      return `https://s3.ap-south-1.amazonaws.com/pgmantra-test/${storageKey}?X-Amz-Signature=test`;
+    },
+    getPresignedDownloadUrl: async (storageKey: string) =>
+      `https://s3.ap-south-1.amazonaws.com/pgmantra-test/${storageKey}?X-Amz-Signature=read`,
+    saveBase64File: async () => {
+      throw new Error('unused');
+    },
+    readFileBuffer: async () => null,
+  };
+
+  function makeQueryChain(tbl: unknown) {
+    const chain: any = {
+      where: () => chain,
+      orderBy: () => chain,
+      for: () => chain,
+      limit: async () => {
+        if (tbl === schema.properties) return [propertyRow];
+        if (tbl === schema.uploadedFiles) {
+          return uploadedFileRows.filter((r) => r.organizationId === propertyRow.organizationId);
+        }
+        return [];
+      },
+      then: (resolve: (rows: any[]) => void) => {
+        if (tbl === schema.uploadedFiles) {
+          resolve(uploadedFileRows);
+        } else {
+          resolve([]);
+        }
+      },
+    };
+    return chain;
+  }
+
+  const fakeDb = {
+    select: () => ({
+      from: (tbl: unknown) => makeQueryChain(tbl),
+    }),
+    insert: (tbl: unknown) => ({
+      values: (vals: Record<string, any>) => ({
+        returning: async () => {
+          if (tbl === schema.uploadedFiles) {
+            const row = { id: ++nextFileId, deletedAt: null, ...vals };
+            uploadedFileRows.push(row);
+            return [row];
+          }
+          return [{ id: 1, ...vals }];
+        },
+      }),
+    }),
+    update: (tbl: unknown) => ({
+      set: (patch: Record<string, any>) => ({
+        where: () => ({
+          returning: async () => {
+            if (tbl === schema.properties) {
+              Object.assign(propertyRow, patch);
+              return [propertyRow];
+            }
+            if (tbl === schema.uploadedFiles) {
+              const target = uploadedFileRows.find((r) => r.organizationId === propertyRow.organizationId);
+              if (target) Object.assign(target, patch);
+              return target ? [target] : [];
+            }
+            return [];
+          },
+        }),
+      }),
+    }),
+    transaction: async (fn: (tx: any) => Promise<any>) => fn(fakeDb),
+  } as unknown as typeof import('../db/index.ts').db;
+
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => {
+    (req as AuthRequest).user = {
+      id: 1,
+      organizationId: 1, // Platform org ID != 305!
+      name: 'Platform Admin',
+      email: 'admin@pgmantra.in',
+      phone: null,
+      role: 'ADMIN',
+      assignedPropertyIds: [],
+    };
+    next();
+  });
+  app.use(
+    '/api/platform/directory-hostels',
+    createPlatformDirectoryHostelsRouter({
+      database: fakeDb,
+      resolveStorage: () => fakeStorage,
+      resolveStorageByProvider: () => fakeStorage,
+      checkUploadRateLimit: async () => true,
+    })
+  );
+
+  const { server, baseUrl } = await startServer(app);
+  try {
+    // 1. Admin cannot upload KYC documents to directory hostel
+    const kycRejectRes = await fetch(`${baseUrl}/api/platform/directory-hostels/55/media/upload`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        fileName: 'id.png',
+        mimeType: 'image/png',
+        category: 'KYC_DOCUMENT',
+        base64Data: `data:image/png;base64,${pngHeaderBase64}`,
+      }),
+    });
+    assert.equal(kycRejectRes.status, 403);
+
+    // 2. Admin uploads PROPERTY_IMAGE -> lands directly under curated hostel organizationId (305), not Platform Admin org (1)
+    const uploadRes = await fetch(`${baseUrl}/api/platform/directory-hostels/55/media/upload`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        fileName: 'front-gate.png',
+        mimeType: 'image/png',
+        category: 'PROPERTY_IMAGE',
+        base64Data: `data:image/png;base64,${pngHeaderBase64}`,
+      }),
+    });
+    assert.equal(uploadRes.status, 201);
+    const uploadJson = (await uploadRes.json()) as { file: { id: number; url: string } };
+    const createdFile = uploadedFileRows.find((r) => r.id === uploadJson.file.id);
+    assert.ok(createdFile);
+    assert.equal(createdFile!.organizationId, 305);
+    assert.equal(createdFile!.isPrivate, false);
+    assert.equal(createdFile!.status, 'READY');
+    assert.ok(String(createdFile!.storageKey).startsWith('org/305/property_image/'));
+
+    // 2b. Presign + confirm flow also scopes directly to org 305 and previews for admin even while isPublic=false
+    const presignRes = await fetch(`${baseUrl}/api/platform/directory-hostels/55/media/presign`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        fileName: 'corridor.png',
+        mimeType: 'image/png',
+        sizeBytes: 16,
+        category: 'PROPERTY_IMAGE',
+      }),
+    });
+    assert.equal(presignRes.status, 201);
+    const presignJson = (await presignRes.json()) as { fileId: number; key: string };
+    assert.ok(presignJson.key.startsWith('org/305/property_image/'));
+
+    const confirmRes = await fetch(`${baseUrl}/api/platform/directory-hostels/55/media/confirm`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ fileId: presignJson.fileId }),
+    });
+    assert.equal(confirmRes.status, 200);
+    const confirmJson = (await confirmRes.json()) as { file: { status: string; url: string } };
+    assert.equal(confirmJson.file.status, 'READY');
+
+    // Admin can preview draft image before publishing publicly (redirects 302 to S3 presigned URL)
+    const adminPreviewRes = await fetch(
+      `${baseUrl}/api/platform/directory-hostels/55/media/${presignJson.fileId}`,
+      { redirect: 'manual' }
+    );
+    assert.equal(adminPreviewRes.status, 302);
+    assert.ok(adminPreviewRes.headers.get('location')?.includes('org/305/property_image/'));
+
+    // 3. Cross-org file (/api/files/999 in org 888) cannot be attached
+    const crossOrgPatch = await fetch(`${baseUrl}/api/platform/directory-hostels/55`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ photos: ['/api/files/999'] }),
+    });
+    assert.equal(crossOrgPatch.status, 403);
+
+    // 4. Attaching the org-305 uploaded file succeeds while UNCLAIMED
+    const goodPatch = await fetch(`${baseUrl}/api/platform/directory-hostels/55`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ photos: [uploadJson.file.url], isPublic: false }),
+    });
+    assert.equal(goodPatch.status, 200);
+    assert.deepEqual(propertyRow.photos, [uploadJson.file.url]);
+
+    // 5. Once owner claims the hostel, admin media uploads and photo updates lock with 409
+    propertyRow.ownerClaimStatus = 'CLAIMED';
+    const lockedPresign = await fetch(`${baseUrl}/api/platform/directory-hostels/55/media/presign`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        fileName: 'late.png',
+        mimeType: 'image/png',
+        sizeBytes: 16,
+        category: 'PROPERTY_IMAGE',
+      }),
+    });
+    assert.equal(lockedPresign.status, 409);
+
+    const lockedUpload = await fetch(`${baseUrl}/api/platform/directory-hostels/55/media/upload`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        fileName: 'late.png',
+        mimeType: 'image/png',
+        category: 'PROPERTY_IMAGE',
+        base64Data: `data:image/png;base64,${pngHeaderBase64}`,
+      }),
+    });
+    assert.equal(lockedUpload.status, 409);
+
+    const lockedMediaPatch = await fetch(`${baseUrl}/api/platform/directory-hostels/55`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ photos: ['/src/assets/images/hero_pg_coliving_1794584162558.jpg'] }),
+    });
+    assert.equal(lockedMediaPatch.status, 409);
+  } finally {
+    await closeServer(server);
+  }
+});

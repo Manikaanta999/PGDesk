@@ -606,23 +606,43 @@ export const adminResetPasswordSchema = z.object({
   newPassword: newPasswordZodField('New password'),
 });
 
-export const adminCreateDirectoryHostelSchema = z.object({
+const adminDirectoryHostelBaseShape = {
   name: z.string().trim().min(2, 'Hostel name is required').max(120),
   locality: z.string().trim().min(2, 'Area or locality is required').max(100),
   city: z.string().trim().min(2, 'City is required').max(80),
-  address: z.string().trim().max(240).optional().default(''),
-  genderType: z.enum(['BOYS', 'GIRLS', 'COED']).default('BOYS'),
-  nearbyLandmarks: z.array(z.string().trim().min(1).max(80)).max(12).optional().default([]),
-  amenities: z.array(z.string().trim().min(1).max(60)).max(20).optional().default([]),
-  description: z.string().trim().max(1200).optional().default(''),
-  indicativeRentMin: z.number().int().min(0).max(200000).optional().default(0),
-  indicativeRentMax: z.number().int().min(0).max(200000).optional().default(0),
-  latitude: z.number().min(-90).max(90).nullable().optional(),
-  longitude: z.number().min(-180).max(180).nullable().optional(),
-  isPublic: z.boolean().optional().default(false),
+  address: z.string().trim().max(240),
+  genderType: z.enum(['BOYS', 'GIRLS', 'COED']),
+  nearbyLandmarks: z.array(z.string().trim().min(1).max(80)).max(12),
+  amenities: z.array(z.string().trim().min(1).max(60)).max(20),
+  description: z.string().trim().max(1200),
+  indicativeRentMin: z.number().int().min(0).max(200000),
+  indicativeRentMax: z.number().int().min(0).max(200000),
+  latitude: z.number().min(-90).max(90).nullable(),
+  longitude: z.number().min(-180).max(180).nullable(),
+  photos: z.array(z.string().trim().min(1).max(500)).max(8),
+  videos: z.array(z.string().trim().min(1).max(500)).max(4),
+  isPublic: z.boolean(),
+};
+
+export const adminCreateDirectoryHostelSchema = z.object({
+  name: adminDirectoryHostelBaseShape.name,
+  locality: adminDirectoryHostelBaseShape.locality,
+  city: adminDirectoryHostelBaseShape.city,
+  address: adminDirectoryHostelBaseShape.address.optional().default(''),
+  genderType: adminDirectoryHostelBaseShape.genderType.default('BOYS'),
+  nearbyLandmarks: adminDirectoryHostelBaseShape.nearbyLandmarks.optional().default([]),
+  amenities: adminDirectoryHostelBaseShape.amenities.optional().default([]),
+  description: adminDirectoryHostelBaseShape.description.optional().default(''),
+  indicativeRentMin: adminDirectoryHostelBaseShape.indicativeRentMin.optional().default(0),
+  indicativeRentMax: adminDirectoryHostelBaseShape.indicativeRentMax.optional().default(0),
+  latitude: adminDirectoryHostelBaseShape.latitude.optional(),
+  longitude: adminDirectoryHostelBaseShape.longitude.optional(),
+  photos: adminDirectoryHostelBaseShape.photos.optional().default([]),
+  videos: adminDirectoryHostelBaseShape.videos.optional().default([]),
+  isPublic: adminDirectoryHostelBaseShape.isPublic.optional().default(false),
 });
 
-export const adminUpdateDirectoryHostelSchema = adminCreateDirectoryHostelSchema.partial();
+export const adminUpdateDirectoryHostelSchema = z.object(adminDirectoryHostelBaseShape).partial();
 
 export const adminSendDirectoryActivationSchema = z.object({
   ownerName: z.string().trim().min(2, 'Owner name is required').max(100),

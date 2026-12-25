@@ -5,19 +5,55 @@ import {
   Copy,
   Eye,
   EyeOff,
+  Film,
+  ImagePlus,
   Mail,
   MapPin,
+  Pencil,
   Plus,
   Search,
   Send,
   ShieldAlert,
+  Star,
   Trash2,
+  X,
 } from 'lucide-react';
+import { HostelMediaEditor } from '../properties/HostelMediaEditor';
 import { AccessibleModal } from '../ui/AccessibleModal';
 import { Select } from '../ui/Select';
 import { useToast } from '../../context/ToastContext';
 import { apiFetch } from '../../lib/api';
+import {
+  deleteUploadedFile,
+  uploadFileWithProgress,
+} from '../../lib/fileUpload';
+import {
+  getReplacedPersistedFileIds,
+  getUncommittedUploadedFileIds,
+} from '../../lib/fileUploadClient';
+import { FILE_CATEGORY_POLICIES, validateClientFile } from '../../lib/fileValidation';
 import { formatDateTimeIST, formatINR } from '../../lib/format';
+import {
+  extractUploadedFileIdFromPath,
+  resolveExternalVideoEmbed,
+  toPublicPropertyMediaUrl,
+} from '../../lib/propertyMedia';
+
+const DEFAULT_DIRECTORY_FALLBACK_PHOTO = '/src/assets/images/hero_pg_coliving_1794584162558.jpg';
+
+function resolveDirectoryPreviewUrl(
+  propertyId: number,
+  rawUrl: string,
+  claimStatus: 'UNCLAIMED' | 'CLAIMED' | 'CONFIGURED'
+): string {
+  const fileId = extractUploadedFileIdFromPath(rawUrl);
+  if (fileId !== null) {
+    return claimStatus === 'UNCLAIMED'
+      ? `/api/platform/directory-hostels/${propertyId}/media/${fileId}`
+      : toPublicPropertyMediaUrl(rawUrl);
+  }
+  return rawUrl;
+}
 
 interface DirectoryHostelRow {
   id: number;
@@ -30,6 +66,8 @@ interface DirectoryHostelRow {
   genderType: 'BOYS' | 'GIRLS' | 'COED';
   nearbyLandmarks: string[];
   amenities: string[];
+  photos?: string[];
+  videos?: string[];
   description: string;
   roomPricingSummary: Array<{ sharingType: string; monthlyRent: number; acAvailable?: boolean }>;
   isPublic: boolean;
@@ -72,6 +110,11 @@ export function PlatformDirectoryHostelsWorkspace() {
   // Create Hostel Form
   const [createOpen, setCreateOpen] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [createStatusText, setCreateStatusText] = useState<string | null>(null);
+  const [pendingCreatePhotos, setPendingCreatePhotos] = useState<Array<{ file: File; previewUrl: string }>>([]);
+  const [pendingCreateVideos, setPendingCreateVideos] = useState<File[]>([]);
+  const [createExternalVideoDraft, setCreateExternalVideoDraft] = useState('');
+  const [createExternalVideos, setCreateExternalVideos] = useState<string[]>([]);
   const [form, setForm] = useState({
     name: '',
     locality: '',
@@ -82,6 +125,25 @@ export function PlatformDirectoryHostelsWorkspace() {
     indicativeRentMin: '',
     indicativeRentMax: '',
     description: '',
+    isPublic: true,
+  });
+
+  // Edit Unclaimed Hostel & Media Modal
+  const [editingHostel, setEditingHostel] = useState<DirectoryHostelRow | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [editInitialMediaUrls, setEditInitialMediaUrls] = useState<string[]>([]);
+  const [editForm, setEditForm] = useState({
+    name: '',
+    locality: '',
+    city: '',
+    address: '',
+    genderType: 'BOYS' as 'BOYS' | 'GIRLS' | 'COED',
+    landmarksText: '',
+    indicativeRentMin: '',
+    indicativeRentMax: '',
+    description: '',
+    photos: [] as string[],
+    videos: [] as string[],
     isPublic: true,
   });
 
@@ -123,6 +185,92 @@ export function PlatformDirectoryHostelsWorkspace() {
     void loadData();
   }, [loadData]);
 
+  const resetCreateForm = () => {
+    for (const item of pendingCreatePhotos) {
+      if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+        URL.revokeObjectURL(item.previewUrl);
+      }
+    }
+    setPendingCreatePhotos([]);
+    setPendingCreateVideos([]);
+    setCreateExternalVideoDraft('');
+    setCreateExternalVideos([]);
+    setCreateStatusText(null);
+    setForm({
+      name: '',
+      locality: '',
+      city: '',
+      address: '',
+      genderType: 'BOYS',
+      landmarksText: '',
+      indicativeRentMin: '',
+      indicativeRentMax: '',
+      description: '',
+      isPublic: true,
+    });
+  };
+
+  const handleSelectCreatePhotos = (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const remaining = 6 - pendingCreatePhotos.length;
+    if (remaining <= 0) {
+      showToast('Maximum 6 hostel photos allowed.', 'error');
+      return;
+    }
+    const next: Array<{ file: File; previewUrl: string }> = [];
+    for (const file of Array.from(files).slice(0, remaining)) {
+      const check = validateClientFile(file, 'PROPERTY_IMAGE');
+      if (!check.valid) {
+        showToast(check.error, 'error');
+        continue;
+      }
+      const previewUrl =
+        typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+          ? URL.createObjectURL(file)
+          : '';
+      next.push({ file, previewUrl });
+    }
+    if (next.length > 0) {
+      setPendingCreatePhotos((prev) => [...prev, ...next].slice(0, 6));
+    }
+  };
+
+  const handleSelectCreateVideo = (files: FileList | null) => {
+    const file = files?.[0];
+    if (!file) return;
+    if (pendingCreateVideos.length + createExternalVideos.length >= 2) {
+      showToast('Maximum 2 walkthrough videos allowed.', 'error');
+      return;
+    }
+    const check = validateClientFile(file, 'PROPERTY_VIDEO');
+    if (!check.valid) {
+      showToast(check.error, 'error');
+      return;
+    }
+    setPendingCreateVideos((prev) => [...prev, file].slice(0, 2));
+  };
+
+  const handleAddCreateExternalVideo = () => {
+    const trimmed = createExternalVideoDraft.trim();
+    if (!trimmed) return;
+    if (pendingCreateVideos.length + createExternalVideos.length >= 2) {
+      showToast('Maximum 2 walkthrough videos allowed.', 'error');
+      return;
+    }
+    const resolved = resolveExternalVideoEmbed(trimmed);
+    if (!resolved) {
+      showToast(
+        'Enter a valid YouTube, Shorts, Instagram Reel, Vimeo, Drive, or MP4 link.',
+        'error'
+      );
+      return;
+    }
+    if (!createExternalVideos.includes(trimmed)) {
+      setCreateExternalVideos((prev) => [...prev, trimmed]);
+    }
+    setCreateExternalVideoDraft('');
+  };
+
   const handleCreate = async (e: FormEvent) => {
     e.preventDefault();
     if (creating) return;
@@ -135,41 +283,170 @@ export function PlatformDirectoryHostelsWorkspace() {
         .slice(0, 12);
       const minRent = Number(form.indicativeRentMin || 0);
       const maxRent = Number(form.indicativeRentMax || 0);
+      const hasLocalMediaToUpload =
+        pendingCreatePhotos.length > 0 || pendingCreateVideos.length > 0;
 
-      await apiFetch('/api/platform/directory-hostels', {
-        method: 'POST',
-        body: JSON.stringify({
-          name: form.name.trim(),
-          locality: form.locality.trim(),
-          city: form.city.trim(),
-          address: form.address.trim(),
-          genderType: form.genderType,
-          nearbyLandmarks: landmarks,
-          indicativeRentMin: Number.isFinite(minRent) ? Math.max(0, Math.round(minRent)) : 0,
-          indicativeRentMax: Number.isFinite(maxRent) ? Math.max(0, Math.round(maxRent)) : 0,
-          description: form.description.trim(),
-          isPublic: form.isPublic,
-        }),
-      });
+      setCreateStatusText('Creating hostel record...');
+      const createdRes = await apiFetch<{ hostel: DirectoryHostelRow }>(
+        '/api/platform/directory-hostels',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            name: form.name.trim(),
+            locality: form.locality.trim(),
+            city: form.city.trim(),
+            address: form.address.trim(),
+            genderType: form.genderType,
+            nearbyLandmarks: landmarks,
+            indicativeRentMin: Number.isFinite(minRent) ? Math.max(0, Math.round(minRent)) : 0,
+            indicativeRentMax: Number.isFinite(maxRent) ? Math.max(0, Math.round(maxRent)) : 0,
+            description: form.description.trim(),
+            videos: createExternalVideos,
+            // Hold visibility off until media files finish uploading directly to this hostel's org
+            isPublic: hasLocalMediaToUpload ? false : form.isPublic,
+          }),
+        }
+      );
+
+      if (hasLocalMediaToUpload) {
+        const propId = createdRes.hostel.id;
+        const endpoints = {
+          presignUrl: `/api/platform/directory-hostels/${propId}/media/presign`,
+          confirmUrl: `/api/platform/directory-hostels/${propId}/media/confirm`,
+          uploadUrl: `/api/platform/directory-hostels/${propId}/media/upload`,
+          deleteUrlBase: `/api/platform/directory-hostels/${propId}/media`,
+        };
+        const uploadedPhotos: string[] = [];
+        const uploadedVideos: string[] = [...createExternalVideos];
+
+        for (let i = 0; i < pendingCreatePhotos.length; i += 1) {
+          setCreateStatusText(`Uploading photo ${i + 1} of ${pendingCreatePhotos.length}...`);
+          const uploaded = await uploadFileWithProgress({
+            file: pendingCreatePhotos[i].file,
+            category: 'PROPERTY_IMAGE',
+            endpoints,
+          });
+          uploadedPhotos.push(uploaded.url);
+        }
+
+        for (let i = 0; i < pendingCreateVideos.length; i += 1) {
+          setCreateStatusText(`Uploading video ${i + 1} of ${pendingCreateVideos.length}...`);
+          const uploaded = await uploadFileWithProgress({
+            file: pendingCreateVideos[i],
+            category: 'PROPERTY_VIDEO',
+            endpoints,
+          });
+          uploadedVideos.push(uploaded.url);
+        }
+
+        setCreateStatusText('Publishing hostel gallery...');
+        await apiFetch(`/api/platform/directory-hostels/${propId}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            ...(uploadedPhotos.length > 0 ? { photos: uploadedPhotos } : {}),
+            ...(uploadedVideos.length > 0 ? { videos: uploadedVideos } : {}),
+            isPublic: form.isPublic,
+          }),
+        });
+      }
+
       showToast('Directory hostel created! Owners can now claim & configure it anytime.');
       setCreateOpen(false);
-      setForm({
-        name: '',
-        locality: '',
-        city: '',
-        address: '',
-        genderType: 'BOYS',
-        landmarksText: '',
-        indicativeRentMin: '',
-        indicativeRentMax: '',
-        description: '',
-        isPublic: true,
-      });
+      resetCreateForm();
       await loadData();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to create hostel', 'error');
+      await loadData();
     } finally {
       setCreating(false);
+      setCreateStatusText(null);
+    }
+  };
+
+  const openEditModal = (row: DirectoryHostelRow) => {
+    const rents = (row.roomPricingSummary || []).map((r) => r.monthlyRent).filter((n) => n > 0);
+    const minRent = rents.length ? Math.min(...rents) : 0;
+    const maxRent = rents.length > 1 ? Math.max(...rents) : 0;
+    const realPhotos = (row.photos || []).filter((u) => u && u !== DEFAULT_DIRECTORY_FALLBACK_PHOTO);
+    const currentVideos = row.videos || [];
+    setEditingHostel(row);
+    setEditInitialMediaUrls([...realPhotos, ...currentVideos]);
+    setEditForm({
+      name: row.name,
+      locality: row.locality,
+      city: row.city,
+      address: row.address || '',
+      genderType: row.genderType,
+      landmarksText: (row.nearbyLandmarks || []).join(', '),
+      indicativeRentMin: minRent > 0 ? String(minRent) : '',
+      indicativeRentMax: maxRent > 0 ? String(maxRent) : '',
+      description: row.description || '',
+      photos: realPhotos,
+      videos: currentVideos,
+      isPublic: row.isPublic,
+    });
+  };
+
+  const closeEditModal = () => {
+    if (savingEdit || !editingHostel) return;
+    const uncommittedIds = getUncommittedUploadedFileIds(
+      [...editForm.photos, ...editForm.videos],
+      editInitialMediaUrls
+    );
+    const deleteUrlBase = `/api/platform/directory-hostels/${editingHostel.id}/media`;
+    for (const fileId of uncommittedIds) {
+      void deleteUploadedFile(fileId, { keepalive: true, deleteUrlBase }).catch(() => {});
+    }
+    setEditingHostel(null);
+  };
+
+  const handleSaveEdit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!editingHostel || savingEdit) return;
+    setSavingEdit(true);
+    try {
+      const landmarks = editForm.landmarksText
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 12);
+      const minRent = Number(editForm.indicativeRentMin || 0);
+      const maxRent = Number(editForm.indicativeRentMax || 0);
+
+      await apiFetch(`/api/platform/directory-hostels/${editingHostel.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          name: editForm.name.trim(),
+          locality: editForm.locality.trim(),
+          city: editForm.city.trim(),
+          address: editForm.address.trim(),
+          genderType: editForm.genderType,
+          nearbyLandmarks: landmarks,
+          indicativeRentMin: Number.isFinite(minRent) ? Math.max(0, Math.round(minRent)) : 0,
+          indicativeRentMax: Number.isFinite(maxRent) ? Math.max(0, Math.round(maxRent)) : 0,
+          description: editForm.description.trim(),
+          photos: editForm.photos,
+          videos: editForm.videos,
+          isPublic: editForm.isPublic,
+        }),
+      });
+
+      const removedIds = getReplacedPersistedFileIds(editInitialMediaUrls, [
+        ...editForm.photos,
+        ...editForm.videos,
+      ]);
+      const deleteUrlBase = `/api/platform/directory-hostels/${editingHostel.id}/media`;
+      for (const fileId of removedIds) {
+        void deleteUploadedFile(fileId, { deleteUrlBase }).catch(() => {});
+      }
+
+      showToast(`Saved updates and gallery for "${editForm.name.trim()}".`);
+      setEditingHostel(null);
+      await loadData();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to update hostel', 'error');
+    } finally {
+      setSavingEdit(false);
     }
   };
 
@@ -371,49 +648,67 @@ export function PlatformDirectoryHostelsWorkspace() {
             {filteredHostels.map((h) => {
               const rents = (h.roomPricingSummary || []).map((r) => r.monthlyRent).filter((n) => n > 0);
               const minRent = rents.length ? Math.min(...rents) : 0;
+              const coverPhotoRaw = (h.photos || [])[0] || DEFAULT_DIRECTORY_FALLBACK_PHOTO;
+              const coverPhotoSrc = resolveDirectoryPreviewUrl(h.id, coverPhotoRaw, h.ownerClaimStatus);
+              const realPhotoCount = (h.photos || []).filter(
+                (u) => u && u !== DEFAULT_DIRECTORY_FALLBACK_PHOTO
+              ).length;
               return (
                 <div
                   key={h.id}
                   className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900"
                 >
                   <div>
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div>
-                        <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
-                          {h.name}
-                        </h3>
-                        <p className="mt-0.5 flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
-                          <MapPin className="h-3.5 w-3.5 shrink-0" />
-                          <span>
-                            {h.locality}, {h.city} · {h.genderType}
+                    <div className="flex items-start gap-3">
+                      <img
+                        src={coverPhotoSrc}
+                        alt={h.name}
+                        className="h-14 w-14 shrink-0 rounded-xl border border-slate-200 object-cover dark:border-slate-700"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div>
+                            <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                              {h.name}
+                            </h3>
+                            <p className="mt-0.5 flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
+                              <MapPin className="h-3.5 w-3.5 shrink-0" />
+                              <span>
+                                {h.locality}, {h.city} · {h.genderType}
+                              </span>
+                            </p>
+                          </div>
+                          <span
+                            className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                              h.ownerClaimStatus === 'CONFIGURED'
+                                ? 'bg-emerald-500/15 text-[#065F46] dark:text-emerald-300'
+                                : h.ownerClaimStatus === 'CLAIMED'
+                                  ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                                  : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                            }`}
+                          >
+                            {h.ownerClaimStatus === 'CONFIGURED'
+                              ? 'Owner Configured'
+                              : h.ownerClaimStatus === 'CLAIMED'
+                                ? 'Claimed (Setup Pending)'
+                                : 'Unclaimed Reference'}
                           </span>
-                        </p>
+                        </div>
                       </div>
-                      <span
-                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
-                          h.ownerClaimStatus === 'CONFIGURED'
-                            ? 'bg-emerald-500/15 text-[#065F46] dark:text-emerald-300'
-                            : h.ownerClaimStatus === 'CLAIMED'
-                              ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
-                              : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                        }`}
-                      >
-                        {h.ownerClaimStatus === 'CONFIGURED'
-                          ? 'Owner Configured'
-                          : h.ownerClaimStatus === 'CLAIMED'
-                            ? 'Claimed (Setup Pending)'
-                            : 'Unclaimed Reference'}
-                      </span>
                     </div>
 
                     {h.nearbyLandmarks.length > 0 && (
-                      <p className="mt-2 text-xs font-medium text-emerald-700 dark:text-emerald-300">
+                      <p className="mt-2.5 text-xs font-medium text-emerald-700 dark:text-emerald-300">
                         Landmarks: {h.nearbyLandmarks.join(' · ')}
                       </p>
                     )}
 
                     <p className="mt-2 text-xs text-slate-600 dark:text-slate-300">
-                      Reference tariff: {minRent > 0 ? `${formatINR(minRent)}+/mo` : 'Not set (Owner to configure)'}
+                      Reference tariff: {minRent > 0 ? `${formatINR(minRent)}+/mo` : 'Not set (Owner to configure)'} ·{' '}
+                      <span className="font-medium">
+                        {realPhotoCount} {realPhotoCount === 1 ? 'photo' : 'photos'}
+                        {(h.videos?.length ?? 0) > 0 ? ` · ${h.videos?.length} video` : ''}
+                      </span>
                     </p>
                   </div>
 
@@ -445,6 +740,14 @@ export function PlatformDirectoryHostelsWorkspace() {
                     <div className="flex items-center gap-1.5">
                       {h.ownerClaimStatus === 'UNCLAIMED' && (
                         <>
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(h)}
+                            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                            <span>Edit &amp; Photos</span>
+                          </button>
                           <button
                             type="button"
                             onClick={() =>
@@ -702,6 +1005,149 @@ export function PlatformDirectoryHostelsWorkspace() {
                 placeholder="Reference location listing — ask the owner to configure verified details."
               />
             </div>
+
+            {/* Hostel Photos & Walkthrough Video Queue (Uploaded directly into hostel's org on create) */}
+            <div className="sm:col-span-2 space-y-3 rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-950/60">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                    Hostel Photos ({pendingCreatePhotos.length}/6)
+                  </span>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {FILE_CATEGORY_POLICIES.PROPERTY_IMAGE.helperLabel}. Transferred automatically to owner on handover.
+                  </p>
+                </div>
+                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-emerald-600/40 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-[#065F46] hover:bg-emerald-100 dark:border-emerald-700/60 dark:bg-emerald-950/60 dark:text-emerald-300">
+                  <ImagePlus className="h-3.5 w-3.5" />
+                  <span>Add Photos</span>
+                  <input
+                    type="file"
+                    multiple
+                    disabled={creating || pendingCreatePhotos.length >= 6}
+                    accept={FILE_CATEGORY_POLICIES.PROPERTY_IMAGE.accept}
+                    onChange={(e) => {
+                      handleSelectCreatePhotos(e.target.files);
+                      e.target.value = '';
+                    }}
+                    className="sr-only"
+                  />
+                </label>
+              </div>
+
+              {pendingCreatePhotos.length > 0 && (
+                <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
+                  {pendingCreatePhotos.map((item, idx) => (
+                    <div
+                      key={`${item.file.name}-${idx}`}
+                      className="relative aspect-square overflow-hidden rounded-lg border border-slate-200 bg-slate-900 dark:border-slate-700"
+                    >
+                      {item.previewUrl ? (
+                        <img src={item.previewUrl} alt={item.file.name} className="h-full w-full object-cover" />
+                      ) : (
+                        <div className="flex h-full items-center justify-center text-[10px] text-white">
+                          {item.file.name}
+                        </div>
+                      )}
+                      {idx === 0 && (
+                        <span className="absolute left-1 top-1 inline-flex items-center gap-0.5 rounded bg-emerald-600 px-1.5 py-0.5 text-[9px] font-bold text-white">
+                          <Star className="h-2.5 w-2.5 fill-current" /> Cover
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        aria-label={`Remove selected photo ${idx + 1}`}
+                        onClick={() => {
+                          if (item.previewUrl && typeof URL !== 'undefined') URL.revokeObjectURL(item.previewUrl);
+                          setPendingCreatePhotos((prev) => prev.filter((_, i) => i !== idx));
+                        }}
+                        className="absolute bottom-1 right-1 inline-flex h-5 w-5 items-center justify-center rounded-full bg-rose-600 text-white"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="border-t border-slate-200/80 pt-2.5 dark:border-slate-800">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100">
+                    <Film className="h-3.5 w-3.5 text-[#10B981]" />
+                    Walkthrough Video ({pendingCreateVideos.length + createExternalVideos.length}/2)
+                  </span>
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-cyan-600/40 bg-cyan-50 px-2.5 py-1 text-[11px] font-semibold text-cyan-800 hover:bg-cyan-100 dark:border-cyan-700/60 dark:bg-cyan-950/50 dark:text-cyan-300">
+                    <Plus className="h-3 w-3" />
+                    <span>Attach Video File</span>
+                    <input
+                      type="file"
+                      disabled={creating || pendingCreateVideos.length + createExternalVideos.length >= 2}
+                      accept={FILE_CATEGORY_POLICIES.PROPERTY_VIDEO.accept}
+                      onChange={(e) => {
+                        handleSelectCreateVideo(e.target.files);
+                        e.target.value = '';
+                      }}
+                      className="sr-only"
+                    />
+                  </label>
+                </div>
+                <div className="mt-2 flex gap-2">
+                  <input
+                    type="url"
+                    value={createExternalVideoDraft}
+                    onChange={(e) => setCreateExternalVideoDraft(e.target.value)}
+                    placeholder="Or paste YouTube / Shorts / Reel / Drive URL"
+                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddCreateExternalVideo}
+                    disabled={
+                      !createExternalVideoDraft.trim() ||
+                      pendingCreateVideos.length + createExternalVideos.length >= 2
+                    }
+                    className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                  >
+                    Add
+                  </button>
+                </div>
+                {(pendingCreateVideos.length > 0 || createExternalVideos.length > 0) && (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {pendingCreateVideos.map((f, idx) => (
+                      <span
+                        key={`${f.name}-${idx}`}
+                        className="inline-flex items-center gap-1 rounded-full bg-slate-200 px-2.5 py-0.5 text-[11px] font-medium text-slate-800 dark:bg-slate-800 dark:text-slate-200"
+                      >
+                        {f.name}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPendingCreateVideos((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </span>
+                    ))}
+                    {createExternalVideos.map((url, idx) => (
+                      <span
+                        key={`${url}-${idx}`}
+                        className="inline-flex max-w-[220px] items-center gap-1 truncate rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-medium text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200"
+                      >
+                        <span className="truncate">{url}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCreateExternalVideos((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                        >
+                          <X className="h-3 w-3 shrink-0" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
           </div>
 
           <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-semibold text-slate-800 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200">
@@ -724,7 +1170,10 @@ export function PlatformDirectoryHostelsWorkspace() {
             <button
               type="button"
               disabled={creating}
-              onClick={() => setCreateOpen(false)}
+              onClick={() => {
+                setCreateOpen(false);
+                resetCreateForm();
+              }}
               className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:text-slate-300"
             >
               Cancel
@@ -734,11 +1183,197 @@ export function PlatformDirectoryHostelsWorkspace() {
               disabled={creating}
               className="rounded-xl bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
             >
-              {creating ? 'Creating...' : 'Create Directory Listing'}
+              {creating ? createStatusText || 'Creating...' : 'Create Directory Listing'}
             </button>
           </div>
         </form>
         </div>
+      </AccessibleModal>
+
+      {/* Edit Unclaimed Directory Hostel & Media Modal */}
+      <AccessibleModal
+        open={editingHostel !== null}
+        busy={savingEdit}
+        onClose={closeEditModal}
+        ariaLabel="Edit Directory Hostel and Media"
+      >
+        {editingHostel && (
+          <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
+            <div className="mb-4">
+              <h3 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+                Edit Directory Hostel &amp; Gallery
+              </h3>
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                Upload photos/videos directly to this hostel’s organization. When you send an activation link and the owner claims it, all uploaded media automatically stays with their account and admin editing locks.
+              </p>
+            </div>
+            <form onSubmit={handleSaveEdit} className="space-y-4">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="sm:col-span-2">
+                  <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Hostel Name *
+                  </label>
+                  <input
+                    required
+                    className={inputClass}
+                    value={editForm.name}
+                    onChange={(e) => setEditForm({ ...editForm, name: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Area / Locality *
+                  </label>
+                  <input
+                    required
+                    className={inputClass}
+                    value={editForm.locality}
+                    onChange={(e) => setEditForm({ ...editForm, locality: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    City / District *
+                  </label>
+                  <input
+                    required
+                    className={inputClass}
+                    value={editForm.city}
+                    onChange={(e) => setEditForm({ ...editForm, city: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Category *
+                  </label>
+                  <Select
+                    value={editForm.genderType}
+                    onChange={(e) =>
+                      setEditForm({
+                        ...editForm,
+                        genderType: e.target.value as 'BOYS' | 'GIRLS' | 'COED',
+                      })
+                    }
+                    className={inputClass}
+                  >
+                    <option value="BOYS">Boys Hostel</option>
+                    <option value="GIRLS">Girls Hostel</option>
+                    <option value="COED">Co-Ed Hostel</option>
+                  </Select>
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Nearby Landmarks
+                  </label>
+                  <input
+                    className={inputClass}
+                    value={editForm.landmarksText}
+                    onChange={(e) => setEditForm({ ...editForm, landmarksText: e.target.value })}
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Street Address
+                  </label>
+                  <input
+                    className={inputClass}
+                    value={editForm.address}
+                    onChange={(e) => setEditForm({ ...editForm, address: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Indicative Min Rent (₹/mo)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    className={inputClass}
+                    value={editForm.indicativeRentMin}
+                    onChange={(e) =>
+                      setEditForm({ ...editForm, indicativeRentMin: e.target.value })
+                    }
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Indicative Max Rent (₹/mo)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    className={inputClass}
+                    value={editForm.indicativeRentMax}
+                    onChange={(e) =>
+                      setEditForm({ ...editForm, indicativeRentMax: e.target.value })
+                    }
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Short Reference Description
+                  </label>
+                  <textarea
+                    rows={2}
+                    className={inputClass}
+                    value={editForm.description}
+                    onChange={(e) => setEditForm({ ...editForm, description: e.target.value })}
+                  />
+                </div>
+
+                <HostelMediaEditor
+                  photos={editForm.photos}
+                  videos={editForm.videos}
+                  onPhotosChange={(nextPhotos) =>
+                    setEditForm((prev) => ({ ...prev, photos: nextPhotos }))
+                  }
+                  onVideosChange={(nextVideos) =>
+                    setEditForm((prev) => ({ ...prev, videos: nextVideos }))
+                  }
+                  onNotify={showToast}
+                  isPublicListing={editForm.isPublic}
+                  uploadEndpoints={{
+                    presignUrl: `/api/platform/directory-hostels/${editingHostel.id}/media/presign`,
+                    confirmUrl: `/api/platform/directory-hostels/${editingHostel.id}/media/confirm`,
+                    uploadUrl: `/api/platform/directory-hostels/${editingHostel.id}/media/upload`,
+                    deleteUrlBase: `/api/platform/directory-hostels/${editingHostel.id}/media`,
+                  }}
+                  previewUrlResolver={(url) =>
+                    resolveDirectoryPreviewUrl(editingHostel.id, url, editingHostel.ownerClaimStatus)
+                  }
+                />
+              </div>
+
+              <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-semibold text-slate-800 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200">
+                <input
+                  type="checkbox"
+                  checked={editForm.isPublic}
+                  onChange={(e) => setEditForm({ ...editForm, isPublic: e.target.checked })}
+                  className="h-4 w-4 accent-emerald-600"
+                />
+                <span>Visible in public hostel directory (uncheck to keep images private to Admin)</span>
+              </label>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={savingEdit}
+                  onClick={closeEditModal}
+                  className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:text-slate-300"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingEdit}
+                  className="rounded-xl bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
+                >
+                  {savingEdit ? 'Saving...' : 'Save Changes & Gallery'}
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
       </AccessibleModal>
 
       {/* Send Handover / Activation Email Link Modal */}

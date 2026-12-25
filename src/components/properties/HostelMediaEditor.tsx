@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Film, ImagePlus, Link2, Loader2, Star, Upload, X } from 'lucide-react';
-import { uploadFileWithProgress } from '../../lib/fileUpload';
+import { uploadFileWithProgress, type FileUploadEndpoints } from '../../lib/fileUpload';
 import { FILE_CATEGORY_POLICIES } from '../../lib/fileValidation';
 import {
   resolveExternalVideoEmbed,
@@ -14,6 +14,8 @@ interface HostelMediaEditorProps {
   onVideosChange: (nextVideos: string[]) => void;
   onNotify: (msg: string, type?: 'success' | 'error') => void;
   isPublicListing?: boolean;
+  uploadEndpoints?: FileUploadEndpoints;
+  previewUrlResolver?: (url: string) => string;
 }
 
 const MAX_HOSTEL_PHOTOS = 6;
@@ -26,6 +28,8 @@ export function HostelMediaEditor({
   onVideosChange,
   onNotify,
   isPublicListing = false,
+  uploadEndpoints,
+  previewUrlResolver,
 }: HostelMediaEditorProps) {
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [photoProgress, setPhotoProgress] = useState(0);
@@ -36,6 +40,7 @@ export function HostelMediaEditor({
 
   const resolvePreviewSrc = (url: string) => {
     if (previewUrlMap[url]) return previewUrlMap[url];
+    if (previewUrlResolver) return previewUrlResolver(url);
     return isPublicListing ? toPublicPropertyMediaUrl(url) : url;
   };
 
@@ -59,6 +64,7 @@ export function HostelMediaEditor({
           file,
           category: 'PROPERTY_IMAGE',
           onProgress: (pct) => setPhotoProgress(pct),
+          endpoints: uploadEndpoints,
         });
         addedUrls.push(uploaded.url);
         if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
@@ -95,6 +101,7 @@ export function HostelMediaEditor({
         file,
         category: 'PROPERTY_VIDEO',
         onProgress: (pct) => setVideoProgress(pct),
+        endpoints: uploadEndpoints,
       });
       if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
         const localUrl = URL.createObjectURL(file);
