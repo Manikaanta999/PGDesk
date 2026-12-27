@@ -23,7 +23,7 @@ export const LANGUAGE_PROMPT_COPY = {
 export const HEADING_TRANSLATIONS = {
   en: {
     // Homepage main headings
-    'heading.hero': 'Run your hostel from your phone.',
+    'heading.hero': 'Manage Your Hostel Smarter',
     'heading.featuresSection': 'Everything You Need to Run Your Hostel Daily',
     'heading.featureStudents': 'Tenant ID & Onboarding Details',
     'heading.featureRooms': 'Beds Filled & Room Availability',

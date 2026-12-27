@@ -47,7 +47,7 @@ export function PricingPage() {
   }, []);
 
   return (
-    <div className="min-h-screen bg-[#FAFCFB] text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+    <div className="pg-canvas-grid min-h-screen text-slate-900 dark:text-slate-100">
       <SeoHead
         title={routeMeta.title}
         description={routeMeta.description}

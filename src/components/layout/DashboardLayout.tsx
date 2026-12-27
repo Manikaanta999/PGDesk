@@ -232,15 +232,15 @@ export function DashboardLayout({ title, breadcrumb, actions, children }: Dashbo
     .join('');
 
   return (
-    <div className="flex min-h-screen overflow-x-clip bg-[#F8FAFC] text-slate-900 dark:bg-[#07111A] dark:text-slate-100">
+    <div className="pg-canvas-grid flex min-h-screen overflow-x-clip text-slate-900 dark:text-slate-100">
       <SeoHead
         title={`${title} | PGMantra`}
         description="PGMantra owner and warden hostel dashboard."
         robots="noindex,nofollow"
       />
       {/* Desktop Sidebar */}
-      <aside className="hidden w-64 shrink-0 border-r border-slate-200/90 md:sticky md:top-0 md:h-screen md:overflow-y-auto md:block dark:border-slate-800">
-          <div className="min-h-screen bg-white px-4 py-5 dark:bg-[#0E1A24]">
+      <aside className="hidden w-64 shrink-0 border-r border-white/75 md:sticky md:top-0 md:h-screen md:overflow-y-auto md:block dark:border-white/10">
+          <div className="min-h-screen bg-white/72 px-4 py-5 backdrop-blur-xl dark:bg-[#071121]/78">
             <div>
               <div className="flex items-center justify-between px-2 pb-5">
                 <Link to="/" className="inline-flex">
@@ -366,7 +366,7 @@ export function DashboardLayout({ title, breadcrumb, actions, children }: Dashbo
 
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col lg:min-h-0">
-        <header className="sticky top-0 z-30 flex flex-col gap-3 border-b border-slate-200/70 bg-[#F8FAFC]/90 px-4 py-3 backdrop-blur-md sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-6 dark:border-slate-800/80 dark:bg-[#07111A]/90">
+        <header className="sticky top-0 z-30 flex flex-col gap-3 border-b border-white/70 bg-white/65 px-4 py-3 backdrop-blur-xl sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-6 dark:border-white/10 dark:bg-[#060F1E]/75">
           <div className="flex min-w-0 flex-1 items-center justify-between gap-2">
             <div className="min-w-0 flex-1">
               {breadcrumb && (

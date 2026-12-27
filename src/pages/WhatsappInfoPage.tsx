@@ -29,7 +29,7 @@ const TENANT_TEMPLATES = [
 
 export function WhatsappInfoPage() {
   return (
-    <div className="min-h-screen bg-[#FAFCFB] text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+    <div className="pg-canvas-grid min-h-screen text-slate-900 dark:text-slate-100">
       <SeoHead
         title="Automated WhatsApp Rent Reminders & Receipts — PGMantra"
         description="See how PGMantra sends automated room welcome alerts, polite due-date rent reminders, payment receipts, and complaint updates with 150 free monthly messages per hostel."

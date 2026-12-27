@@ -299,7 +299,7 @@ export function LoginPage() {
     'mt-1 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 dark:border-slate-700 dark:bg-[#09121B] dark:text-slate-100 dark:placeholder:text-slate-400 dark:focus:border-emerald-500 dark:focus:ring-emerald-500/20';
 
   return (
-    <div className="pg-canvas-grid flex min-h-screen flex-col justify-center bg-[#F8FAFC] px-4 py-12 dark:bg-[#07111A]">
+    <div className="pg-canvas-grid flex min-h-screen flex-col justify-center px-4 py-12">
       <SeoHead
         title="Sign In | PGMantra"
         description="Sign in to your PGMantra owner, manager, or student resident account."
@@ -358,9 +358,9 @@ export function LoginPage() {
           </div>
         )}
 
-        <div className="pg-card-static mt-4 rounded-2xl border border-slate-200/90 bg-white p-7 shadow-[0_10px_30px_rgba(15,23,42,0.06)] sm:p-8 dark:border-slate-800 dark:bg-[#0E1A24] dark:shadow-2xl">
-          <div className="mb-4">
-            <PgMantraaLogo variant="full" size="lg" />
+        <div className="pg-card-static mt-4 p-7 sm:p-8">
+          <div className="mb-4 flex justify-center">
+            <PgMantraaLogo variant="full" size="lg" showTagline />
           </div>
           {authError && (
             <div

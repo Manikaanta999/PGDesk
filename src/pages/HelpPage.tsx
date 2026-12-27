@@ -45,7 +45,7 @@ const ALL_FAQS: readonly FaqEntry[] = [
 
 export function HelpPage() {
   return (
-    <div className="min-h-screen bg-[#FAFCFB] text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+    <div className="pg-canvas-grid min-h-screen text-slate-900 dark:text-slate-100">
       <SeoHead
         title="Help & Common Questions — PGMantra Hostel & PG Management Software"
         description="Answers to common questions from Indian hostel owners, branch wardens, and student residents about pricing, WhatsApp reminders, UPI receipts, and privacy."

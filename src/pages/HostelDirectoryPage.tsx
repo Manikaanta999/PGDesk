@@ -471,7 +471,7 @@ export function HostelDirectoryPage() {
   );
 
   return (
-    <div className="min-h-screen bg-[#FAFCFB] text-slate-900 dark:bg-[#030712] dark:text-slate-100">
+    <div className="pg-canvas-grid min-h-screen text-slate-900 dark:text-slate-100">
       <SeoHead
         title={pageTitle}
         description={pageDescription}
@@ -529,7 +529,7 @@ export function HostelDirectoryPage() {
       </section>
 
       {/* Dedicated Single-Row Sticky Search Bar */}
-      <div className="sticky top-[57px] z-40 border-y border-slate-200/80 bg-[#FAFCFB]/88 py-2.5 backdrop-blur-md transition-shadow dark:border-white/10 dark:bg-[#030712]/85">
+      <div className="sticky top-[57px] z-40 border-y border-white/75 bg-white/70 py-2.5 shadow-2xs backdrop-blur-xl transition-shadow dark:border-white/10 dark:bg-[#050C1A]/78">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
           <div ref={filterPopoverRef} className="relative flex items-center gap-2">
             {/* Main Search Input */}

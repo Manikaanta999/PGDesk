@@ -28,18 +28,19 @@ export function PublicNavbar({
   }, [location.pathname, location.hash]);
 
   const navItems = [
+    { label: 'Home', href: '/', isRoute: true },
+    { label: 'Browse Hostels', href: '/hostels', isRoute: true },
     { label: 'Tools', href: '/tools', isRoute: true },
     { label: 'Pricing', href: '/pricing', isRoute: true },
-    { label: 'WhatsApp', href: '/whatsapp', isRoute: true },
-    { label: 'Browse Hostels', href: '/hostels', isRoute: true },
-    { label: 'Help', href: '/help', isRoute: true },
+    { label: 'About', href: '/about', isRoute: true },
+    { label: 'Contact', href: '/contact', isRoute: true },
   ];
 
   const ctaTarget = primaryCtaHref ?? (isHome ? '#request-demo' : '/#request-demo');
   const ctaText = primaryCtaLabel ?? 'List Your Hostel';
 
   return (
-    <header className="sticky top-0 z-50 w-full border-b border-slate-200/80 bg-white/90 backdrop-blur-md dark:border-slate-800/80 dark:bg-[#030712]/90">
+    <header className="sticky top-0 z-50 w-full border-b border-white/70 bg-white/70 shadow-[0_6px_28px_rgba(6,95,70,0.05)] backdrop-blur-xl dark:border-white/10 dark:bg-[#050C1A]/75 dark:shadow-[0_8px_32px_rgba(0,0,0,0.45)]">
       <div
         className="mx-auto flex max-w-7xl items-center justify-between gap-1 px-4 py-2 sm:gap-3 sm:px-6 lg:px-8"
       >
@@ -53,7 +54,7 @@ export function PublicNavbar({
             </span>
           </Link>
           {rightMeta && (
-            <span className="hidden truncate border-l border-slate-200 pl-3 text-xs font-medium text-slate-500 md:inline dark:border-slate-700 dark:text-slate-400">
+            <span className="hidden truncate border-l border-slate-200/80 pl-3 text-xs font-medium text-slate-500 md:inline dark:border-slate-700/80 dark:text-slate-400">
               {rightMeta}
             </span>
           )}
@@ -61,27 +62,27 @@ export function PublicNavbar({
 
         <nav
           aria-label="Primary Navigation"
-          className="hidden lg:flex items-center gap-5 text-[13px] font-semibold text-slate-600 dark:text-slate-300"
+          className="hidden lg:flex items-center gap-1 rounded-full border border-emerald-950/10 bg-white/65 px-2 py-1 text-[13px] font-semibold text-slate-600 shadow-2xs backdrop-blur-md dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300"
         >
-          {navItems.map((item) =>
-            item.isRoute ? (
+          {navItems.map((item) => {
+            const active =
+              item.href === '/'
+                ? location.pathname === '/'
+                : location.pathname.startsWith(item.href);
+            return (
               <Link
                 key={item.label}
                 to={item.href}
-                className="transition-colors hover:text-[#065F46] dark:hover:text-emerald-400"
+                className={`rounded-full px-3.5 py-1.5 transition-all ${
+                  active
+                    ? 'bg-emerald-500/15 text-[#065F46] shadow-[inset_0_1px_0_rgba(255,255,255,0.6)] dark:bg-emerald-500/20 dark:text-emerald-300'
+                    : 'hover:bg-white/80 hover:text-[#065F46] dark:hover:bg-white/[0.06] dark:hover:text-emerald-300'
+                }`}
               >
                 {item.label}
               </Link>
-            ) : (
-              <a
-                key={item.label}
-                href={item.href}
-                className="transition-colors hover:text-[#065F46] dark:hover:text-emerald-400"
-              >
-                {item.label}
-              </a>
-            )
-          )}
+            );
+          })}
         </nav>
 
         <div className="flex shrink-0 items-center gap-1 sm:gap-2">
@@ -128,7 +129,7 @@ export function PublicNavbar({
               {ctaTarget.startsWith('/#') || ctaTarget.startsWith('/') ? (
                 <Link
                   to={ctaTarget}
-                  className="hidden sm:inline-flex min-h-[40px] items-center gap-1.5 rounded-full bg-[#065F46] px-4 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#064E3B] whitespace-nowrap"
+                  className="pg-btn-primary hidden sm:inline-flex min-h-[38px] rounded-full px-4 py-1.5 text-xs whitespace-nowrap"
                 >
                   <span>{ctaText}</span>
                   <ArrowRight className="h-3.5 w-3.5" />
@@ -136,7 +137,7 @@ export function PublicNavbar({
               ) : (
                 <a
                   href={ctaTarget}
-                  className="hidden sm:inline-flex min-h-[40px] items-center gap-1.5 rounded-full bg-[#065F46] px-4 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#064E3B] whitespace-nowrap"
+                  className="pg-btn-primary hidden sm:inline-flex min-h-[38px] rounded-full px-4 py-1.5 text-xs whitespace-nowrap"
                 >
                   <span>{ctaText}</span>
                   <ArrowRight className="h-3.5 w-3.5" />
@@ -158,7 +159,7 @@ export function PublicNavbar({
       </div>
 
       {mobileMenuOpen && (
-        <div className="mx-auto mt-2 max-w-7xl rounded-2xl border border-slate-200/90 bg-white/95 p-4 shadow-xl backdrop-blur-md lg:hidden dark:border-slate-800 dark:bg-slate-900/95">
+        <div className="mx-auto mt-2 max-w-7xl rounded-2xl border border-white/80 bg-white/85 p-4 shadow-xl backdrop-blur-xl lg:hidden dark:border-white/15 dark:bg-[#081224]/88">
           <nav aria-label="Mobile Navigation" className="flex flex-col gap-1">
             {navItems.map((item) =>
               item.isRoute ? (

@@ -102,7 +102,7 @@ export function HeroProductPreview() {
     visibleRooms.find((r) => r.id === selectedRoomId) ?? visibleRooms[0] ?? null;
 
   return (
-    <div className="rounded-3xl border border-slate-200/95 bg-white/95 p-3 shadow-[0_18px_46px_-12px_rgba(6,95,70,0.16)] backdrop-blur-md sm:p-4 dark:border-slate-800 dark:bg-slate-900/95">
+    <div className="pg-glass rounded-3xl p-3 sm:p-4">
       {/* Aligned Snapshot Frame Pill Header */}
       <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold">
         <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200/80 bg-emerald-50/70 px-2.5 py-0.5 text-[#065F46] dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300">

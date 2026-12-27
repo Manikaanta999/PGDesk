@@ -36,7 +36,7 @@ export function TeluguLandingPage() {
   }, []);
 
   return (
-    <div className="min-h-screen bg-[#FAFCFB] text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+    <div className="pg-canvas-grid min-h-screen text-slate-900 dark:text-slate-100">
       <SeoHead
         title="PGMantra తెలుగు — Hostel & PG Management Software (ఆంధ్రప్రదేశ్ & తెలంగాణ)"
         description="గుంటూరు, విజయవాడ, హైదరాబాద్ మరియు తెలుగు రాష్ట్రాల హాస్టల్ & పీజీ ఓనర్ల కోసం సులభమైన బెడ్, అద్దె, KYC మరియు WhatsApp రిమైండర్ యాప్."

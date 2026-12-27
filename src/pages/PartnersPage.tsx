@@ -81,7 +81,7 @@ export function PartnersPage() {
     'mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-200 bg-[#FAFCFB] px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white';
 
   return (
-    <div className="min-h-screen bg-[#FAFCFB] text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+    <div className="pg-canvas-grid min-h-screen text-slate-900 dark:text-slate-100">
       <SeoHead
         title="Local Vendor Referral Program — PGMantra Hostel & PG Management Software"
         description="Wi-Fi providers, RO water suppliers, CCTV installers, mattress dealers, and catering vendors across AP & TS: partner with PGMantra Hostel & PG Management Software."

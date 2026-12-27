@@ -128,7 +128,7 @@ function GuideDetailView({ article }: { article: GuideArticleConfig }) {
   }, [article]);
 
   return (
-    <div className="min-h-screen bg-[#FAFCFB] text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+    <div className="pg-canvas-grid min-h-screen text-slate-900 dark:text-slate-100">
       <SeoHead
         title={article.metaTitle}
         description={article.metaDescription}
@@ -261,7 +261,7 @@ export function BlogIndexPage() {
   }, []);
 
   return (
-    <div className="min-h-screen bg-[#FAFCFB] text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+    <div className="pg-canvas-grid min-h-screen text-slate-900 dark:text-slate-100">
       <SeoHead
         title="Hostel & PG Management Software Guides — PGMantra Owner Playbooks"
         description="Practical guides for Indian PG and hostel owners: replacing paper registers, automating WhatsApp & UPI rent collection, electricity splits, and GST receipts."

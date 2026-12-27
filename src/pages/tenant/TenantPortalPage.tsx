@@ -449,14 +449,14 @@ export function TenantPortalPage() {
   );
 
   return (
-    <div className="min-h-screen overflow-x-hidden bg-[#FAFCFB] text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+    <div className="pg-canvas-grid min-h-screen overflow-x-hidden text-slate-900 dark:text-slate-100">
       <SeoHead
         title="Resident Portal | PGMantra"
         description="PGMantra resident hostel portal."
         robots="noindex,nofollow"
       />
       {/* Compact Header (non-sticky on mobile so bottom bar stays within sticky height budget) */}
-      <header className="border-b border-slate-200/90 bg-white/85 lg:sticky lg:top-0 lg:z-20 lg:backdrop-blur-md dark:border-slate-800/80 dark:bg-slate-900/85">
+      <header className="border-b border-white/75 bg-white/70 backdrop-blur-xl lg:sticky lg:top-0 lg:z-20 dark:border-white/10 dark:bg-[#060F1E]/78">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-3 py-2.5 sm:px-6 sm:py-3">
           <Link to="/" className="flex shrink-0 items-center gap-2 whitespace-nowrap">
             <span className="sm:hidden">

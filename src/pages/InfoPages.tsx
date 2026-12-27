@@ -26,7 +26,7 @@ function InfoShell({
   children,
 }: InfoShellProps) {
   return (
-    <div className="min-h-screen bg-[#FAFCFB] text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+    <div className="pg-canvas-grid min-h-screen text-slate-900 dark:text-slate-100">
       <SeoHead title={metaTitle} description={metaDescription} canonicalPath={canonicalPath} />
 
       <PublicNavbar />
@@ -57,7 +57,7 @@ function InfoShell({
 
 export function AboutPage() {
   return (
-    <div className="min-h-screen bg-[#FAFCFB] text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+    <div className="pg-canvas-grid min-h-screen text-slate-900 dark:text-slate-100">
       <SeoHead
         title="About PGMantra — Hostel & PG Management Software"
         description="PGMantra helps hostel and PG owners manage tenants, rooms, rent payments, expenses and daily operations from one simple platform."

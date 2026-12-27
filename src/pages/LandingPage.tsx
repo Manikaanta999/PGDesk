@@ -3,23 +3,29 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   ArrowRight,
   BedDouble,
+  Bell,
   Building2,
   Check,
   CheckCircle2,
+  CreditCard,
+  LayoutDashboard,
   Lock,
   MapPin,
   Maximize2,
   MessageCircle,
   Pause,
   Play,
+  Receipt,
   RotateCcw,
   Search,
   Smartphone,
+  Sparkles,
   Users,
   Volume2,
   X,
 } from 'lucide-react';
 import { DemoRequestForm } from '../components/public/DemoRequestForm';
+import { HeroDeviceShowcase } from '../components/public/HeroDeviceShowcase';
 import { PublicFooter } from '../components/public/PublicFooter';
 import { PublicNavbar } from '../components/public/PublicNavbar';
 import { SeoHead } from '../components/seo/SeoHead';
@@ -36,6 +42,11 @@ import {
 import { apiFetch } from '../lib/api';
 import { formatINR, isExternalMessagingDisabled } from '../lib/format';
 import { resolveHostelPhotoSrc } from '../lib/hostelPhotos';
+import {
+  recordHomeVisit,
+  updateVisitorRolePreference,
+  type VisitorMemory,
+} from '../lib/visitorMemory';
 
 interface PublicPropertyCard {
   id: number;
@@ -50,28 +61,16 @@ interface PublicPropertyCard {
   minRent: number;
 }
 
-interface SampleBedCell {
-  id: string;
-  label: string;
-  room: string;
-  target: 'FILLED' | 'EMPTY' | 'NOTICE';
-}
-
-const SAMPLE_BEDS: readonly SampleBedCell[] = [
-  { id: '101A', label: '101-A', room: 'Room 101', target: 'FILLED' },
-  { id: '101B', label: '101-B', room: 'Room 101', target: 'FILLED' },
-  { id: '102A', label: '102-A', room: 'Room 102', target: 'FILLED' },
-  { id: '102B', label: '102-B', room: 'Room 102', target: 'EMPTY' },
-  { id: '201A', label: '201-A', room: 'Room 201', target: 'FILLED' },
-  { id: '201B', label: '201-B', room: 'Room 201', target: 'NOTICE' },
-  { id: '202A', label: '202-A', room: 'Room 202', target: 'FILLED' },
-  { id: '202B', label: '202-B', room: 'Room 202', target: 'EMPTY' },
-];
-
 export function LandingPage() {
-  const [role, setRole] = useState<HomeRole>('OWNER');
-  const [bedFilter, setBedFilter] = useState<'ALL' | 'VACANT' | 'NOTICE'>('ALL');
-  const [filledStage, setFilledStage] = useState<number>(8);
+  const { user } = useAuth();
+  const [role, setRole] = useState<HomeRole>(() =>
+    user?.role === 'TENANT' ? 'STUDENT' : 'OWNER'
+  );
+  const [heroMode, setHeroMode] = useState<'STANDARD' | 'RETURNING'>(() =>
+    user ? 'RETURNING' : 'STANDARD'
+  );
+  const [visitorInfo, setVisitorInfo] = useState<VisitorMemory | null>(null);
+  const [canShowReturningToggle, setCanShowReturningToggle] = useState<boolean>(false);
   const [promiseIndex, setPromiseIndex] = useState<number>(0);
   const [goodDayPaidCount, setGoodDayPaidCount] = useState<number>(38);
   const [sliderPct, setSliderPct] = useState<number>(58);
@@ -83,12 +82,24 @@ export function LandingPage() {
   const [listings, setListings] = useState<PublicPropertyCard[]>([]);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const { user } = useAuth();
   const { language, tHeading } = useLanguage();
   const navigate = useNavigate();
   const location = useLocation();
 
   const copy = LANDING_HOME_COPY[language] ?? LANDING_HOME_COPY.en;
+
+  useEffect(() => {
+    const { memory, isReturningVisitor } = recordHomeVisit();
+    setVisitorInfo(memory);
+    setCanShowReturningToggle(Boolean(user) || isReturningVisitor);
+    if (user) {
+      setRole(user.role === 'TENANT' ? 'STUDENT' : 'OWNER');
+      setHeroMode('RETURNING');
+    } else if (isReturningVisitor) {
+      setRole(memory.lastRole);
+      setHeroMode('RETURNING');
+    }
+  }, [user]);
 
   useEffect(() => {
     setActivePhone(role);
@@ -99,27 +110,6 @@ export function LandingPage() {
       .then((res) => setListings(res.properties))
       .catch(() => {});
   }, []);
-
-  // Gentle bed-map fill animation (respects prefers-reduced-motion)
-  const triggerBedFillReplay = () => {
-    if (
-      typeof window !== 'undefined' &&
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    ) {
-      setFilledStage(8);
-      return;
-    }
-    setFilledStage(1);
-  };
-
-  useEffect(() => {
-    if (filledStage >= 8) return;
-    const id = window.setTimeout(() => {
-      setFilledStage((prev) => Math.min(8, prev + 1));
-    }, 180);
-    return () => window.clearTimeout(id);
-  }, [filledStage]);
 
   // 1st-of-month rent collection story tick
   const replayGoodDay = () => {
@@ -190,15 +180,11 @@ export function LandingPage() {
     navigate(q ? `/hostels?q=${encodeURIComponent(q)}` : '/hostels');
   };
 
-  const filledBedCount = SAMPLE_BEDS.filter(
-    (bed, idx) => idx < filledStage && bed.target === 'FILLED'
-  ).length;
-
-  const filteredSampleBeds = SAMPLE_BEDS.filter((bed) => {
-    if (bedFilter === 'VACANT') return bed.target === 'EMPTY';
-    if (bedFilter === 'NOTICE') return bed.target === 'NOTICE';
-    return true;
-  });
+  const selectHomeRole = (nextRole: HomeRole) => {
+    setRole(nextRole);
+    setPromiseIndex(0);
+    updateVisitorRolePreference(nextRole);
+  };
 
   const jsonLd = useMemo(() => {
     const origin =
@@ -226,12 +212,13 @@ export function LandingPage() {
       : '#request-demo';
 
   const promises = role === 'OWNER' ? copy.promises.ownerCards : copy.promises.studentCards;
+  const returningFirstName = user?.name?.trim().split(/\s+/)[0] || '';
 
   return (
     <div
       id="top"
       lang={language === 'te' ? 'te' : 'en'}
-      className="min-h-screen bg-[#FAFCFB] pb-28 text-slate-900 md:pb-0 dark:bg-[#030712] dark:text-slate-100"
+      className="pg-canvas-grid min-h-screen pb-28 text-slate-900 md:pb-0 dark:text-slate-100"
     >
       <SeoHead
         title="PGMantra — Hostel & PG Management Software + Hostel Directory across India"
@@ -246,58 +233,81 @@ export function LandingPage() {
         jsonLd={jsonLd}
       />
 
-      <PublicNavbar primaryCtaLabel="List Your Hostel" primaryCtaHref="#request-demo" />
+      <PublicNavbar primaryCtaLabel="Request Demo" primaryCtaHref="#request-demo" />
 
-      {/* SCREEN 1: HERO + TOP ROLE SWITCH */}
-      <section className="pg-canvas-grid border-b border-slate-200/80 py-7 sm:py-14 dark:border-slate-800">
-        <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
-          {/* Role Switcher */}
-          <div className="mb-5 flex flex-wrap items-center justify-between gap-2.5">
-            <div
-              role="tablist"
-              aria-label={copy.roleSwitch.ariaLabel}
-              className="grid w-full grid-cols-2 rounded-2xl border border-emerald-200 bg-white p-1 text-xs font-bold shadow-2xs sm:inline-flex sm:w-auto sm:rounded-full sm:text-sm dark:border-emerald-900/70 dark:bg-slate-900"
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={role === 'OWNER'}
-                onClick={() => {
-                  setRole('OWNER');
-                  setPromiseIndex(0);
-                }}
-                className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-2.5 py-1.5 text-center leading-tight transition-colors sm:min-h-[48px] sm:rounded-full sm:px-4 ${
-                  role === 'OWNER'
-                    ? 'bg-[#065F46] text-white'
-                    : 'text-slate-700 hover:text-[#065F46] dark:text-slate-200'
-                }`}
+      {/* SCREEN 1: GLASSMORPHIC HERO (FIRST-TIME & RETURNING EXPERIENCE) */}
+      <section className="relative overflow-hidden border-b border-white/60 py-7 sm:py-12 dark:border-white/10">
+        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+          {/* Top Switchers: Role Pill + Returning/Overview Mode Toggle + Telugu Voice */}
+          <div className="mb-6 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div
+                role="tablist"
+                aria-label={copy.roleSwitch.ariaLabel}
+                className="pg-glass grid w-full grid-cols-2 rounded-2xl p-1 text-xs font-bold sm:inline-flex sm:w-auto sm:rounded-full sm:text-sm"
               >
-                <Building2 className="h-4 w-4 shrink-0" />
-                <span>{copy.roleSwitch.owner}</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={role === 'STUDENT'}
-                onClick={() => {
-                  setRole('STUDENT');
-                  setPromiseIndex(0);
-                }}
-                className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-2.5 py-1.5 text-center leading-tight transition-colors sm:min-h-[48px] sm:rounded-full sm:px-4 ${
-                  role === 'STUDENT'
-                    ? 'bg-[#065F46] text-white'
-                    : 'text-slate-700 hover:text-[#065F46] dark:text-slate-200'
-                }`}
-              >
-                <Users className="h-4 w-4 shrink-0" />
-                <span>{copy.roleSwitch.student}</span>
-              </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={role === 'OWNER'}
+                  onClick={() => selectHomeRole('OWNER')}
+                  className={`inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-center leading-tight transition-all sm:min-h-[44px] sm:rounded-full sm:px-4 ${
+                    role === 'OWNER'
+                      ? 'bg-gradient-to-r from-[#10B981] to-[#059669] text-white shadow-sm'
+                      : 'text-slate-700 hover:text-[#065F46] dark:text-slate-200 dark:hover:text-emerald-300'
+                  }`}
+                >
+                  <Building2 className="h-4 w-4 shrink-0" />
+                  <span>{copy.roleSwitch.owner}</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={role === 'STUDENT'}
+                  onClick={() => selectHomeRole('STUDENT')}
+                  className={`inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-center leading-tight transition-all sm:min-h-[44px] sm:rounded-full sm:px-4 ${
+                    role === 'STUDENT'
+                      ? 'bg-gradient-to-r from-[#10B981] to-[#059669] text-white shadow-sm'
+                      : 'text-slate-700 hover:text-[#065F46] dark:text-slate-200 dark:hover:text-emerald-300'
+                  }`}
+                >
+                  <Users className="h-4 w-4 shrink-0" />
+                  <span>{copy.roleSwitch.student}</span>
+                </button>
+              </div>
+
+              {canShowReturningToggle && (
+                <div className="pg-glass inline-flex items-center rounded-full p-1 text-xs font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => setHeroMode('RETURNING')}
+                    className={`rounded-full px-3 py-1.5 transition-colors ${
+                      heroMode === 'RETURNING'
+                        ? 'bg-[#0B1628] text-white dark:bg-emerald-500/25 dark:text-emerald-200'
+                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-300'
+                    }`}
+                  >
+                    Welcome Back View
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setHeroMode('STANDARD')}
+                    className={`rounded-full px-3 py-1.5 transition-colors ${
+                      heroMode === 'STANDARD'
+                        ? 'bg-[#0B1628] text-white dark:bg-emerald-500/25 dark:text-emerald-200'
+                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-300'
+                    }`}
+                  >
+                    Product Overview
+                  </button>
+                </div>
+              )}
             </div>
 
             <button
               type="button"
               onClick={toggleTeluguVoice}
-              className="pg-btn-secondary hidden min-h-[44px] rounded-full px-4 py-1.5 text-xs font-semibold sm:inline-flex"
+              className="pg-btn-secondary hidden min-h-[42px] rounded-full px-4 py-1.5 text-xs font-semibold sm:inline-flex"
             >
               {voicePlaying ? (
                 <Pause className="h-4 w-4 text-[#065F46] dark:text-emerald-400" />
@@ -308,28 +318,202 @@ export function LandingPage() {
             </button>
           </div>
 
-          <div className="grid items-center gap-6 lg:grid-cols-12 lg:gap-10">
-            {/* Hero Copy */}
+          <div className="grid items-center gap-8 lg:grid-cols-12 lg:gap-10">
+            {/* Hero Left Column */}
             <div className="lg:col-span-6">
-              <p className="text-xs font-bold uppercase tracking-wider text-[#065F46] dark:text-emerald-400">
-                {copy.searchKicker}
-              </p>
+              {heroMode === 'RETURNING' ? (
+                <div className="pg-stage-enter space-y-5">
+                  <div className="inline-flex items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-1 text-xs font-semibold text-[#065F46] backdrop-blur-md dark:text-emerald-300">
+                    <Sparkles className="h-3.5 w-3.5 text-emerald-500" />
+                    <span>
+                      Welcome Back · {copy.searchKicker}
+                    </span>
+                  </div>
 
-              {role === 'OWNER' ? (
-                <>
-                  <h1 className="mt-2 font-display text-[2rem] leading-[1.15] font-extrabold text-slate-900 sm:text-[2.75rem] dark:text-white">
+                  <div>
+                    <h1 className="font-display text-[2rem] leading-[1.12] font-extrabold tracking-tight text-[#0B1628] sm:text-[2.75rem] dark:text-white">
+                      {returningFirstName ? (
+                        <>
+                          Welcome Back,{' '}
+                          <span className="bg-gradient-to-r from-[#059669] to-[#10B981] bg-clip-text text-transparent dark:from-[#10B981] dark:to-[#34D399]">
+                            {returningFirstName}
+                          </span>
+                        </>
+                      ) : role === 'STUDENT' ? (
+                        <>
+                          Pick Up Your{' '}
+                          <span className="bg-gradient-to-r from-[#059669] to-[#10B981] bg-clip-text text-transparent dark:from-[#10B981] dark:to-[#34D399]">
+                            Hostel Search
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          Continue Managing{' '}
+                          <span className="bg-gradient-to-r from-[#059669] to-[#10B981] bg-clip-text text-transparent dark:from-[#10B981] dark:to-[#34D399]">
+                            Smarter
+                          </span>
+                        </>
+                      )}
+                    </h1>
+                    <p className="mt-3 text-base leading-relaxed text-slate-600 sm:text-lg dark:text-slate-300">
+                      {user?.role === 'TENANT'
+                        ? 'PGMantra Resident Portal keeps your rent receipts, UPI payment proofs, today’s mess menu, and repairs in one place.'
+                        : user
+                          ? 'PGMantra gives your team instant control over beds, rent collection, encrypted KYC, and 150 monthly WhatsApp alerts.'
+                          : role === 'STUDENT'
+                            ? 'PGMantra lets you compare verified Boys & Girls hostels near your college, check free beds, and access your resident portal.'
+                            : 'PGMantra helps hostel owners replace paper registers with live Bed Maps, WhatsApp rent reminders, and free student leads.'}
+                    </p>
+                  </div>
+
+                  {/* Quick-Launch Returning Grid (Clear at a glance for any visitor) */}
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    {user?.role === 'TENANT' ? (
+                      <>
+                        <Link to="/tenant" className="pg-card flex items-center justify-between gap-2 p-3.5">
+                          <div>
+                            <p className="font-display text-sm font-bold text-slate-900 dark:text-white">Open Resident Portal</p>
+                            <p className="text-xs text-slate-500 dark:text-slate-400">Rent, UPI Proof &amp; Mess Menu</p>
+                          </div>
+                          <ArrowRight className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                        </Link>
+                        <Link to="/hostels" className="pg-card flex items-center justify-between gap-2 p-3.5">
+                          <div>
+                            <p className="font-display text-sm font-bold text-slate-900 dark:text-white">Browse Verified Hostels</p>
+                            <p className="text-xs text-slate-500 dark:text-slate-400">Ratings, photos &amp; free beds</p>
+                          </div>
+                          <Search className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                        </Link>
+                      </>
+                    ) : user ? (
+                      <>
+                        <button type="button" onClick={() => navigate(portalHref)} className="pg-card flex items-center justify-between gap-2 p-3.5 text-left">
+                          <div>
+                            <p className="font-display text-sm font-bold text-slate-900 dark:text-white">Open Workspace</p>
+                            <p className="text-xs text-slate-500 dark:text-slate-400">{user.role === 'ADMIN' ? 'Platform Admin' : 'Dashboard & Overview'}</p>
+                          </div>
+                          <LayoutDashboard className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                        </button>
+                        <Link to="/dashboard/properties?tab=rooms" className="pg-card flex items-center justify-between gap-2 p-3.5">
+                          <div>
+                            <p className="font-display text-sm font-bold text-slate-900 dark:text-white">Bed Map &amp; Listing</p>
+                            <p className="text-xs text-slate-500 dark:text-slate-400">Vacant beds &amp; public page</p>
+                          </div>
+                          <BedDouble className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                        </Link>
+                        <Link to="/dashboard/billing" className="pg-card flex items-center justify-between gap-2 p-3.5">
+                          <div>
+                            <p className="font-display text-sm font-bold text-slate-900 dark:text-white">Rent &amp; WhatsApp</p>
+                            <p className="text-xs text-slate-500 dark:text-slate-400">Verify UPI &amp; send alerts</p>
+                          </div>
+                          <MessageCircle className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                        </Link>
+                        <Link to="/dashboard/tenants" className="pg-card flex items-center justify-between gap-2 p-3.5">
+                          <div>
+                            <p className="font-display text-sm font-bold text-slate-900 dark:text-white">Residents &amp; KYC</p>
+                            <p className="text-xs text-slate-500 dark:text-slate-400">Check-ins &amp; move-outs</p>
+                          </div>
+                          <Users className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                        </Link>
+                      </>
+                    ) : (
+                      <>
+                        <Link
+                          to={role === 'STUDENT' ? '/login?role=tenant' : '/login'}
+                          className="pg-card flex items-center justify-between gap-2 p-3.5"
+                        >
+                          <div>
+                            <p className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                              {role === 'STUDENT' ? 'Resident Portal Login' : 'Owner / Warden Sign In'}
+                            </p>
+                            <p className="text-xs text-slate-500 dark:text-slate-400">Continue to your live account</p>
+                          </div>
+                          <ArrowRight className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                        </Link>
+                        <Link
+                          to={
+                            visitorInfo?.lastHostelSlug
+                              ? `/pg/${visitorInfo.lastHostelSlug}`
+                              : visitorInfo?.lastCity
+                                ? `/hostels?q=${encodeURIComponent(visitorInfo.lastCity)}`
+                                : '/hostels'
+                          }
+                          className="pg-card flex items-center justify-between gap-2 p-3.5"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate font-display text-sm font-bold text-slate-900 dark:text-white">
+                              {visitorInfo?.lastHostelName
+                                ? `Resume: ${visitorInfo.lastHostelName}`
+                                : visitorInfo?.lastCity
+                                  ? `Hostels in ${visitorInfo.lastCity}`
+                                  : 'Browse Verified Hostels'}
+                            </p>
+                            <p className="text-xs text-slate-500 dark:text-slate-400">Live beds, ratings &amp; photos</p>
+                          </div>
+                          <MapPin className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                        </Link>
+                        <Link to="/tools" className="pg-card flex items-center justify-between gap-2 p-3.5">
+                          <div>
+                            <p className="font-display text-sm font-bold text-slate-900 dark:text-white">Free Owner Tools</p>
+                            <p className="text-xs text-slate-500 dark:text-slate-400">EB splitter &amp; WhatsApp tool</p>
+                          </div>
+                          <Receipt className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                        </Link>
+                        <a href="#request-demo" className="pg-card flex items-center justify-between gap-2 p-3.5">
+                          <div>
+                            <p className="font-display text-sm font-bold text-slate-900 dark:text-white">List Your Hostel Free</p>
+                            <p className="text-xs text-slate-500 dark:text-slate-400">30-day pilot &amp; free setup</p>
+                          </div>
+                          <Building2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                        </a>
+                      </>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-3 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setHeroMode('STANDARD')}
+                      className="font-semibold text-[#065F46] hover:underline dark:text-emerald-300"
+                    >
+                      New to PGMantra? View full product overview →
+                    </button>
+                  </div>
+                </div>
+              ) : role === 'OWNER' ? (
+                <div className="pg-stage-enter">
+                  <div className="inline-flex items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-1 text-xs font-semibold text-[#065F46] backdrop-blur-md dark:text-emerald-300">
+                    <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                    <span>{copy.searchKicker} · India</span>
+                  </div>
+
+                  <h1 className="mt-3 font-display text-[2.15rem] leading-[1.08] font-extrabold tracking-tight text-[#0B1628] sm:text-[3.1rem] dark:text-white">
                     {tHeading('heading.hero')}
                   </h1>
-                  <p className="mt-3 text-base leading-relaxed text-slate-700 sm:text-lg dark:text-slate-200">
-                    {copy.hero.owner.subline}
+                  <svg
+                    viewBox="0 0 240 12"
+                    className="mt-1 h-3 w-48 text-emerald-500"
+                    fill="none"
+                    aria-hidden="true"
+                  >
+                    <path
+                      d="M3 9 C 68 2, 165 2, 237 8"
+                      stroke="currentColor"
+                      strokeWidth="3.5"
+                      strokeLinecap="round"
+                    />
+                  </svg>
+
+                  <p className="mt-3 max-w-xl text-base leading-relaxed text-slate-600 sm:text-lg dark:text-slate-300">
+                    {copy.hero.owner.subline} Streamline room beds, automate WhatsApp rent &amp; UPI receipts, and attract direct student admissions.
                   </p>
 
-                  <div className="mt-5 flex flex-wrap items-center gap-2.5">
+                  <div className="mt-6 flex flex-wrap items-center gap-3">
                     {user ? (
                       <button
                         type="button"
                         onClick={() => navigate(portalHref)}
-                        className="pg-btn-primary min-h-[52px] px-6 py-3 text-sm font-bold text-white"
+                        className="pg-btn-primary min-h-[50px] rounded-full px-6 py-3 text-sm font-bold text-white"
                       >
                         <span>Open Dashboard</span>
                         <ArrowRight className="h-4 w-4" />
@@ -337,24 +521,24 @@ export function LandingPage() {
                     ) : (
                       <a
                         href="#request-demo"
-                        className="pg-btn-primary min-h-[52px] px-6 py-3 text-sm font-bold text-white"
+                        className="pg-btn-primary min-h-[50px] rounded-full px-6 py-3 text-sm font-bold text-white"
                       >
-                        <span>{copy.hero.owner.primaryCta}</span>
+                        <span>Get Started Free</span>
                         <ArrowRight className="h-4 w-4" />
                       </a>
                     )}
                     <button
                       type="button"
                       onClick={() => setVideoModalOpen(true)}
-                      className="pg-btn-secondary min-h-[52px] px-4 py-3 text-sm font-semibold"
+                      className="pg-btn-secondary min-h-[50px] rounded-full px-5 py-3 text-sm font-semibold"
                     >
-                      <Play className="h-4 w-4 text-[#065F46] dark:text-emerald-400" />
+                      <Play className="h-4 w-4 fill-current text-[#065F46] dark:text-emerald-400" />
                       <span>{copy.hero.owner.secondaryCta}</span>
                     </button>
                     <button
                       type="button"
                       onClick={toggleTeluguVoice}
-                      className="pg-btn-secondary min-h-[48px] px-3.5 py-2 text-xs font-semibold sm:hidden"
+                      className="pg-btn-secondary min-h-[46px] rounded-full px-3.5 py-2 text-xs font-semibold sm:hidden"
                     >
                       {voicePlaying ? (
                         <Pause className="h-4 w-4 text-[#065F46] dark:text-emerald-400" />
@@ -364,17 +548,45 @@ export function LandingPage() {
                       <span>{voicePlaying ? copy.hero.owner.voiceBtnStop : copy.hero.owner.voiceBtnPlay}</span>
                     </button>
                   </div>
-                </>
+
+                  {/* 4 Crisp Feature Micro-Cards matching reference mockup */}
+                  <div className="mt-7 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                    {[
+                      { icon: CreditCard, label: 'Automated Billing' },
+                      { icon: Users, label: 'Tenant Records' },
+                      { icon: BedDouble, label: 'Visual Bed Map' },
+                      { icon: Bell, label: 'WhatsApp Alerts' },
+                    ].map((feat) => {
+                      const Icon = feat.icon;
+                      return (
+                        <div
+                          key={feat.label}
+                          className="pg-glass flex flex-col items-start gap-1.5 rounded-2xl px-3 py-2.5"
+                        >
+                          <Icon className="h-4 w-4 text-[#059669] dark:text-emerald-400" />
+                          <span className="text-xs font-semibold leading-tight text-slate-800 dark:text-slate-100">
+                            {feat.label}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
               ) : (
-                <>
-                  <h1 className="mt-2 font-display text-[2rem] leading-[1.15] font-extrabold text-slate-900 sm:text-[2.75rem] dark:text-white">
+                <div className="pg-stage-enter">
+                  <div className="inline-flex items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-1 text-xs font-semibold text-[#065F46] backdrop-blur-md dark:text-emerald-300">
+                    <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                    <span>Verified Hostels &amp; Resident Portal · India</span>
+                  </div>
+
+                  <h1 className="mt-3 font-display text-[2.1rem] leading-[1.1] font-extrabold tracking-tight text-[#0B1628] sm:text-[3rem] dark:text-white">
                     {copy.hero.student.headline}
                   </h1>
-                  <p className="mt-3 text-base leading-relaxed text-slate-700 sm:text-lg dark:text-slate-200">
-                    {copy.hero.student.subline}
+                  <p className="mt-3 text-base leading-relaxed text-slate-600 sm:text-lg dark:text-slate-300">
+                    {copy.hero.student.subline} Search verified hostels near your college with live free beds and honest scale ratings.
                   </p>
 
-                  <form onSubmit={handleStudentSearch} className="mt-4 flex flex-col gap-2 sm:flex-row">
+                  <form onSubmit={handleStudentSearch} className="mt-5 flex flex-col gap-2 sm:flex-row">
                     <div className="relative min-w-0 flex-1">
                       <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                       <input
@@ -383,146 +595,55 @@ export function LandingPage() {
                         onChange={(e) => setStudentQuery(e.target.value)}
                         placeholder={copy.hero.student.searchPlaceholder}
                         aria-label={copy.hero.student.searchPlaceholder}
-                        className="min-h-[48px] w-full rounded-xl border border-slate-300 bg-white pl-10 pr-3 text-sm text-slate-900 focus:border-[#065F46] focus:outline-none focus:ring-2 focus:ring-emerald-500/20 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                        className="pg-glass min-h-[48px] w-full rounded-full pl-10 pr-4 text-sm text-slate-900 focus:border-[#065F46] focus:outline-none focus:ring-2 focus:ring-emerald-500/20 dark:text-white"
                       />
                     </div>
-                    <button type="submit" aria-label={copy.hero.student.searchBtn} className="pg-btn-secondary min-h-[48px] shrink-0 px-4 py-2 text-sm font-semibold">
+                    <button type="submit" aria-label={copy.hero.student.searchBtn} className="pg-btn-secondary min-h-[48px] shrink-0 rounded-full px-5 py-2 text-sm font-semibold">
                       <Search className="h-4 w-4 text-[#065F46] dark:text-emerald-400" />
                       <span>{copy.hero.student.searchBtn}</span>
                     </button>
                   </form>
 
-                  <div className="mt-4 flex flex-wrap items-center gap-2.5">
+                  <div className="mt-4 flex flex-wrap items-center gap-3">
                     <Link
                       to={user ? portalHref : '/login?role=tenant'}
-                      className="pg-btn-primary min-h-[52px] px-6 py-3 text-sm font-bold text-white"
+                      className="pg-btn-primary min-h-[50px] rounded-full px-6 py-3 text-sm font-bold text-white"
                     >
                       <span>{copy.hero.student.primaryCta}</span>
                       <ArrowRight className="h-4 w-4" />
                     </Link>
-                    <Link to="/hostels" className="pg-btn-secondary min-h-[52px] px-5 py-3 text-sm font-semibold">
+                    <Link to="/hostels" className="pg-btn-secondary min-h-[50px] rounded-full px-5 py-3 text-sm font-semibold">
                       <span>{copy.hero.student.secondaryCta}</span>
                     </Link>
                   </div>
-                </>
+                </div>
               )}
             </div>
 
-            {/* Hero Visual: Animated Bed Map ("Sample hostel") OR Sample Resident Pocket View */}
+            {/* Hero Right Column: Layered Glassmorphic Tablet & Floating Mobile Preview */}
             <div className="lg:col-span-6">
-              {role === 'OWNER' ? (
-                <div className="pg-card-static p-5 sm:p-6">
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3 dark:border-slate-800">
-                    <div>
-                      <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-bold text-[#065F46] dark:bg-emerald-950/60 dark:text-emerald-300">
-                        <BedDouble className="h-3.5 w-3.5" />
-                        <span>{copy.hero.owner.sampleBadge}</span>
-                      </span>
-                      <h2 className="mt-1 font-display text-base font-bold text-slate-900 dark:text-white">
-                        {copy.hero.owner.sampleTitle}
-                      </h2>
-                    </div>
-                    <div className="text-right">
-                      <p className="font-mono text-lg font-extrabold text-[#065F46] tabular-nums dark:text-emerald-400">
-                        {filledBedCount} {copy.hero.owner.filledSuffix}
-                      </p>
-                      <button
-                        type="button"
-                        onClick={triggerBedFillReplay}
-                        className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 hover:text-[#065F46] dark:text-slate-300"
-                      >
-                        <RotateCcw className="h-3 w-3" />
-                        <span>{copy.hero.owner.replayFill}</span>
-                      </button>
-                    </div>
-                  </div>
+              <HeroDeviceShowcase
+                role={role}
+                isReturning={heroMode === 'RETURNING'}
+                userName={user?.name}
+              />
+            </div>
+          </div>
 
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    {(
-                      [
-                        { id: 'ALL', label: copy.hero.owner.filterAll },
-                        { id: 'VACANT', label: copy.hero.owner.filterVacant },
-                        { id: 'NOTICE', label: copy.hero.owner.filterNotice },
-                      ] as const
-                    ).map((chip) => (
-                      <button
-                        key={chip.id}
-                        type="button"
-                        aria-pressed={bedFilter === chip.id}
-                        onClick={() => setBedFilter(chip.id)}
-                        className={`min-h-[38px] rounded-full px-3.5 py-1 text-xs font-bold transition-colors ${
-                          bedFilter === chip.id
-                            ? 'bg-[#065F46] text-white'
-                            : 'border border-slate-200 bg-[#FAFCFB] text-slate-700 hover:border-[#065F46] dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200'
-                        }`}
-                      >
-                        {chip.label}
-                      </button>
-                    ))}
-                  </div>
-
-                  <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-                    {filteredSampleBeds.map((bed, idx) => {
-                      const lit = idx < filledStage;
-                      const badge =
-                        bed.target === 'EMPTY'
-                          ? { cls: 'border-emerald-300 bg-emerald-50 text-[#065F46] dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300', word: 'Vacant' }
-                          : bed.target === 'NOTICE'
-                            ? { cls: 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200', word: 'Notice' }
-                            : lit
-                              ? { cls: 'border-[#065F46] bg-[#065F46] text-white', word: 'Paid' }
-                              : { cls: 'border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400', word: 'Open' };
-
-                      return (
-                        <div
-                          key={bed.id}
-                          className={`rounded-xl border p-3 transition-all duration-300 ${badge.cls}`}
-                        >
-                          <p className="text-[11px] font-semibold opacity-85">{bed.room}</p>
-                          <p className="mt-0.5 font-display text-sm font-bold">{bed.label}</p>
-                          <p className="mt-1 text-xs font-bold">{badge.word}</p>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              ) : (
-                <div className="pg-card-static p-5 sm:p-6">
-                  <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
-                    <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-bold text-[#065F46] dark:bg-emerald-950/60 dark:text-emerald-300">
-                      <Smartphone className="h-3.5 w-3.5" />
-                      <span>{copy.hero.student.sampleBadge}</span>
-                    </span>
-                    <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                      {copy.hero.student.rentDueMeta}
-                    </span>
-                  </div>
-
-                  <div className="mt-4 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 dark:border-emerald-900/60 dark:bg-emerald-950/30">
-                    <p className="font-display text-xl font-extrabold text-slate-900 dark:text-white">
-                      {copy.hero.student.rentDueLabel}
-                    </p>
-                    <Link
-                      to="/login?role=tenant"
-                      className="pg-btn-primary mt-3 min-h-[48px] w-full px-4 py-2.5 text-sm font-bold text-white"
-                    >
-                      {copy.hero.student.payProofBtn}
-                    </Link>
-                  </div>
-
-                  <div className="mt-4 grid grid-cols-3 gap-2.5 text-center text-xs font-bold">
-                    <div className="rounded-xl border border-slate-200 bg-[#FAFCFB] p-3 text-slate-800 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200">
-                      {copy.hero.student.receiptsLabel}
-                    </div>
-                    <div className="rounded-xl border border-slate-200 bg-[#FAFCFB] p-3 text-slate-800 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200">
-                      {copy.hero.student.menuLabel}
-                    </div>
-                    <div className="rounded-xl border border-slate-200 bg-[#FAFCFB] p-3 text-slate-800 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200">
-                      {copy.hero.student.repairLabel}
-                    </div>
-                  </div>
-                </div>
-              )}
+          {/* Honest Glassmorphic Trust Bar matching reference layout */}
+          <div className="pg-glass mt-8 flex flex-wrap items-center justify-between gap-3 rounded-2xl px-5 py-3 text-xs font-semibold text-slate-700 dark:text-slate-200">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+              <span>Built for Hostels &amp; PGs across Andhra Pradesh, Telangana &amp; India</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-3 text-slate-600 dark:text-slate-300">
+              <span>Simple</span>
+              <span aria-hidden="true">•</span>
+              <span>Secure AES KYC</span>
+              <span aria-hidden="true">•</span>
+              <span>30-Day Free Trial</span>
+              <span aria-hidden="true">•</span>
+              <span>150 Free Monthly WhatsApp Alerts</span>
             </div>
           </div>
         </div>
@@ -1197,7 +1318,7 @@ export function LandingPage() {
 
       {/* Sticky Mobile Bottom Bar */}
       <div
-        className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-200 bg-white/95 px-4 py-2.5 backdrop-blur-md md:hidden dark:border-slate-800 dark:bg-slate-950/95"
+        className="fixed inset-x-0 bottom-0 z-40 border-t border-white/75 bg-white/78 px-4 py-2.5 backdrop-blur-xl md:hidden dark:border-white/10 dark:bg-[#050C1A]/85"
         style={{ paddingBottom: 'max(0.625rem, env(safe-area-inset-bottom))' }}
       >
         <div className="mx-auto grid max-w-md grid-cols-2 gap-2.5">

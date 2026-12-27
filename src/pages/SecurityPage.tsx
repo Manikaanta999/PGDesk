@@ -29,7 +29,7 @@ const SECURITY_PILLARS = [
 
 export function SecurityPage() {
   return (
-    <div className="min-h-screen bg-[#FAFCFB] text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+    <div className="pg-canvas-grid min-h-screen text-slate-900 dark:text-slate-100">
       <SeoHead
         title="Security & Data Privacy — PGMantra Hostel & PG Management Software"
         description="How PGMantra protects student ID proofs, mobile numbers, rent payment proofs, and owner workspaces with server-side AES-256 encryption and role-scoped access."

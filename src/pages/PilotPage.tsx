@@ -106,7 +106,7 @@ export function PilotPage() {
     'mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-200 bg-[#FAFCFB] px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white';
 
   return (
-    <div className="min-h-screen bg-[#FAFCFB] text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+    <div className="pg-canvas-grid min-h-screen text-slate-900 dark:text-slate-100">
       <SeoHead
         title="Free 30-Day Pilot — PGMantra Hostel & PG Management Software"
         description="Free Setup + 30-Day Pilot for the First 15 Hostels in Guntur & Vijayawada. We import all your tenants and rooms in 30 minutes."

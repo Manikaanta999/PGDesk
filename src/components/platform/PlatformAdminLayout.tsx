@@ -267,7 +267,7 @@ export function PlatformAdminLayout({
     .join('');
 
   return (
-    <div className="flex min-h-screen overflow-x-clip bg-[#F8FAFC] text-slate-900 dark:bg-[#030712] dark:text-slate-100">
+    <div className="pg-canvas-grid flex min-h-screen overflow-x-clip text-slate-900 dark:text-slate-100">
       <SeoHead
         title={`${title} | PGMantra Platform Admin`}
         description="PGMantra platform administration workspace."
@@ -277,7 +277,7 @@ export function PlatformAdminLayout({
       {/* Desktop Collapsible Sidebar */}
       <aside
         aria-label="Platform administration sidebar"
-        className={`hidden shrink-0 border-r border-slate-200/90 bg-white transition-[width] duration-200 md:sticky md:top-0 md:flex md:h-screen md:flex-col dark:border-slate-800 dark:bg-[#0E1A24] ${
+        className={`hidden shrink-0 border-r border-white/75 bg-white/72 backdrop-blur-xl transition-[width] duration-200 md:sticky md:top-0 md:flex md:h-screen md:flex-col dark:border-white/10 dark:bg-[#071121]/78 ${
           sidebarCollapsed ? 'w-[76px]' : 'w-64'
         }`}
       >
@@ -408,7 +408,7 @@ export function PlatformAdminLayout({
 
       {/* Main Content Shell */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-20 border-b border-slate-200/80 bg-[#F8FAFC]/90 px-4 py-3 backdrop-blur-md sm:px-6 dark:border-slate-800/80 dark:bg-[#07111A]/90">
+        <header className="sticky top-0 z-20 border-b border-white/70 bg-white/65 px-4 py-3 backdrop-blur-xl sm:px-6 dark:border-white/10 dark:bg-[#060F1E]/75">
           <div className="mx-auto flex max-w-7xl items-center justify-between gap-3">
             <div className="min-w-0 flex-1">
               <div className="mb-0.5 flex items-center gap-2 md:hidden">

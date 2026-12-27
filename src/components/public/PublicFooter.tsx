@@ -7,7 +7,7 @@ export function PublicFooter() {
   const { darkMode, toggleDarkMode, snowEnabled, toggleSnow } = useAuth();
 
   return (
-    <footer className="border-t border-slate-200/90 bg-white py-12 dark:border-slate-800/80 dark:bg-[#030712]">
+    <footer className="border-t border-white/75 bg-white/65 py-12 backdrop-blur-xl dark:border-white/10 dark:bg-[#050C1A]/75">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         <div className="grid gap-8 md:grid-cols-12">
           <div className="md:col-span-4">

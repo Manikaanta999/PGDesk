@@ -31,6 +31,7 @@ import { useToast } from '../context/ToastContext';
 import { apiFetch } from '../lib/api';
 import { formatIndianPhone, formatINR, isExternalMessagingDisabled } from '../lib/format';
 import { resolveHostelPhotoSrc } from '../lib/hostelPhotos';
+import { recordViewedHostelMemory } from '../lib/visitorMemory';
 import {
   buildHostelTelHref,
   buildHostelWhatsAppHref,
@@ -206,6 +207,11 @@ export function PublicListingPage() {
     )
       .then((res) => {
         setProperty(res.property);
+        recordViewedHostelMemory({
+          slug: res.property.slug,
+          name: res.property.name,
+          city: res.property.city,
+        });
         if (res.organization?.name) setOrgName(res.organization.name);
         if (res.appUrl) setAppOrigin(res.appUrl.replace(/\/$/, ''));
       })
@@ -321,7 +327,7 @@ export function PublicListingPage() {
   const citySlug = property.city.toLowerCase().replace(/[^a-z0-9]+/g, '-');
 
   return (
-    <div className="min-h-screen bg-[#FAFCFB] text-slate-900 dark:bg-[#030712] dark:text-slate-100">
+    <div className="pg-canvas-grid min-h-screen text-slate-900 dark:text-slate-100">
       <SeoHead
         title={`${property.name} — ${property.locality}, ${property.city} | PGMantra`}
         description={`${property.genderType === 'BOYS' ? 'Boys' : property.genderType === 'GIRLS' ? 'Girls' : 'Co-Ed'} hostel in ${property.locality}, ${property.city}. ${property.vacantBeds} beds available starting from ${formatINR(property.minRent)}/month.`}

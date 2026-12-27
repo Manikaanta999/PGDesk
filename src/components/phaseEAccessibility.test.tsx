@@ -1573,7 +1573,7 @@ test('Redesigned 6-screen LandingPage supports role switch, Telugu toggle, sampl
 
       assert.equal(container.getElementsByTagName('H1').length, 1);
       assert.ok(container.textContent.includes('Hostel & PG Management Software'));
-      assert.ok(container.textContent.includes('Run your hostel from your phone.'));
+      assert.ok(container.textContent.includes('Manage Your Hostel Smarter'));
       assert.ok(container.textContent.includes('Sample hostel'));
       assert.ok(container.textContent.includes('I run a hostel'));
       assert.ok(container.textContent.includes("I'm a student or parent"));
@@ -1615,6 +1615,50 @@ test('Redesigned 6-screen LandingPage supports role switch, Telugu toggle, sampl
       assert.ok(bedSizeBtn);
       await clickEl(bedSizeBtn);
       assert.equal(bedSizeBtn.getAttribute('aria-pressed'), 'true');
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('LandingPage renders dedicated glassmorphic Welcome Back view for returning users with overview toggle', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ properties: [] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })) as typeof fetch;
+
+  try {
+    await withMountedDom(async ({ container, clickEl, createTrackedRoot }) => {
+      const root = createTrackedRoot(container);
+      const loggedInOwnerAuth = makeAuthValue();
+      await act(async () => {
+        root.render(
+          <MemoryRouter initialEntries={['/']}>
+            <ToastProvider>
+              <LanguageProvider>
+                <AuthContext.Provider value={loggedInOwnerAuth}>
+                  <LandingPage />
+                </AuthContext.Provider>
+              </LanguageProvider>
+            </ToastProvider>
+          </MemoryRouter>
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      assert.ok(container.textContent.includes('Welcome Back'));
+      assert.ok(container.textContent.includes('Open Workspace'));
+      assert.ok(container.textContent.includes('Hostel & PG Management Software'));
+
+      const overviewBtn = container
+        .getElementsByTagName('button')
+        .find((b) => b.textContent.includes('Product Overview'));
+      assert.ok(overviewBtn);
+      await clickEl(overviewBtn);
+      assert.ok(container.textContent.includes('Manage Your Hostel Smarter'));
     });
   } finally {
     globalThis.fetch = originalFetch;
