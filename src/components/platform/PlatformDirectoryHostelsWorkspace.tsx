@@ -214,9 +214,9 @@ export function PlatformDirectoryHostelsWorkspace() {
   // Bulk CSV / JSON Importer Modal
   const [bulkImportOpen, setBulkImportOpen] = useState(false);
   const [bulkCsvText, setBulkCsvText] = useState('');
-  const [bulkDefaultCity, setBulkDefaultCity] = useState('Guntur');
-  const [bulkDefaultLocality, setBulkDefaultLocality] = useState('Vadlamudi');
-  const [bulkDefaultLandmark, setBulkDefaultLandmark] = useState('Vignan University');
+  const [bulkDefaultCity, setBulkDefaultCity] = useState('');
+  const [bulkDefaultLocality, setBulkDefaultLocality] = useState('');
+  const [bulkDefaultLandmark, setBulkDefaultLandmark] = useState('');
   const [bulkBusy, setBulkBusy] = useState(false);
   const [bulkPreview, setBulkPreview] = useState<{
     stats: {
@@ -1892,30 +1892,30 @@ export function PlatformDirectoryHostelsWorkspace() {
 
           <div className="mt-4 grid gap-3 sm:grid-cols-3">
             <div>
-              <label className="text-xs font-medium text-slate-700 dark:text-slate-300">Default City</label>
+              <label className="text-xs font-medium text-slate-700 dark:text-slate-300">Fallback City (Optional)</label>
               <input
                 className={inputClass}
                 value={bulkDefaultCity}
                 onChange={(e) => setBulkDefaultCity(e.target.value)}
-                placeholder="e.g. Guntur or Hyderabad"
+                placeholder="Auto-detected from CSV / GPS"
               />
             </div>
             <div>
-              <label className="text-xs font-medium text-slate-700 dark:text-slate-300">Default Area / Locality</label>
+              <label className="text-xs font-medium text-slate-700 dark:text-slate-300">Fallback Locality (Optional)</label>
               <input
                 className={inputClass}
                 value={bulkDefaultLocality}
                 onChange={(e) => setBulkDefaultLocality(e.target.value)}
-                placeholder="e.g. Vadlamudi or Madhapur"
+                placeholder="Auto-detected from CSV / GPS"
               />
             </div>
             <div>
-              <label className="text-xs font-medium text-slate-700 dark:text-slate-300">College / Campus Tag</label>
+              <label className="text-xs font-medium text-slate-700 dark:text-slate-300">Extra College Tag (Optional)</label>
               <input
                 className={inputClass}
                 value={bulkDefaultLandmark}
                 onChange={(e) => setBulkDefaultLandmark(e.target.value)}
-                placeholder="e.g. Vignan University"
+                placeholder="Auto-tagged when matched"
               />
             </div>
           </div>
@@ -1923,19 +1923,30 @@ export function PlatformDirectoryHostelsWorkspace() {
           <div className="mt-3">
             <div className="flex items-center justify-between gap-2">
               <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                CSV Content (headers: name, address, city, locality, latitude, longitude, category)
+                CSV Content (supports multi-file upload; auto-detects AP/TS city, area &amp; colleges)
               </label>
               <label className="cursor-pointer rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200">
-                Choose .csv File
+                Choose .csv File(s)
                 <input
                   type="file"
                   accept=".csv,text/csv"
+                  multiple
                   className="hidden"
                   onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    if (!file) return;
-                    void file.text().then((txt) => {
-                      setBulkCsvText(txt);
+                    const files = Array.from(e.target.files ?? []);
+                    if (files.length === 0) return;
+                    void Promise.all(files.map((f) => f.text())).then((texts) => {
+                      const cleaned = texts
+                        .map((t) => t.replace(/^\uFEFF/, '').trim())
+                        .filter(Boolean);
+                      if (cleaned.length === 0) return;
+                      const firstLines = cleaned[0].split(/\r?\n/);
+                      const header = firstLines[0] || '';
+                      const bodyRows = cleaned.flatMap((block, idx) => {
+                        const lines = block.split(/\r?\n/).filter((l) => l.trim().length > 0);
+                        return idx === 0 ? lines : lines.slice(1);
+                      });
+                      setBulkCsvText([header, ...bodyRows.slice(1)].join('\n'));
                       setBulkPreview(null);
                     });
                   }}

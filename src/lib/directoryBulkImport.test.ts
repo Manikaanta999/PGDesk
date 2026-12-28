@@ -41,6 +41,32 @@ test('buildCleanedDirectoryImportPreview parses scraper CSV, filters junk & clos
   assert.equal(preview.accepted[1].genderType, 'GIRLS');
 });
 
+test('buildCleanedDirectoryImportPreview auto-detects AP/TS city, locality, and college hubs with zero manual inputs', () => {
+  const csvText = [
+    'name,address,latitude,longitude,category',
+    '"Sai Luxury Mens PG","Main Rd, Kukatpally Phase 3",17.4849,78.4138,"Boys hostel"',
+    '"Narasimha Student Hostel","Opp Engineering Gate, Vadlamudi, Andhra Pradesh",16.2330,80.5498,"Student hostel"',
+    '"Ocean View Ladies PG","Rushikonda Beach Rd, Visakhapatnam 530045",17.7825,83.3851,"Girls hostel"',
+  ].join('\n');
+
+  const preview = buildCleanedDirectoryImportPreview({
+    csvText,
+    existingProperties: [],
+  });
+
+  assert.equal(preview.stats.acceptedCount, 3);
+  assert.equal(preview.accepted[0].city, 'Hyderabad');
+  assert.equal(preview.accepted[0].locality, 'Kukatpally');
+  assert.equal(preview.accepted[0].nearbyLandmarks.includes('JNTUH Kukatpally'), true);
+
+  assert.equal(preview.accepted[1].city, 'Guntur');
+  assert.equal(preview.accepted[1].locality, 'Vadlamudi');
+  assert.equal(preview.accepted[1].nearbyLandmarks.includes('Vignan University (Vadlamudi)'), true);
+
+  assert.equal(preview.accepted[2].city, 'Visakhapatnam');
+  assert.equal(preview.accepted[2].nearbyLandmarks.includes('GITAM University (Rushikonda)'), true);
+});
+
 test('sortPublicListings ranks configured/claimed hostels above unclaimed directory stubs under recommended and rating sorts', () => {
   const softwareBadges = computeSoftwareBadges({
     accountTier: 'LISTING_AND_SOFTWARE',

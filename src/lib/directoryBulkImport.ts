@@ -1,4 +1,8 @@
-import { haversineDistanceKm } from './geoRanking.ts';
+import {
+  haversineDistanceKm,
+  INDIA_AREA_COORDINATES,
+  INDIA_CITY_COORDINATES,
+} from './geoRanking.ts';
 
 export type InferredGenderType = 'BOYS' | 'GIRLS' | 'COED';
 
@@ -207,33 +211,177 @@ export function normalizeHostelDedupeName(name: string): string {
     .trim();
 }
 
-function deriveCityAndLocalityFromAddress(
-  rawAddress: string,
-  explicitCity: string,
-  explicitLocality: string,
-  defaultCity: string,
-  defaultLocality: string
-): { city: string; locality: string } {
-  const parts = String(rawAddress || '')
+const CAMPUS_LANDMARK_RULES: ReadonlyArray<{
+  pattern: RegExp;
+  landmark: string;
+  cityHint: string;
+}> = [
+  { pattern: /\b(vignan|vadlamudi)\b/i, landmark: 'Vignan University (Vadlamudi)', cityHint: 'Guntur' },
+  { pattern: /\b(kl university|klef|vaddeswaram)\b/i, landmark: 'KL University (Vaddeswaram)', cityHint: 'Guntur' },
+  { pattern: /\b(srm\s*ap|srm university\s*ap)\b/i, landmark: 'SRM University AP', cityHint: 'Vijayawada' },
+  { pattern: /\b(vit\s*-?\s*ap|amaravati)\b/i, landmark: 'VIT-AP University', cityHint: 'Vijayawada' },
+  { pattern: /\b(nagarjuna nagar|anu\b|nambur)\b/i, landmark: 'Acharya Nagarjuna University', cityHint: 'Guntur' },
+  { pattern: /\b(rvr\s*&?\s*jc|chowdavaram)\b/i, landmark: 'RVR & JC College', cityHint: 'Guntur' },
+  { pattern: /\b(vr siddhartha|kanuru|poranki)\b/i, landmark: 'VR Siddhartha (Kanuru)', cityHint: 'Vijayawada' },
+  { pattern: /\b(gitam|rushikonda)\b/i, landmark: 'GITAM University (Rushikonda)', cityHint: 'Visakhapatnam' },
+  { pattern: /\b(sv university|svu\b|tirupati)\b/i, landmark: 'SV University (Tirupati)', cityHint: 'Tirupati' },
+  { pattern: /\b(jntuk|kakinada|surampalem)\b/i, landmark: 'JNTUK Kakinada', cityHint: 'Kakinada' },
+  { pattern: /\b(srkr|bhimavaram)\b/i, landmark: 'SRKR Engineering College', cityHint: 'Bhimavaram' },
+  { pattern: /\b(jntuh|kukatpally|kphb)\b/i, landmark: 'JNTUH Kukatpally', cityHint: 'Hyderabad' },
+  { pattern: /\b(malla reddy|maisammaguda|kompally)\b/i, landmark: 'Malla Reddy Campus (Maisammaguda)', cityHint: 'Hyderabad' },
+  { pattern: /\b(anurag|sreenidhi|ghatkesar)\b/i, landmark: 'Ghatkesar Tech Campuses', cityHint: 'Hyderabad' },
+  { pattern: /\b(cbit|mgit|gandipet|narsingi)\b/i, landmark: 'CBIT / MGIT (Gandipet)', cityHint: 'Hyderabad' },
+  { pattern: /\b(nit warangal|kazipet|hanamkonda)\b/i, landmark: 'NIT Warangal (Kazipet)', cityHint: 'Warangal' },
+  { pattern: /\b(bits pilani|shamirpet)\b/i, landmark: 'BITS Pilani Hyderabad', cityHint: 'Hyderabad' },
+  { pattern: /\b(iit hyderabad|kandi|sangareddy)\b/i, landmark: 'IIT Hyderabad (Kandi)', cityHint: 'Hyderabad' },
+];
+
+const PARENT_CITY_BY_AREA: Record<string, string> = {
+  vadlamudi: 'Guntur',
+  vignan: 'Guntur',
+  vaddeswaram: 'Guntur',
+  brodipet: 'Guntur',
+  arundelpet: 'Guntur',
+  lakshmipuram: 'Guntur',
+  vidyanagar: 'Guntur',
+  pattabhipuram: 'Guntur',
+  namburu: 'Guntur',
+  'benz circle': 'Vijayawada',
+  patamata: 'Vijayawada',
+  gunadala: 'Vijayawada',
+  poranki: 'Vijayawada',
+  kanuru: 'Vijayawada',
+  gollapudi: 'Vijayawada',
+  madhurawada: 'Visakhapatnam',
+  rushikonda: 'Visakhapatnam',
+  gitam: 'Visakhapatnam',
+  'mvp colony': 'Visakhapatnam',
+  gajuwaka: 'Visakhapatnam',
+  madhapur: 'Hyderabad',
+  'hitec city': 'Hyderabad',
+  gachibowli: 'Hyderabad',
+  kondapur: 'Hyderabad',
+  kukatpally: 'Hyderabad',
+  kphb: 'Hyderabad',
+  miyapur: 'Hyderabad',
+  bachupally: 'Hyderabad',
+  nizampet: 'Hyderabad',
+  ameerpet: 'Hyderabad',
+  dilsukhnagar: 'Hyderabad',
+  'lb nagar': 'Hyderabad',
+  uppal: 'Hyderabad',
+  secunderabad: 'Hyderabad',
+  kompally: 'Hyderabad',
+  ghatkesar: 'Hyderabad',
+  kazipet: 'Warangal',
+  hanamkonda: 'Warangal',
+  'nit warangal': 'Warangal',
+};
+
+function toTitleLabel(value: string): string {
+  return value.replace(/\b[a-z]/g, (ch) => ch.toUpperCase());
+}
+
+function detectLocationFromTextAndCoords(params: {
+  name: string;
+  address: string;
+  queryHint: string;
+  explicitCity: string;
+  explicitLocality: string;
+  latitude: number | null;
+  longitude: number | null;
+  defaultCity: string;
+  defaultLocality: string;
+}): { city: string; locality: string; autoLandmarks: string[] } {
+  const haystack = `${params.name} ${params.address} ${params.queryHint}`.toLowerCase();
+  const autoLandmarks: string[] = [];
+
+  for (const rule of CAMPUS_LANDMARK_RULES) {
+    if (rule.pattern.test(haystack)) {
+      autoLandmarks.push(rule.landmark);
+    }
+  }
+
+  let detectedArea = '';
+  const areaKeys = Object.keys(INDIA_AREA_COORDINATES).sort((a, b) => b.length - a.length);
+  for (const areaKey of areaKeys) {
+    if (haystack.includes(areaKey)) {
+      detectedArea = areaKey;
+      break;
+    }
+  }
+
+  let detectedCity = params.explicitCity.trim();
+  if (!detectedCity) {
+    const cityKeys = Object.keys(INDIA_CITY_COORDINATES).sort((a, b) => b.length - a.length);
+    for (const cKey of cityKeys) {
+      if (haystack.includes(cKey)) {
+        detectedCity = cKey === 'vizag' ? 'Visakhapatnam' : toTitleLabel(cKey);
+        break;
+      }
+    }
+  }
+
+  if (!detectedCity && detectedArea && PARENT_CITY_BY_AREA[detectedArea]) {
+    detectedCity = PARENT_CITY_BY_AREA[detectedArea];
+  }
+
+  // Fallback to exact GPS coordinates if CSV address didn't mention city/area clearly
+  if ((!detectedArea || !detectedCity) && params.latitude !== null && params.longitude !== null) {
+    if (!detectedArea) {
+      let bestArea = '';
+      let bestDist = 20;
+      for (const [key, pt] of Object.entries(INDIA_AREA_COORDINATES)) {
+        const d = haversineDistanceKm(params.latitude, params.longitude, pt.latitude, pt.longitude);
+        if (d < bestDist) {
+          bestDist = d;
+          bestArea = key;
+        }
+      }
+      if (bestArea) {
+        detectedArea = bestArea;
+        if (!detectedCity && PARENT_CITY_BY_AREA[bestArea]) {
+          detectedCity = PARENT_CITY_BY_AREA[bestArea];
+        }
+      }
+    }
+
+    if (!detectedCity) {
+      let bestCity = '';
+      let bestDist = 75;
+      for (const [key, pt] of Object.entries(INDIA_CITY_COORDINATES)) {
+        const d = haversineDistanceKm(params.latitude, params.longitude, pt.latitude, pt.longitude);
+        if (d < bestDist) {
+          bestDist = d;
+          bestCity = key === 'vizag' ? 'Visakhapatnam' : toTitleLabel(key);
+        }
+      }
+      if (bestCity) detectedCity = bestCity;
+    }
+  }
+
+  const parts = String(params.address || '')
     .split(',')
     .map((p) => p.trim())
     .filter((p) => p.length > 0 && !/^(india|andhra pradesh|telangana|ap|ts|\d{6})$/i.test(p));
 
   const city =
-    explicitCity ||
+    detectedCity ||
     (parts.length >= 2 ? parts[parts.length - 1].replace(/\s*\d{6}$/, '').trim() : '') ||
-    defaultCity.trim() ||
-    'Guntur';
+    params.defaultCity.trim() ||
+    'Andhra Pradesh & Telangana';
 
   const locality =
-    explicitLocality ||
+    params.explicitLocality.trim() ||
+    (detectedArea ? toTitleLabel(detectedArea) : '') ||
     (parts.length >= 3 ? parts[parts.length - 2] : parts.length >= 1 ? parts[0] : '') ||
-    defaultLocality.trim() ||
+    params.defaultLocality.trim() ||
     city;
 
   return {
     city: city.slice(0, 80),
     locality: locality.slice(0, 80),
+    autoLandmarks,
   };
 }
 
@@ -310,15 +458,9 @@ export function buildCleanedDirectoryImportPreview(params: {
     const address =
       getNormalizedField(row, ['address', 'fullAddress', 'street', 'formattedAddress']) ||
       [params.defaultLocality, params.defaultCity].filter(Boolean).join(', ');
+    const queryHint = getNormalizedField(row, ['query', 'keyword', 'searchQuery', 'search_term']);
     const explicitCity = getNormalizedField(row, ['city', 'town', 'district']);
     const explicitLocality = getNormalizedField(row, ['locality', 'neighborhood', 'area', 'sublocality']);
-    const { city, locality } = deriveCityAndLocalityFromAddress(
-      address,
-      explicitCity,
-      explicitLocality,
-      params.defaultCity || '',
-      params.defaultLocality || ''
-    );
 
     const urlCoords = extractCoordsFromMapsUrl(
       getNormalizedField(row, ['url', 'googleMapsUrl', 'mapsUrl', 'link'])
@@ -327,6 +469,18 @@ export function buildCleanedDirectoryImportPreview(params: {
       parseCoord(getNormalizedField(row, ['latitude', 'lat']), -90, 90) ?? urlCoords.lat;
     const longitude =
       parseCoord(getNormalizedField(row, ['longitude', 'lng', 'lon']), -180, 180) ?? urlCoords.lng;
+
+    const { city, locality, autoLandmarks } = detectLocationFromTextAndCoords({
+      name,
+      address,
+      queryHint,
+      explicitCity,
+      explicitLocality,
+      latitude,
+      longitude,
+      defaultCity: params.defaultCity || '',
+      defaultLocality: params.defaultLocality || '',
+    });
 
     const explicitGender = getNormalizedField(row, ['genderType', 'gender']);
     const genderType = inferHostelGenderFromText(name, rawCategory, explicitGender);
@@ -380,6 +534,7 @@ export function buildCleanedDirectoryImportPreview(params: {
             .split(/[,;|]/)
             .map((s) => s.trim())
             .filter(Boolean),
+          ...autoLandmarks,
           ...(params.defaultLandmark ? [params.defaultLandmark.trim()] : []),
           ...(locality && locality.toLowerCase() !== city.toLowerCase() ? [locality] : []),
         ].filter(Boolean)
