@@ -106,7 +106,11 @@ export function HeroDeviceShowcase({
           <div className="hidden w-36 shrink-0 flex-col justify-between bg-[#081526] p-3 text-white sm:flex">
             <div>
               <div className="mb-4 px-1">
-                <PgMantraaLogo variant="icon-only" size="sm" />
+                <img
+                  src="/images/brand/emblem-dark.webp"
+                  alt="PGMantra"
+                  className="h-8 w-8 object-contain"
+                />
               </div>
               <nav aria-label="Dashboard preview navigation" className="space-y-1 text-[11px] font-medium">
                 {(
@@ -355,7 +359,7 @@ export function HeroDeviceShowcase({
         <div className="overflow-hidden rounded-[22px] bg-gradient-to-b from-white to-[#ECF7F2] p-3 text-slate-900 dark:from-[#0C182D] dark:to-[#07111E] dark:text-white">
           <div className="mx-auto mb-2 h-1 w-10 rounded-full bg-slate-300 dark:bg-slate-700" />
           <div className="flex flex-col items-center text-center">
-            <PgMantraaLogo variant="icon-only" size="sm" />
+            <PgMantraaLogo shape="circle" size="md" />
             <p className="mt-1.5 font-display text-xs font-extrabold">
               {role === 'STUDENT' ? 'Hello, Student!' : 'Hello, Owner!'}
             </p>

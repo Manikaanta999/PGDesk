@@ -360,7 +360,7 @@ export function LoginPage() {
 
         <div className="pg-card-static mt-4 p-7 sm:p-8">
           <div className="mb-4 flex justify-center">
-            <PgMantraaLogo variant="full" size="lg" showTagline />
+            <PgMantraaLogo shape="circle" size="xl" />
           </div>
           {authError && (
             <div
