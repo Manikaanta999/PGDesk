@@ -16,6 +16,7 @@ import {
   ShieldAlert,
   Star,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import { ExactLocationPinField } from '../properties/ExactLocationPinField';
@@ -210,6 +211,25 @@ export function PlatformDirectoryHostelsWorkspace() {
   const [sendingActivation, setSendingActivation] = useState(false);
   const [generatedLink, setGeneratedLink] = useState<string | null>(null);
 
+  // Bulk CSV / JSON Importer Modal
+  const [bulkImportOpen, setBulkImportOpen] = useState(false);
+  const [bulkCsvText, setBulkCsvText] = useState('');
+  const [bulkDefaultCity, setBulkDefaultCity] = useState('Guntur');
+  const [bulkDefaultLocality, setBulkDefaultLocality] = useState('Vadlamudi');
+  const [bulkDefaultLandmark, setBulkDefaultLandmark] = useState('Vignan University');
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkPreview, setBulkPreview] = useState<{
+    stats: {
+      acceptedCount: number;
+      junkFilteredCount: number;
+      closedFilteredCount: number;
+      duplicateInBatchCount: number;
+      duplicateInDbCount: number;
+      invalidCount: number;
+    };
+    accepted: Array<{ name: string; locality: string; city: string; genderType: string }>;
+  } | null>(null);
+
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
@@ -232,6 +252,55 @@ export function PlatformDirectoryHostelsWorkspace() {
       setLoading(false);
     }
   }, []);
+
+  const handleBulkPreviewOrImport = async (dryRun: boolean) => {
+    if (!bulkCsvText.trim() || bulkBusy) {
+      showToast('Paste or upload a CSV file first.', 'error');
+      return;
+    }
+    setBulkBusy(true);
+    try {
+      const res = await apiFetch<{
+        dryRun: boolean;
+        insertedCount?: number;
+        message?: string;
+        stats: {
+          acceptedCount: number;
+          junkFilteredCount: number;
+          closedFilteredCount: number;
+          duplicateInBatchCount: number;
+          duplicateInDbCount: number;
+          invalidCount: number;
+        };
+        accepted?: Array<{ name: string; locality: string; city: string; genderType: string }>;
+      }>('/api/platform/directory-hostels/import', {
+        method: 'POST',
+        body: JSON.stringify({
+          csvText: bulkCsvText,
+          defaultCity: bulkDefaultCity.trim() || undefined,
+          defaultLocality: bulkDefaultLocality.trim() || undefined,
+          defaultLandmark: bulkDefaultLandmark.trim() || undefined,
+          dryRun,
+        }),
+      });
+      if (dryRun) {
+        setBulkPreview({
+          stats: res.stats,
+          accepted: res.accepted ?? [],
+        });
+      } else {
+        showToast(res.message || `Imported ${res.insertedCount ?? 0} hostels cleanly.`);
+        setBulkImportOpen(false);
+        setBulkCsvText('');
+        setBulkPreview(null);
+        await loadData();
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Bulk import failed', 'error');
+    } finally {
+      setBulkBusy(false);
+    }
+  };
 
   const handleModerateReview = async (reviewId: number, action: 'APPROVE' | 'HIDE') => {
     try {
@@ -649,14 +718,27 @@ export function PlatformDirectoryHostelsWorkspace() {
             until you send a handover activation link.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => setCreateOpen(true)}
-          className="inline-flex min-h-[42px] shrink-0 items-center justify-center gap-2 rounded-xl bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B]"
-        >
-          <Plus className="h-4 w-4" />
-          <span>Add Area Hostel</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setBulkPreview(null);
+              setBulkImportOpen(true);
+            }}
+            className="inline-flex min-h-[42px] shrink-0 items-center justify-center gap-2 rounded-xl border border-[#065F46]/40 bg-white px-4 py-2 text-xs font-semibold text-[#065F46] hover:bg-emerald-50 dark:border-emerald-700/60 dark:bg-slate-900 dark:text-emerald-300"
+          >
+            <Upload className="h-4 w-4" />
+            <span>Bulk CSV Import</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setCreateOpen(true)}
+            className="inline-flex min-h-[42px] shrink-0 items-center justify-center gap-2 rounded-xl bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B]"
+          >
+            <Plus className="h-4 w-4" />
+            <span>Add Area Hostel</span>
+          </button>
+        </div>
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -759,11 +841,17 @@ export function PlatformDirectoryHostelsWorkspace() {
                 >
                   <div>
                     <div className="flex items-start gap-3">
-                      <img
-                        src={coverPhotoSrc}
-                        alt={h.name}
-                        className="h-14 w-14 shrink-0 rounded-xl border border-slate-200 object-cover dark:border-slate-700"
-                      />
+                      {realPhotoCount > 0 ? (
+                        <img
+                          src={coverPhotoSrc}
+                          alt={h.name}
+                          className="h-14 w-14 shrink-0 rounded-xl border border-slate-200 object-cover dark:border-slate-700"
+                        />
+                      ) : (
+                        <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-100 text-emerald-700 dark:border-slate-700 dark:bg-slate-800 dark:text-emerald-300">
+                          <MapPin className="h-5 w-5" />
+                        </div>
+                      )}
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <div>
@@ -1773,6 +1861,138 @@ export function PlatformDirectoryHostelsWorkspace() {
             </button>
           </div>
         </form>
+        </div>
+      </AccessibleModal>
+
+      {/* Bulk CSV / Scraper-Kit Import Modal */}
+      <AccessibleModal
+        open={bulkImportOpen}
+        onClose={() => !bulkBusy && setBulkImportOpen(false)}
+        ariaLabel="Bulk Import Area Hostels from CSV"
+      >
+        <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h3 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+                Bulk CSV Hostel Import (Lean Location-Only Mode)
+              </h3>
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                Upload a CSV exported from google-maps-scraper-kit or spreadsheet. Non-hostel entries (Hotels/OYO/Lodges), closed places, and duplicates are automatically stripped — saving zero fake photos.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => !bulkBusy && setBulkImportOpen(false)}
+              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800"
+              aria-label="Close bulk import modal"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          <div className="mt-4 grid gap-3 sm:grid-cols-3">
+            <div>
+              <label className="text-xs font-medium text-slate-700 dark:text-slate-300">Default City</label>
+              <input
+                className={inputClass}
+                value={bulkDefaultCity}
+                onChange={(e) => setBulkDefaultCity(e.target.value)}
+                placeholder="e.g. Guntur or Hyderabad"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-slate-700 dark:text-slate-300">Default Area / Locality</label>
+              <input
+                className={inputClass}
+                value={bulkDefaultLocality}
+                onChange={(e) => setBulkDefaultLocality(e.target.value)}
+                placeholder="e.g. Vadlamudi or Madhapur"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-slate-700 dark:text-slate-300">College / Campus Tag</label>
+              <input
+                className={inputClass}
+                value={bulkDefaultLandmark}
+                onChange={(e) => setBulkDefaultLandmark(e.target.value)}
+                placeholder="e.g. Vignan University"
+              />
+            </div>
+          </div>
+
+          <div className="mt-3">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                CSV Content (headers: name, address, city, locality, latitude, longitude, category)
+              </label>
+              <label className="cursor-pointer rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200">
+                Choose .csv File
+                <input
+                  type="file"
+                  accept=".csv,text/csv"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    void file.text().then((txt) => {
+                      setBulkCsvText(txt);
+                      setBulkPreview(null);
+                    });
+                  }}
+                />
+              </label>
+            </div>
+            <textarea
+              rows={7}
+              value={bulkCsvText}
+              onChange={(e) => {
+                setBulkCsvText(e.target.value);
+                setBulkPreview(null);
+              }}
+              placeholder={'name,address,city,locality,latitude,longitude,category\nSri Venkateswara Boys Hostel,"Opp Vignan Gate, Vadlamudi",Guntur,Vadlamudi,16.2335,80.5509,Boys Hostel'}
+              className={`${inputClass} mt-1.5 font-mono text-[11px]`}
+            />
+          </div>
+
+          {bulkPreview && (
+            <div className="mt-4 rounded-xl border border-emerald-500/30 bg-emerald-50/70 p-3.5 text-xs dark:border-emerald-800/50 dark:bg-emerald-950/30">
+              <div className="flex flex-wrap gap-3 font-semibold text-slate-800 dark:text-slate-100">
+                <span className="text-emerald-700 dark:text-emerald-300">Ready to Import: {bulkPreview.stats.acceptedCount}</span>
+                <span className="text-amber-700 dark:text-amber-300">Junk Filtered: {bulkPreview.stats.junkFilteredCount + bulkPreview.stats.closedFilteredCount}</span>
+                <span className="text-slate-600 dark:text-slate-300">
+                  Duplicates Skipped: {bulkPreview.stats.duplicateInBatchCount + bulkPreview.stats.duplicateInDbCount}
+                </span>
+              </div>
+              {bulkPreview.accepted.length > 0 && (
+                <ul className="mt-2 max-h-28 space-y-1 overflow-y-auto text-[11px] text-slate-700 dark:text-slate-300">
+                  {bulkPreview.accepted.slice(0, 12).map((row, idx) => (
+                    <li key={idx}>
+                      • {row.name} ({row.genderType}) — {row.locality}, {row.city}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+
+          <div className="mt-5 flex flex-wrap justify-end gap-2">
+            <button
+              type="button"
+              disabled={bulkBusy || !bulkCsvText.trim()}
+              onClick={() => void handleBulkPreviewOrImport(true)}
+              className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200"
+            >
+              {bulkBusy ? 'Checking...' : 'Preview Clean Filter'}
+            </button>
+            <button
+              type="button"
+              disabled={bulkBusy || !bulkCsvText.trim()}
+              onClick={() => void handleBulkPreviewOrImport(false)}
+              className="rounded-xl bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-50"
+            >
+              {bulkBusy ? 'Importing...' : 'Import Clean Location Hostels'}
+            </button>
+          </div>
         </div>
       </AccessibleModal>
     </div>

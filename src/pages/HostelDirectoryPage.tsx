@@ -810,14 +810,36 @@ export function HostelDirectoryPage() {
             <div className="mt-5 grid gap-6 md:grid-cols-2 lg:grid-cols-3">
               {listings.map((pg, idx) => (
                 <article key={pg.id} className="pg-card flex flex-col overflow-hidden">
-                  <div className="aspect-16/9 w-full overflow-hidden bg-slate-100 dark:bg-slate-800">
-                    <ImageWithFallback
-                      src={resolveHostelPhotoSrc(pg.photos[0], idx)}
-                      alt={`${pg.name} in ${pg.locality}, ${pg.city}`}
-                      className="h-full w-full object-cover"
-                      fallbackTitle={pg.name}
-                    />
-                  </div>
+                  {pg.isOwnerConfigured === false && pg.photos.length === 0 ? (
+                    <div className="flex aspect-16/9 w-full flex-col justify-between border-b border-slate-200/70 bg-gradient-to-br from-slate-100/90 via-slate-50 to-emerald-50/50 p-4 dark:border-slate-800 dark:from-slate-900 dark:via-slate-900/95 dark:to-emerald-950/30">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 rounded-full bg-white/85 px-2.5 py-1 text-[11px] font-semibold text-slate-700 shadow-xs dark:bg-slate-800/90 dark:text-slate-200">
+                          <MapPin className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
+                          Location Listed
+                        </span>
+                        <span className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold text-amber-800 dark:text-amber-300">
+                          No Photos Uploaded
+                        </span>
+                      </div>
+                      <div>
+                        <p className="font-display text-base font-bold text-slate-800 line-clamp-1 dark:text-slate-100">
+                          {pg.locality}, {pg.city}
+                        </p>
+                        <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                          Photos &amp; exact sharing tariffs unlock once the hostel owner claims this listing.
+                        </p>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="aspect-16/9 w-full overflow-hidden bg-slate-100 dark:bg-slate-800">
+                      <ImageWithFallback
+                        src={resolveHostelPhotoSrc(pg.photos[0], idx)}
+                        alt={`${pg.name} in ${pg.locality}, ${pg.city}`}
+                        className="h-full w-full object-cover"
+                        fallbackTitle={pg.name}
+                      />
+                    </div>
+                  )}
                   <div className="flex flex-1 flex-col justify-between p-5">
                     <div>
                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold">

@@ -152,7 +152,7 @@ export async function queryAllLivePublicHostelsForSeo(): Promise<LiveSeoHostelRe
             eq(schema.properties.organizationId, schema.organizations.id)
           )
           .where(buildVisiblePropertiesWhere(demoEnabled))
-          .limit(300);
+          .limit(2500);
 
         if (rawProps.length === 0) return [];
         const propIds = rawProps.map((r) => r.property.id);
@@ -297,7 +297,11 @@ export async function queryAllLivePublicHostelsForSeo(): Promise<LiveSeoHostelRe
 
 export async function queryPublicPropertiesForSitemap(): Promise<SitemapPropertyEntry[]> {
   const hostels = await queryAllLivePublicHostelsForSeo();
-  return hostels.map((h) => ({ slug: h.slug, updatedAt: h.updatedAt }));
+  // Exclude thin unconfigured directory stubs from /pg/ sitemap URLs so Google's crawl budget
+  // concentrates on claimed/configured hostels and rich /hostels/:location hub pages.
+  return hostels
+    .filter((h) => h.isOwnerConfigured)
+    .map((h) => ({ slug: h.slug, updatedAt: h.updatedAt }));
 }
 
 export async function queryPublicHubSlugsForSitemap(): Promise<string[]> {
@@ -325,6 +329,12 @@ export async function queryPublicPropertySummariesForLlms(): Promise<LlmsPropert
   }));
 }
 
+function compareHubListings(a: LiveSeoHostelRecord, b: LiveSeoHostelRecord): number {
+  const tierDiff = (b.isOwnerConfigured ? 1 : 0) - (a.isOwnerConfigured ? 1 : 0);
+  if (tierDiff !== 0) return tierDiff;
+  return compareRatedThenAlphabetical(a, b);
+}
+
 function filterHostelsForHub(
   hostels: readonly LiveSeoHostelRecord[],
   hubSlug?: string
@@ -334,7 +344,7 @@ function filterHostelsForHub(
 } {
   if (!hubSlug) {
     return {
-      matched: [...hostels].sort(compareRatedThenAlphabetical),
+      matched: [...hostels].sort(compareHubListings),
       matchedHubLabel: null,
     };
   }
@@ -349,7 +359,7 @@ function filterHostelsForHub(
   });
 
   return {
-    matched: [...dbMatch.results].sort(compareRatedThenAlphabetical),
+    matched: [...dbMatch.results].sort(compareHubListings),
     matchedHubLabel: autoHub?.label ?? null,
   };
 }
@@ -438,21 +448,27 @@ function buildDirectorySsrHtml(params: {
 }): string {
   const cards = params.hostels
     .map((h) => {
-      const bedsText = formatPublicBedAvailability({
-        vacantBeds: h.vacantBeds,
-        totalBeds: h.totalBeds,
-        vacantBedsIsTenPlus: h.vacantBedsIsTenPlus,
-        isSoftwarePowered: h.isSoftwarePowered,
-        style: 'card',
-      });
+      const bedsText = h.isOwnerConfigured
+        ? formatPublicBedAvailability({
+            vacantBeds: h.vacantBeds,
+            totalBeds: h.totalBeds,
+            vacantBedsIsTenPlus: h.vacantBedsIsTenPlus,
+            isSoftwarePowered: h.isSoftwarePowered,
+            style: 'card',
+          })
+        : 'Directory Location Listed';
       const rentText =
-        typeof h.minRent === 'number' && h.minRent > 0
+        h.isOwnerConfigured && typeof h.minRent === 'number' && h.minRent > 0
           ? `Starting ₹${h.minRent.toLocaleString('en-IN')}/month`
-          : 'Call for monthly tariff';
+          : h.isOwnerConfigured
+            ? 'Call for monthly tariff'
+            : 'Photos & rent pending owner setup';
       const ratingText =
         h.reviewCount > 0 && h.averageRating
           ? `Rating ${h.averageRating.toFixed(1)}/5 (${h.reviewCount} reviews)`
-          : 'Verified Listing';
+          : h.isOwnerConfigured
+            ? 'Verified Listing'
+            : 'Reference Entry';
       return `<article>
   <h2><a href="/pg/${encodeURIComponent(h.slug)}">${escapeSeoHtml(h.name)}</a></h2>
   <p>${escapeSeoHtml(formatGenderTitle(h.genderType))} in ${escapeSeoHtml(h.locality)}, ${escapeSeoHtml(h.city)} · ${escapeSeoHtml(bedsText)} · ${escapeSeoHtml(rentText)} · ${escapeSeoHtml(ratingText)}</p>
@@ -659,6 +675,9 @@ export async function resolveDynamicPublicRouteSeo(
       ogType: 'website',
       lang: 'en',
       ogImageUrl: prop.photos[0],
+      robotsMeta: prop.isOwnerConfigured
+        ? undefined
+        : 'noindex, follow',
     },
     jsonLd: [
       buildPropertyLodgingJsonLd({

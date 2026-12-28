@@ -496,29 +496,56 @@ export function PublicListingPage() {
           </section>
         )}
 
-        {/* Photo Gallery */}
-        <div className="mt-6 grid gap-4 md:grid-cols-4">
-          <div className="aspect-16/10 overflow-hidden rounded-xl border border-slate-200 md:col-span-2 md:row-span-2 md:aspect-auto dark:border-slate-800">
-            <ImageWithFallback
-              src={resolveHostelPhotoSrc(property.photos[0], 0)}
-              alt={`${property.name} main view`}
-              className="h-full w-full object-cover"
-              fallbackTitle={property.name}
-            />
+        {/* Photo Gallery — Unclaimed location stubs show no generic stock room photos */}
+        {property.isOwnerConfigured === false && property.photos.length === 0 ? (
+          <div className="mt-6 rounded-2xl border border-slate-200/80 bg-gradient-to-br from-slate-50 via-white to-emerald-50/40 p-6 dark:border-slate-800 dark:from-slate-900/90 dark:via-slate-900 dark:to-emerald-950/25">
+            <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+              <div className="flex items-start gap-3">
+                <span className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-emerald-500/10 text-emerald-700 dark:text-emerald-300">
+                  <MapPin className="h-5 w-5" />
+                </span>
+                <div>
+                  <p className="font-display text-base font-bold text-slate-900 dark:text-white">
+                    Directory Location Reference · {property.locality}, {property.city}
+                  </p>
+                  <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                    Owner has not activated their PGMantra listing yet, so room photos, exact monthly tariffs, and WhatsApp direct enquiries are not live here yet.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setClaimOpen(true)}
+                className="inline-flex min-h-[40px] shrink-0 items-center justify-center rounded-xl bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B]"
+              >
+                Owner? Claim &amp; Add Photos
+              </button>
+            </div>
           </div>
-          {property.photos.slice(1, 5).map((photo, idx) => (
-            <div
-              key={idx}
-              className="aspect-4/3 overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800"
-            >
+        ) : (
+          <div className="mt-6 grid gap-4 md:grid-cols-4">
+            <div className="aspect-16/10 overflow-hidden rounded-xl border border-slate-200 md:col-span-2 md:row-span-2 md:aspect-auto dark:border-slate-800">
               <ImageWithFallback
-                src={resolveHostelPhotoSrc(photo, idx + 1)}
-                alt={`${property.name} room ${idx + 1}`}
+                src={resolveHostelPhotoSrc(property.photos[0], 0)}
+                alt={`${property.name} main view`}
                 className="h-full w-full object-cover"
+                fallbackTitle={property.name}
               />
             </div>
-          ))}
-        </div>
+            {property.photos.slice(1, 5).map((photo, idx) => (
+              <div
+                key={idx}
+                className="aspect-4/3 overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800"
+              >
+                <ImageWithFallback
+                  src={resolveHostelPhotoSrc(photo, idx + 1)}
+                  alt={`${property.name} room ${idx + 1}`}
+                  className="h-full w-full object-cover"
+                />
+              </div>
+            ))}
+          </div>
+        )}
 
         <HostelVideoPlayer
           videos={property.videos ?? []}

@@ -820,22 +820,30 @@ export function sortPublicListings<
     minRent: number;
     softwareFeatures: SoftwareTrustBadges;
     vacantBeds: number;
+    isOwnerConfigured?: boolean;
   },
 >(items: readonly T[], sortMode: DirectorySortMode): T[] {
   const copy = [...items];
   copy.sort((a, b) => {
+    const aConfigured = a.isOwnerConfigured === false ? 0 : 1;
+    const bConfigured = b.isOwnerConfigured === false ? 0 : 1;
+
     if (sortMode === 'nearest') {
       const distA = a.distanceKm ?? Number.POSITIVE_INFINITY;
       const distB = b.distanceKm ?? Number.POSITIVE_INFINITY;
       if (distA !== distB) return distA - distB;
+      if (aConfigured !== bConfigured) return bConfigured - aConfigured;
     } else if (sortMode === 'price_low') {
+      if (aConfigured !== bConfigured) return bConfigured - aConfigured;
       const pA = a.minRent > 0 ? a.minRent : Number.POSITIVE_INFINITY;
       const pB = b.minRent > 0 ? b.minRent : Number.POSITIVE_INFINITY;
       if (pA !== pB) return pA - pB;
+    } else if (aConfigured !== bConfigured) {
+      // For 'recommended' and 'rating', active/claimed PGMantra hostels always appear above unconfigured stubs.
+      return bConfigured - aConfigured;
     }
 
-    // Both default browse ('recommended') and 'rating' sort top-rated -> least-rated, then unrated A-Z;
-    // 'nearest' and 'price_low' use the exact same order as their tie-breaker.
+    // Within configured vs unclaimed tiers, sort top-rated -> least-rated, then unrated A-Z;
     return compareRatedThenAlphabetical(a, b);
   });
   return copy;

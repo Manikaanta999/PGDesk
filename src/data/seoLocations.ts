@@ -38,7 +38,7 @@ export const SEO_LOCATIONS: readonly SeoLocationGuide[] = [
     region: 'Andhra Pradesh',
     priority: 1,
     tagline: 'Boys & Girls PGs + Hostel Management across Brodipet, Arundelpet & University Belts',
-    metaTitle: 'Best Hostels & PGs in Guntur | Hostel Management Software — PGMantra',
+    metaTitle: 'Best Hostels & PGs in Guntur | Compare Locations, Rent & Ratings — PGMantra',
     metaDescription:
       'Find student hostels and PGs near Brodipet, Arundelpet, Vaddeswaram (KL University), Nagarjuna Nagar (ANU), and Vidyanagar in Guntur — or run your Guntur hostel digitally with PGMantra.',
     famousAreas: [
@@ -73,7 +73,7 @@ export const SEO_LOCATIONS: readonly SeoLocationGuide[] = [
     region: 'Andhra Pradesh',
     priority: 1,
     tagline: 'Coaching & Campus PGs across Benz Circle, Patamata, Gunadala & Amaravati Corridor',
-    metaTitle: 'Hostels & PGs in Vijayawada (Benz Circle, Patamata, SRM/VIT-AP) — PGMantra',
+    metaTitle: 'Best Hostels & PGs in Vijayawada (Benz Circle, SRM & VIT-AP) — PGMantra',
     metaDescription:
       'Discover Boys & Girls hostels near Benz Circle, Patamata, Gunadala, Poranki, Mangalagiri (SRM AP) and Amaravati (VIT-AP) in Vijayawada, or manage your hostel digitally on PGMantra.',
     famousAreas: [

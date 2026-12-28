@@ -12,6 +12,7 @@ import {
   extractCoordinatesFromMapUrl,
   extractPlusCode,
 } from '../../lib/geoRanking.ts';
+import { buildCleanedDirectoryImportPreview } from '../../lib/directoryBulkImport.ts';
 import { mergePhotosAndVideos, resolveExternalVideoEmbed } from '../../lib/propertyMedia.ts';
 import {
   buildStorageKey,
@@ -65,6 +66,16 @@ const directoryMediaPresignSchema = z.object({
 
 const directoryMediaConfirmSchema = z.object({
   fileId: z.coerce.number().int().positive(),
+});
+
+const directoryBulkImportSchema = z.object({
+  csvText: z.string().max(1_500_000).optional(),
+  rows: z.array(z.record(z.string(), z.unknown())).max(1000).optional(),
+  defaultCity: z.string().trim().max(80).optional(),
+  defaultLocality: z.string().trim().max(80).optional(),
+  defaultLandmark: z.string().trim().max(120).optional(),
+  dryRun: z.boolean().optional(),
+  skipJunkFilter: z.boolean().optional(),
 });
 
 function resolveDirectoryMediaCategory(
@@ -493,9 +504,7 @@ export function createPlatformDirectoryHostelsRouter(deps: PlatformDirectoryHost
             genderType: data.genderType,
             amenities: Array.from(new Set(data.amenities.map((s) => s.trim()).filter(Boolean))),
             photos: mergePhotosAndVideos(
-              data.photos.filter((u) => !isUploadedFileReference(u) && isSafeExternalPhotoUrl(u)).length > 0
-                ? data.photos.filter((u) => !isUploadedFileReference(u) && isSafeExternalPhotoUrl(u))
-                : [DEFAULT_DIRECTORY_FALLBACK_PHOTO],
+              data.photos.filter((u) => !isUploadedFileReference(u) && isSafeExternalPhotoUrl(u)),
               data.videos.filter((u) => !isUploadedFileReference(u) && resolveExternalVideoEmbed(u) !== null)
             ),
             rules: [],
@@ -549,6 +558,155 @@ export function createPlatformDirectoryHostelsRouter(deps: PlatformDirectoryHost
         actorId: actor.id,
       });
       return res.status(500).json({ error: 'Failed to create directory hostel.' });
+    }
+  });
+
+  router.post('/import', async (req: AuthRequest, res: Response) => {
+    const actor = req.user!;
+    try {
+      const parsed = directoryBulkImportSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res
+          .status(400)
+          .json({ error: parsed.error.issues[0]?.message || 'Invalid bulk import payload.' });
+      }
+      const data = parsed.data;
+      if (!data.csvText?.trim() && (!data.rows || data.rows.length === 0)) {
+        return res
+          .status(400)
+          .json({ error: 'Provide CSV text or an array of rows to import.' });
+      }
+
+      const existingRows = await database
+        .select({
+          id: schema.properties.id,
+          name: schema.properties.name,
+          city: schema.properties.city,
+          locality: schema.properties.locality,
+          latitude: schema.properties.latitude,
+          longitude: schema.properties.longitude,
+        })
+        .from(schema.properties)
+        .where(isNull(schema.properties.deletedAt));
+
+      const preview = buildCleanedDirectoryImportPreview({
+        csvText: data.csvText,
+        rows: data.rows,
+        existingProperties: existingRows,
+        defaultCity: data.defaultCity,
+        defaultLocality: data.defaultLocality,
+        defaultLandmark: data.defaultLandmark,
+        skipJunkFilter: data.skipJunkFilter,
+      });
+
+      if (data.dryRun) {
+        return res.json({
+          dryRun: true,
+          ...preview,
+          accepted: preview.accepted.slice(0, 60),
+          rejected: preview.rejected.slice(0, 60),
+        });
+      }
+
+      const batchToInsert = preview.accepted.slice(0, 500);
+      if (batchToInsert.length === 0) {
+        return res.json({
+          dryRun: false,
+          insertedCount: 0,
+          stats: preview.stats,
+          rejected: preview.rejected.slice(0, 40),
+          message: 'No new valid hostels remained after junk and duplicate filtering.',
+        });
+      }
+
+      const insertedIds = await database.transaction(async (tx) => {
+        const createdIds: number[] = [];
+        for (const item of batchToInsert) {
+          const orgSlug = createUniqueSlug(`${item.name}-dir`);
+          const [org] = await tx
+            .insert(schema.organizations)
+            .values({
+              name: item.name,
+              slug: orgSlug,
+              upiPayeeName: item.name,
+              planTier: 'FREE',
+              accountTier: 'LISTING_ONLY',
+              subscriptionStatus: 'PILOT',
+              commercialClassification: 'UNCLASSIFIED',
+              pilotEntitlement: true,
+              phone: '',
+              email: `curated+${orgSlug}@directory.pgmantra.invalid`,
+              address: item.address,
+              lateFeePerDay: 0,
+            })
+            .returning();
+
+          const [prop] = await tx
+            .insert(schema.properties)
+            .values({
+              organizationId: org.id,
+              name: item.name,
+              slug: createUniqueSlug(`${item.name}-${item.locality}`),
+              address: item.address,
+              locality: item.locality,
+              city: item.city,
+              latitude: item.latitude,
+              longitude: item.longitude,
+              nearbyLandmarks: item.nearbyLandmarks,
+              roomPricingSummary: [],
+              genderType: item.genderType,
+              amenities: [],
+              photos: [],
+              rules: [],
+              contactName: 'Hostel Office (Pending Owner Setup)',
+              contactPhone: '',
+              description: `${item.name} is located in ${item.locality}, ${item.city}. Ask the owner to claim and configure exact tariff, photos, mobile contact, and bed details on PGMantra.`,
+              isPublic: true,
+              recordStatus: 'ACTIVE',
+              listingOrigin: 'ADMIN_CURATED',
+              ownerClaimStatus: 'UNCLAIMED',
+              ownerConfiguredAt: null,
+              automationEnabled: false,
+            })
+            .returning();
+
+          createdIds.push(prop.id);
+        }
+
+        await recordAuditTx(tx, {
+          organizationId: actor.organizationId ?? 1,
+          actorUserId: actor.id,
+          actorName: actor.name,
+          actorRole: 'ADMIN',
+          action: 'ADMIN_DIRECTORY_BULK_IMPORTED',
+          entityType: 'PROPERTY',
+          entityId: createdIds[0] ?? 0,
+          metadata: {
+            insertedCount: createdIds.length,
+            stats: preview.stats,
+            defaultCity: data.defaultCity || null,
+            defaultLocality: data.defaultLocality || null,
+          },
+        });
+
+        return createdIds;
+      });
+
+      return res.status(201).json({
+        dryRun: false,
+        insertedCount: insertedIds.length,
+        truncatedRemaining: Math.max(0, preview.accepted.length - batchToInsert.length),
+        stats: preview.stats,
+        rejected: preview.rejected.slice(0, 40),
+        message: `Imported ${insertedIds.length} clean location-only hostels into directory search.`,
+      });
+    } catch (err) {
+      logServerError('platform.directory_hostel_bulk_import_failed', err, {
+        req,
+        res,
+        actorId: actor.id,
+      });
+      return res.status(500).json({ error: 'Failed to import directory hostels.' });
     }
   });
 

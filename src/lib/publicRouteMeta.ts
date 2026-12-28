@@ -14,6 +14,7 @@ export interface PublicRouteMeta {
   ogType: 'website' | 'article';
   lang: 'en' | 'te';
   ogImageUrl?: string;
+  robotsMeta?: string;
 }
 
 export interface InjectPublicRouteMetadataOptions {
@@ -422,10 +423,14 @@ export function injectPublicRouteMetadata(
     /<meta\b[^>]*\bname=["']description["'][^>]*\/?>/i,
     `<meta name="description" content="${safeDescription}" />`
   );
+  const safeRobots = escapeHtml(
+    meta.robotsMeta?.trim() ||
+      'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1'
+  );
   updatedHtml = upsertHeadTag(
     updatedHtml,
     /<meta\b[^>]*\bname=["']robots["'][^>]*\/?>/i,
-    `<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1" />`
+    `<meta name="robots" content="${safeRobots}" />`
   );
   updatedHtml = upsertHeadTag(
     updatedHtml,
