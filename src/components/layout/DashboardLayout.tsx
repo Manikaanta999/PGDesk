@@ -42,6 +42,11 @@ interface DashboardLayoutProps {
   actions?: React.ReactNode;
   inlineHeaderControl?: React.ReactNode;
   hideActionsOnMobile?: boolean;
+  notificationUnreadCount?: number;
+  notificationBellAriaLabel?: string;
+  onNotificationBellClick?: () => void;
+  studentsBadgeCount?: number;
+  rentBadgeCount?: number;
   moreBadgeCount?: number;
   children: React.ReactNode;
 }
@@ -148,6 +153,11 @@ export function DashboardLayout({
   actions,
   inlineHeaderControl,
   hideActionsOnMobile = false,
+  notificationUnreadCount = 0,
+  notificationBellAriaLabel,
+  onNotificationBellClick,
+  studentsBadgeCount = 0,
+  rentBadgeCount = 0,
   moreBadgeCount = 0,
   children,
 }: DashboardLayoutProps) {
@@ -392,7 +402,7 @@ export function DashboardLayout({
 
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col lg:min-h-0">
-        <header className="sticky top-0 z-30 flex flex-col gap-3 border-b border-white/70 bg-white/75 px-3.5 py-2.5 backdrop-blur-xl sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-6 sm:py-3 dark:border-white/10 dark:bg-[#060F1E]/85">
+        <header className="sticky top-0 z-30 flex flex-col gap-3 border-b border-white/70 bg-white/75 px-3 py-2.5 backdrop-blur-xl sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-6 sm:py-3 dark:border-white/10 dark:bg-[#060F1E]/85">
           <div className="flex min-w-0 flex-1 items-center justify-between gap-1.5 sm:gap-2">
             <div className="min-w-0 flex-1">
               {breadcrumb && (
@@ -414,19 +424,43 @@ export function DashboardLayout({
               </h1>
             </div>
 
-            {/* Mobile single-row controls: optional hostel filter + compact EN / తె + account trigger */}
+            {/* Mobile single-row controls: optional hostel filter + compact EN / తె + Bell + account trigger */}
             <div className="flex shrink-0 items-center gap-1 sm:hidden" ref={mobileAccountMenuRef}>
               {inlineHeaderControl}
               <LanguageSwitcher compact />
+              {onNotificationBellClick && (
+                <button
+                  type="button"
+                  onClick={onNotificationBellClick}
+                  aria-label={
+                    notificationBellAriaLabel ||
+                    (notificationUnreadCount > 0
+                      ? `Notifications (${notificationUnreadCount} unread)`
+                      : 'Notifications')
+                  }
+                  className="relative inline-flex h-11 w-11 min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:border-white/20 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
+                >
+                  <Bell className="h-4.5 w-4.5" aria-hidden="true" />
+                  {notificationUnreadCount > 0 && (
+                    <span
+                      aria-hidden="true"
+                      data-testid="header-bell-badge"
+                      className="absolute right-1 top-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 font-mono text-[9px] font-bold leading-none text-white shadow-xs"
+                    >
+                      {notificationUnreadCount > 9 ? '9+' : notificationUnreadCount}
+                    </span>
+                  )}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setAccountMenuOpen((o) => !o)}
                 aria-label="Open account menu"
                 aria-expanded={accountMenuOpen}
                 aria-haspopup="menu"
-                className="flex min-h-[44px] items-center gap-1 rounded-xl border border-slate-300 bg-white px-2 text-xs font-medium text-slate-800 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:border-white/20 dark:bg-slate-900 dark:text-slate-100"
+                className="flex h-11 w-11 min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-slate-300 bg-white text-xs font-medium text-slate-800 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:border-white/20 dark:bg-slate-900 dark:text-slate-100"
               >
-                <span className="flex h-6 w-6 items-center justify-center overflow-hidden rounded-full bg-teal-100 text-[11px] font-bold text-teal-800 dark:bg-teal-950 dark:text-teal-300">
+                <span className="flex h-7 w-7 items-center justify-center overflow-hidden rounded-full bg-teal-100 text-[11px] font-bold text-teal-800 dark:bg-teal-950 dark:text-teal-300">
                   <AuthorizedImage
                     src={user?.photoUrl}
                     alt={user?.name || 'User'}
@@ -434,7 +468,6 @@ export function DashboardLayout({
                     fallback={<span>{initials}</span>}
                   />
                 </span>
-                <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
               </button>
               {accountMenuOpen && (
                 <div
@@ -498,6 +531,30 @@ export function DashboardLayout({
             <div className="hidden sm:block">
               <LanguageSwitcher compact />
             </div>
+            {onNotificationBellClick && (
+              <button
+                type="button"
+                onClick={onNotificationBellClick}
+                aria-label={
+                  notificationBellAriaLabel ||
+                  (notificationUnreadCount > 0
+                    ? `Notifications (${notificationUnreadCount} unread)`
+                    : 'Notifications')
+                }
+                className="relative hidden min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 sm:inline-flex dark:border-white/20 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                <Bell className="h-4 w-4" aria-hidden="true" />
+                {notificationUnreadCount > 0 && (
+                  <span
+                    aria-hidden="true"
+                    data-testid="desktop-bell-badge"
+                    className="absolute right-1 top-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 font-mono text-[9px] font-bold leading-none text-white shadow-xs"
+                  >
+                    {notificationUnreadCount > 9 ? '9+' : notificationUnreadCount}
+                  </span>
+                )}
+              </button>
+            )}
 
             {/* Desktop compact Account Menu */}
             <div className="relative hidden sm:block" ref={desktopAccountMenuRef}>
@@ -746,8 +803,10 @@ export function DashboardLayout({
                     : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
                 }`}
               >
-                <Home className="h-5 w-5" aria-hidden="true" />
-                <span>Home</span>
+                <span className="relative inline-flex">
+                  <Home className="h-5 w-5" aria-hidden="true" />
+                </span>
+                <span className="whitespace-nowrap leading-none">Home</span>
               </Link>
 
               <Link
@@ -759,8 +818,19 @@ export function DashboardLayout({
                     : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
                 }`}
               >
-                <Users className="h-5 w-5" aria-hidden="true" />
-                <span>Students</span>
+                <span className="relative inline-flex">
+                  <Users className="h-5 w-5" aria-hidden="true" />
+                  {studentsBadgeCount > 0 && (
+                    <span
+                      aria-label={`${studentsBadgeCount} student alerts`}
+                      data-testid="dock-badge-students"
+                      className="absolute -top-1 -right-2 inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-sky-500 px-1 font-mono text-[9px] font-bold leading-none text-slate-950"
+                    >
+                      {studentsBadgeCount > 9 ? '9+' : studentsBadgeCount}
+                    </span>
+                  )}
+                </span>
+                <span className="whitespace-nowrap leading-none">Students</span>
               </Link>
 
               <Link
@@ -772,8 +842,19 @@ export function DashboardLayout({
                     : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
                 }`}
               >
-                <CreditCard className="h-5 w-5" aria-hidden="true" />
-                <span>Rent</span>
+                <span className="relative inline-flex">
+                  <CreditCard className="h-5 w-5" aria-hidden="true" />
+                  {rentBadgeCount > 0 && (
+                    <span
+                      aria-label={`${rentBadgeCount} rent alerts`}
+                      data-testid="dock-badge-rent"
+                      className="absolute -top-1 -right-2 inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-rose-500 px-1 font-mono text-[9px] font-bold leading-none text-white"
+                    >
+                      {rentBadgeCount > 9 ? '9+' : rentBadgeCount}
+                    </span>
+                  )}
+                </span>
+                <span className="whitespace-nowrap leading-none">Rent</span>
               </Link>
 
               <button
@@ -786,18 +867,19 @@ export function DashboardLayout({
                     : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
                 }`}
               >
-                <span className="relative">
+                <span className="relative inline-flex">
                   <MoreHorizontal className="h-5 w-5" aria-hidden="true" />
                   {moreBadgeCount > 0 && (
                     <span
                       aria-label={`${moreBadgeCount} items need review`}
-                      className="absolute -top-1 -right-2 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[9px] font-bold text-slate-950"
+                      data-testid="dock-badge-more"
+                      className="absolute -top-1 -right-2 inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-amber-500 px-1 font-mono text-[9px] font-bold leading-none text-slate-950"
                     >
                       {moreBadgeCount > 9 ? '9+' : moreBadgeCount}
                     </span>
                   )}
                 </span>
-                <span>More</span>
+                <span className="whitespace-nowrap leading-none">More</span>
               </button>
             </div>
           );

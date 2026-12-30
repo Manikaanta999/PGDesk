@@ -2,8 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildHostelSetupChecklist,
+  buildOverviewNotifications,
+  computeDockBadges,
   getOverviewUiCopy,
   resolvePgAssistantResponse,
+  selectAlertStripPills,
   summarizeListingReadiness,
 } from './overviewAssistant.ts';
 
@@ -88,4 +91,93 @@ test('resolvePgAssistantResponse returns live answers for unpaid, whatsapp, and 
   });
   assert.ok(leads.summary.includes('/4'));
   assert.ok(leads.actions.some((a) => a.to === '/hostels'));
+});
+
+test('buildOverviewNotifications, selectAlertStripPills, and computeDockBadges categorize and cap alerts', () => {
+  const en = getOverviewUiCopy('en');
+  const te = getOverviewUiCopy('te');
+  assert.equal(en.sheetTabAll, 'All');
+  assert.equal(te.sheetTabRent, 'అద్దె');
+
+  const items = buildOverviewNotifications({
+    copy: en,
+    hasZeroStudents: true,
+    occupiedBeds: 0,
+    totalBeds: 17,
+    logbookRoute: '/dashboard/properties/223/logbook',
+    editMediaRoute: '/dashboard/properties?edit=223',
+    pendingUpiApprovals: 1,
+    unpaidInvoices: [
+      { invoiceId: 11, tenantName: 'Ravi', roomNumber: '101', balanceDue: 6000, periodLabel: 'Dec 2026' },
+      { invoiceId: 12, tenantName: 'Sita', roomNumber: '102', balanceDue: 5500, periodLabel: 'Dec 2026' },
+    ],
+    unresolvedComplaints: [
+      { id: 31, title: 'Fan repair', tenantName: 'Ravi', priority: 'HIGH', status: 'OPEN' },
+    ],
+    newEnquiries: [
+      { id: 41, name: 'Kiran', propertyName: 'Sri Sai PG', sharingPreference: '2-Share' },
+    ],
+    maintenanceBeds: [],
+    upcomingMoveOuts: [{ id: 51, name: 'Anil', leaveDate: '2026-12-31' }],
+    inboxAlerts: [
+      {
+        id: 91,
+        type: 'LEAD',
+        title: 'New student enquiry',
+        body: 'Kiran asked for 2-Share',
+        status: 'UNREAD',
+        linkUrl: '/dashboard/leads',
+        createdAt: '2026-12-30T10:00:00.000Z',
+      },
+    ],
+  });
+
+  assert.ok(items.some((i) => i.category === 'rent' && i.kind === 'upi'));
+  assert.ok(items.some((i) => i.category === 'rent' && i.kind === 'rent_due'));
+  assert.ok(items.some((i) => i.category === 'leads' && i.kind === 'lead'));
+  assert.ok(items.some((i) => i.category === 'issues' && i.kind === 'complaint'));
+  assert.ok(items.some((i) => i.category === 'issues' && i.kind === 'setup'));
+
+  // Max 2 distinct pills returned for 1-line strip
+  const pills = selectAlertStripPills(items, 2);
+  assert.equal(pills.length, 2);
+  assert.notEqual(pills[0].kind, pills[1].kind);
+
+  // Empty when no active items and inbox is read
+  const emptyItems = buildOverviewNotifications({
+    copy: en,
+    hasZeroStudents: false,
+    occupiedBeds: 10,
+    totalBeds: 17,
+    logbookRoute: '/dashboard/properties/223/logbook',
+    editMediaRoute: '/dashboard/properties?edit=223',
+    pendingUpiApprovals: 0,
+    unpaidInvoices: [],
+    unresolvedComplaints: [],
+    newEnquiries: [],
+    maintenanceBeds: [],
+    upcomingMoveOuts: [],
+    inboxAlerts: [
+      {
+        id: 92,
+        type: 'SYSTEM',
+        title: 'Old alert',
+        body: 'Already read',
+        status: 'READ',
+        linkUrl: '/dashboard',
+        createdAt: '2026-12-29T10:00:00.000Z',
+      },
+    ],
+  });
+  assert.equal(selectAlertStripPills(emptyItems, 2).length, 0);
+
+  const badges = computeDockBadges({
+    upcomingMoveOutsCount: 1,
+    unpaidInvoicesCount: 2,
+    pendingUpiApprovals: 1,
+    openComplaints: 1,
+    newLeads: 1,
+    unreadInboxCount: 1,
+  });
+  assert.deepEqual(badges, { students: 1, rent: 3, more: 3 });
 });

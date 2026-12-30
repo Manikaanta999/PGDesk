@@ -1854,3 +1854,176 @@ test('createTenantSchema defaults sendWhatsappWelcome=true and BillingPage expos
     globalThis.fetch = originalFetch;
   }
 });
+
+test('OverviewPage renders Header Bell + Badge, 1-line alert strip (<=2 pills), Notifications sheet tabs/Mark all read, and Dock badges', async () => {
+  const originalFetch = globalThis.fetch;
+  let markAllReadCalled = false;
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    if (url.includes('/api/account/notifications/inbox/read-all') && init?.method === 'PATCH') {
+      markAllReadCalled = true;
+      return new Response(JSON.stringify({ ok: true, updatedCount: 1 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.includes('/api/account/notifications/inbox')) {
+      return new Response(
+        JSON.stringify({
+          notifications: [
+            {
+              id: 501,
+              type: 'SYSTEM',
+              title: 'WhatsApp alert ready',
+              body: '150 free monthly alerts active',
+              status: 'UNREAD',
+              linkUrl: '/dashboard/notification-billing',
+              createdAt: '2026-12-30T10:00:00.000Z',
+              readAt: null,
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.includes('/api/dashboard')) {
+      return new Response(
+        JSON.stringify({
+          periodLabel: 'Dec 2026',
+          kpis: {
+            occupancyPct: 50,
+            totalBeds: 10,
+            occupiedBeds: 5,
+            vacantBeds: 5,
+            reservedBeds: 0,
+            maintenanceBeds: 0,
+            totalStudents: 5,
+            collectedThisMonth: 12000,
+            pendingThisMonth: 6000,
+            openComplaints: 1,
+            newLeads: 1,
+            pendingUpiApprovals: 0,
+          },
+          financialSummary: {
+            periodLabel: 'Dec 2026',
+            monthlyIncome: 12000,
+            monthlyExpenses: 2000,
+            netProfit: 10000,
+          },
+          revenueSeries: [],
+          overdueTenants: [],
+          unpaidInvoices: [],
+          upcomingMoveOuts: [{ id: 8, name: 'Arjun', phone: null, propertyName: 'Sri Sai PG', leaveDate: '2026-12-31', noticeRequestedAt: null, securityDeposit: 5000 }],
+          needsAttention: {
+            overdueInvoices: [
+              {
+                invoiceId: 101,
+                invoiceNumber: 'INV-101',
+                tenantId: 11,
+                tenantName: 'Ravi Kumar',
+                tenantPhone: '9876543210',
+                propertyName: 'Sri Sai PG',
+                roomNumber: '101',
+                dueDate: '2026-12-05',
+                balanceDue: 6000,
+                status: 'OVERDUE',
+                periodLabel: 'Dec 2026',
+              },
+            ],
+            partialInvoices: [],
+            unresolvedComplaints: [
+              {
+                id: 201,
+                title: 'Water heater check',
+                category: 'PLUMBING',
+                priority: 'HIGH',
+                status: 'OPEN',
+                tenantName: 'Ravi Kumar',
+                tenantPhone: null,
+                propertyName: 'Sri Sai PG',
+                createdAt: '2026-12-30T09:00:00.000Z',
+              },
+            ],
+            newEnquiries: [
+              {
+                id: 301,
+                name: 'Suresh Reddy',
+                phone: '9988776655',
+                propertyName: 'Sri Sai PG',
+                sharingPreference: '2-Share',
+                createdAt: '2026-12-30T08:00:00.000Z',
+              },
+            ],
+            maintenanceBeds: [],
+          },
+          properties: [{ id: 1, name: 'Sri Sai PG', isPublic: true, photos: [], latitude: null, longitude: null }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }) as typeof fetch;
+
+  try {
+    await withMountedDom(async ({ container, clickEl, createTrackedRoot }) => {
+      const root = createTrackedRoot(container);
+      await act(async () => {
+        root.render(
+          <MemoryRouter initialEntries={['/dashboard']}>
+            <ToastProvider>
+              <LanguageProvider>
+                <AuthContext.Provider value={makeAuthValue('OWNER')}>
+                  <OverviewPage />
+                </AuthContext.Provider>
+              </LanguageProvider>
+            </ToastProvider>
+          </MemoryRouter>
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const bellButton = container
+        .getElementsByTagName('button')
+        .find((b) => (b.getAttribute('aria-label') || '').includes('Notifications (5 unread)'));
+      assert.ok(bellButton, 'Header Bell button must expose unread count aria-label');
+      assert.ok(container.querySelector('[data-testid="header-bell-badge"]'), 'Header bell unread badge must render');
+
+      const alertStrip = container.querySelector('[data-testid="overview-alert-strip"]');
+      assert.ok(alertStrip, '1-Line Alert Strip must render directly under KPI tiles when active alerts exist');
+      assert.equal(alertStrip.getElementsByTagName('button').length, 2, '1-Line Alert Strip must cap pills at 2');
+
+      assert.ok(container.querySelector('[data-testid="dock-badge-students"]'), 'Students dock badge renders');
+      assert.ok(container.querySelector('[data-testid="dock-badge-rent"]'), 'Rent dock badge renders');
+      assert.ok(container.querySelector('[data-testid="dock-badge-more"]'), 'More dock badge renders');
+
+      await clickEl(bellButton);
+      const sheet = container
+        .querySelectorAll('[role="dialog"]')
+        .find((el) => el.getAttribute('aria-label') === 'Notifications');
+      assert.ok(sheet, 'Notifications Bottom Sheet opens on bell click');
+      assert.ok(sheet.textContent.includes('All'));
+      assert.ok(sheet.textContent.includes('Rent'));
+      assert.ok(sheet.textContent.includes('Leads'));
+      assert.ok(sheet.textContent.includes('Issues'));
+      assert.ok(sheet.textContent.includes('Open'));
+
+      const markAllBtn = sheet
+        .getElementsByTagName('button')
+        .find((b) => b.textContent.includes('Mark all read'));
+      assert.ok(markAllBtn, 'Mark all read button must render inside sheet');
+      await clickEl(markAllBtn);
+
+      assert.equal(markAllReadCalled, true, 'Mark all read must call /api/account/notifications/inbox/read-all');
+      assert.equal(
+        container.querySelector('[data-testid="header-bell-badge"]'),
+        null,
+        'Header bell badge must hide when unread count reaches 0'
+      );
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
