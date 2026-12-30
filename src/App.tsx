@@ -3,8 +3,10 @@ import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-route
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { LanguageProvider } from './context/LanguageContext';
 import { ToastProvider } from './context/ToastContext';
+import { RouteErrorBoundary } from './components/ui/RouteErrorBoundary';
 import { getDashboardRouteForRole } from './lib/authRoles';
 import { LandingPage } from './pages/LandingPage';
+import { HostelDirectoryPage } from './pages/HostelDirectoryPage';
 
 const AboutPage = lazy(() => import('./pages/InfoPages').then((m) => ({ default: m.AboutPage })));
 const SecurityPage = lazy(() => import('./pages/SecurityPage').then((m) => ({ default: m.SecurityPage })));
@@ -52,9 +54,6 @@ const AboutDashboardPage = lazy(() =>
 const ContactPage = lazy(() => import('./pages/InfoPages').then((m) => ({ default: m.ContactPage })));
 const PrivacyPolicyPage = lazy(() => import('./pages/InfoPages').then((m) => ({ default: m.PrivacyPolicyPage })));
 const TermsPage = lazy(() => import('./pages/InfoPages').then((m) => ({ default: m.TermsPage })));
-const HostelDirectoryPage = lazy(() =>
-  import('./pages/HostelDirectoryPage').then((m) => ({ default: m.HostelDirectoryPage }))
-);
 const PublicListingPage = lazy(() =>
   import('./pages/PublicListingPage').then((m) => ({ default: m.PublicListingPage }))
 );
@@ -122,10 +121,37 @@ const TenantPortalPage = lazy(() =>
 
 function RouteLoadingFallback() {
   return (
-    <div className="flex min-h-screen items-center justify-center bg-[#FAFCFB] dark:bg-slate-950">
-      <div className="h-8 w-8 animate-spin rounded-full border-2 border-[#065F46] border-t-transparent dark:border-emerald-400" />
+    <div
+      role="status"
+      aria-busy="true"
+      aria-label="Loading page"
+      className="pg-canvas-grid min-h-dvh text-slate-900 dark:text-slate-100"
+    >
+      <div className="border-b border-slate-200/80 bg-white/90 px-4 py-3.5 dark:border-white/10 dark:bg-[#030712]/90">
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-4">
+          <div className="h-7 w-32 animate-pulse rounded-lg bg-slate-200/80 dark:bg-slate-800" />
+          <div className="h-9 w-24 animate-pulse rounded-full bg-slate-200/70 dark:bg-slate-800" />
+        </div>
+      </div>
+      <div className="mx-auto max-w-7xl space-y-5 px-4 py-8 sm:px-6 lg:px-8">
+        <div className="h-8 w-64 animate-pulse rounded-xl bg-slate-200/80 dark:bg-slate-800" />
+        <div className="h-11 w-full animate-pulse rounded-xl bg-slate-200/70 dark:bg-slate-800/80" />
+        <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
+          {[1, 2, 3].map((n) => (
+            <div
+              key={n}
+              className="h-72 animate-pulse rounded-2xl border border-slate-200/70 bg-white/80 dark:border-slate-800 dark:bg-slate-900/70"
+            />
+          ))}
+        </div>
+      </div>
     </div>
   );
+}
+
+function RoutedErrorBoundaryShell({ children }: { children: React.ReactNode }) {
+  const { pathname, search } = useLocation();
+  return <RouteErrorBoundary resetKey={`${pathname}${search}`}>{children}</RouteErrorBoundary>;
 }
 
 function RouteScrollManager() {
@@ -186,12 +212,34 @@ export default function App() {
       <ToastProvider>
         <LanguageProvider>
           <AuthProvider>
-            <Suspense fallback={<RouteLoadingFallback />}>
-              <Routes>
-                <Route path="/" element={<LandingPage />} />
-                <Route path="/hostels" element={<HostelDirectoryPage />} />
-                <Route path="/hostels/:locationSlug" element={<HostelDirectoryPage />} />
-                <Route path="/pg" element={<HostelDirectoryPage />} />
+            <RoutedErrorBoundaryShell>
+              <Suspense fallback={<RouteLoadingFallback />}>
+                <Routes>
+                  <Route path="/" element={<LandingPage />} />
+                  <Route
+                    path="/hostels"
+                    element={
+                      <RouteErrorBoundary title="Unable to load Hostels Directory">
+                        <HostelDirectoryPage />
+                      </RouteErrorBoundary>
+                    }
+                  />
+                  <Route
+                    path="/hostels/:locationSlug"
+                    element={
+                      <RouteErrorBoundary title="Unable to load Hostels Directory">
+                        <HostelDirectoryPage />
+                      </RouteErrorBoundary>
+                    }
+                  />
+                  <Route
+                    path="/pg"
+                    element={
+                      <RouteErrorBoundary title="Unable to load Hostels Directory">
+                        <HostelDirectoryPage />
+                      </RouteErrorBoundary>
+                    }
+                  />
                 <Route path="/about" element={<AboutPage />} />
                 <Route path="/security" element={<SecurityPage />} />
                 <Route path="/whatsapp" element={<WhatsappInfoPage />} />
@@ -406,9 +454,10 @@ export default function App() {
                   }
                 />
 
-                <Route path="*" element={<Navigate to="/" replace />} />
-              </Routes>
-            </Suspense>
+                  <Route path="*" element={<Navigate to="/" replace />} />
+                </Routes>
+              </Suspense>
+            </RoutedErrorBoundaryShell>
           </AuthProvider>
         </LanguageProvider>
       </ToastProvider>

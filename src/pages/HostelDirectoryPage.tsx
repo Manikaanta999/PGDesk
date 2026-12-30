@@ -21,7 +21,9 @@ import { PublicFooter } from '../components/public/PublicFooter';
 import { PublicNavbar } from '../components/public/PublicNavbar';
 import { SeoHead } from '../components/seo/SeoHead';
 import { AccessibleModal } from '../components/ui/AccessibleModal';
+import { ErrorRetryCard } from '../components/ui/ErrorRetryCard';
 import { ImageWithFallback } from '../components/ui/ImageWithFallback';
+import { useLanguage } from '../context/LanguageContext';
 import {
   buildHostelDirectoryItemListJsonLd,
 } from '../data/seoSchemas';
@@ -30,7 +32,7 @@ import {
   getSeoLocationsByRegion,
   SEO_LOCATIONS,
 } from '../data/seoLocations';
-import { apiFetch } from '../lib/api';
+import { ApiError, apiFetch } from '../lib/api';
 import { formatINR, isExternalMessagingDisabled } from '../lib/format';
 import { formatDistanceLabel } from '../lib/geoRanking';
 import { resolveHostelPhotoSrc } from '../lib/hostelPhotos';
@@ -87,10 +89,108 @@ interface PublicPropertyCard {
   isOwnerConfigured?: boolean;
 }
 
+interface DirectoryFetchErrorState {
+  message: string;
+  endpoint: string;
+  status?: number;
+  code?: string;
+}
+
+function isDevOrStagingEnvironment(): boolean {
+  if (import.meta.env?.DEV) return true;
+  if (typeof window === 'undefined') return false;
+  const host = (window.location?.hostname || '').toLowerCase();
+  return (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host.includes('staging') ||
+    host.endsWith('.onrender.com')
+  );
+}
+
+function normalizeDirectoryCard(raw: unknown): PublicPropertyCard | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const id = Number(r.id);
+  const slug = typeof r.slug === 'string' ? r.slug.trim() : '';
+  const name = typeof r.name === 'string' ? r.name.trim() : '';
+  if (!Number.isFinite(id) || !slug || !name) return null;
+
+  const rawGender = typeof r.genderType === 'string' ? r.genderType.toUpperCase() : 'COED';
+  const genderType: PublicPropertyCard['genderType'] =
+    rawGender === 'BOYS' || rawGender === 'GIRLS' || rawGender === 'COED' ? rawGender : 'COED';
+
+  const bestFeatures = Array.isArray(r.bestFeatures)
+    ? r.bestFeatures
+        .filter((f): f is Record<string, unknown> => Boolean(f && typeof f === 'object'))
+        .map((f) => ({
+          key: String(f.key || ''),
+          label: String(f.label || f.shortLabel || ''),
+          shortLabel: String(f.shortLabel || f.label || ''),
+          score: Number.isFinite(Number(f.score)) ? Number(f.score) : 0,
+          count: Number.isFinite(Number(f.count)) ? Number(f.count) : 0,
+        }))
+    : [];
+
+  return {
+    id,
+    name,
+    slug,
+    address: typeof r.address === 'string' ? r.address : '',
+    locality: typeof r.locality === 'string' ? r.locality : '',
+    city: typeof r.city === 'string' ? r.city : '',
+    isExactPin: Boolean(r.isExactPin),
+    coordinateSource: typeof r.coordinateSource === 'string' ? r.coordinateSource : undefined,
+    distanceKm: typeof r.distanceKm === 'number' && Number.isFinite(r.distanceKm) ? r.distanceKm : null,
+    nearbyLandmarks: Array.isArray(r.nearbyLandmarks)
+      ? r.nearbyLandmarks.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+      : [],
+    genderType,
+    amenities: Array.isArray(r.amenities)
+      ? r.amenities.filter((item): item is string => typeof item === 'string')
+      : [],
+    photos: Array.isArray(r.photos)
+      ? r.photos.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+      : [],
+    contactPhone: typeof r.contactPhone === 'string' ? r.contactPhone : undefined,
+    socialLinks:
+      r.socialLinks && typeof r.socialLinks === 'object'
+        ? {
+            instagramUrl: String((r.socialLinks as Record<string, unknown>).instagramUrl || ''),
+            facebookUrl: String((r.socialLinks as Record<string, unknown>).facebookUrl || ''),
+            youtubeUrl: String((r.socialLinks as Record<string, unknown>).youtubeUrl || ''),
+          }
+        : undefined,
+    description: typeof r.description === 'string' ? r.description : '',
+    totalBeds: Number.isFinite(Number(r.totalBeds)) ? Number(r.totalBeds) : 0,
+    vacantBeds: Number.isFinite(Number(r.vacantBeds)) ? Number(r.vacantBeds) : 0,
+    vacantBedsIsTenPlus: Boolean(r.vacantBedsIsTenPlus),
+    minRent: Number.isFinite(Number(r.minRent)) ? Number(r.minRent) : 0,
+    maxRent: Number.isFinite(Number(r.maxRent)) ? Number(r.maxRent) : 0,
+    avgRating: typeof r.avgRating === 'number' && Number.isFinite(r.avgRating) ? r.avgRating : null,
+    reviewCount: typeof r.reviewCount === 'number' && Number.isFinite(r.reviewCount) ? r.reviewCount : 0,
+    bestFeatures,
+    softwareFeatures:
+      r.softwareFeatures && typeof r.softwareFeatures === 'object'
+        ? {
+            isSoftwarePowered: Boolean((r.softwareFeatures as Record<string, unknown>).isSoftwarePowered),
+            hasWhatsappAlerts: Boolean((r.softwareFeatures as Record<string, unknown>).hasWhatsappAlerts),
+            hasDigitalReceipts: Boolean((r.softwareFeatures as Record<string, unknown>).hasDigitalReceipts),
+            hasStudentPortal: Boolean((r.softwareFeatures as Record<string, unknown>).hasStudentPortal),
+          }
+        : undefined,
+    listingOrigin: typeof r.listingOrigin === 'string' ? r.listingOrigin : undefined,
+    ownerClaimStatus: typeof r.ownerClaimStatus === 'string' ? r.ownerClaimStatus : undefined,
+    isOwnerConfigured: typeof r.isOwnerConfigured === 'boolean' ? r.isOwnerConfigured : undefined,
+  };
+}
+
 export function HostelDirectoryPage() {
   const { locationSlug } = useParams<{ locationSlug?: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
+  const { language } = useLanguage();
+  const isTe = language === 'te';
 
   const activeLocation = useMemo(
     () => findSeoLocationBySlug(locationSlug),
@@ -113,7 +213,8 @@ export function HostelDirectoryPage() {
   const [filtersOpen, setFiltersOpen] = useState(false);
   const filterPopoverRef = useRef<HTMLDivElement | null>(null);
   const [loading, setLoading] = useState(true);
-  const [fetchError, setFetchError] = useState<string | null>(null);
+  const [fetchError, setFetchError] = useState<DirectoryFetchErrorState | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
 
   useEffect(() => {
     if (!filtersOpen) return;
@@ -204,6 +305,7 @@ export function HostelDirectoryPage() {
 
   useEffect(() => {
     let active = true;
+    const controller = new AbortController();
     setLoading(true);
     setFetchError(null);
     const params = new URLSearchParams();
@@ -222,19 +324,48 @@ export function HostelDirectoryPage() {
     if (sortBy) params.set('sort', sortBy);
 
     const qs = params.toString();
-    apiFetch<{ properties: PublicPropertyCard[]; hubs?: AutoExtractedLocationHub[] }>(
-      `/api/public/properties${qs ? `?${qs}` : ''}`
-    )
+    const endpoint = `/api/public/properties${qs ? `?${qs}` : ''}`;
+    apiFetch<{ properties?: PublicPropertyCard[]; hubs?: AutoExtractedLocationHub[] }>(endpoint, {
+      signal: controller.signal,
+    })
       .then((res) => {
-        if (active) {
-          setListings(res.properties);
-          if (Array.isArray(res.hubs)) {
-            setDbHubs(res.hubs);
-          }
+        if (!active) return;
+        if (!res || !Array.isArray(res.properties)) {
+          throw new ApiError(
+            'Hostel directory returned an unexpected response format.',
+            502,
+            { code: 'INVALID_DIRECTORY_PAYLOAD' }
+          );
+        }
+        const safeCards = res.properties
+          .map(normalizeDirectoryCard)
+          .filter((card): card is PublicPropertyCard => card !== null);
+        setListings(safeCards);
+        if (Array.isArray(res.hubs)) {
+          setDbHubs(res.hubs);
         }
       })
       .catch((err) => {
-        if (active) setFetchError(err instanceof Error ? err.message : 'Unable to load listings.');
+        if (!active || controller.signal.aborted) return;
+        if (err instanceof Error && err.name === 'AbortError') return;
+        const status = err instanceof ApiError ? err.status : undefined;
+        const code =
+          err instanceof ApiError && err.data && typeof err.data.code === 'string'
+            ? err.data.code
+            : undefined;
+        const message =
+          err instanceof Error && err.message
+            ? err.message
+            : 'Unable to load verified hostel listings right now.';
+        if (isDevOrStagingEnvironment()) {
+          console.warn('[PGMantra Directory] Failed to load hostel listings', {
+            endpoint,
+            status,
+            code,
+            message,
+          });
+        }
+        setFetchError({ message, endpoint, status, code });
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -242,8 +373,9 @@ export function HostelDirectoryPage() {
 
     return () => {
       active = false;
+      controller.abort();
     };
-  }, [activeLocation, gender, query, userCoords, radiusKm, sortBy]);
+  }, [activeLocation, locationSlug, gender, query, userCoords, radiusKm, sortBy, retryNonce]);
 
   const groupedRegions = useMemo(() => getSeoLocationsByRegion(), []);
 
@@ -474,7 +606,7 @@ export function HostelDirectoryPage() {
   );
 
   return (
-    <div className="pg-canvas-grid min-h-screen text-slate-900 dark:text-slate-100">
+    <div className="pg-canvas-grid min-h-dvh opacity-100 text-slate-900 dark:text-slate-100">
       <SeoHead
         title={pageTitle}
         description={pageDescription}
@@ -752,8 +884,14 @@ export function HostelDirectoryPage() {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="font-display text-xl font-bold text-slate-900 dark:text-white">
               {loading
-                ? 'Searching verified hostel listings…'
-                : `${listings.length} verified ${listings.length === 1 ? 'hostel' : 'hostels'} available`}
+                ? isTe
+                  ? 'ధృవీకరించిన హాస్టళ్లను శోధిస్తోంది…'
+                  : 'Searching verified hostel listings…'
+                : fetchError
+                  ? isTe
+                    ? 'హాస్టల్ జాబితా లోడ్ కాలేదు'
+                    : 'Could not load hostel directory'
+                  : `${listings.length} verified ${listings.length === 1 ? 'hostel' : 'hostels'} available`}
             </h2>
             {activeLocation && (
               <Link to="/hostels" className="text-xs font-semibold text-[#065F46] hover:underline dark:text-emerald-400">
@@ -763,8 +901,61 @@ export function HostelDirectoryPage() {
           </div>
 
           {fetchError && (
-            <div role="alert" className="mt-4 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-300">
-              {fetchError}
+            <div className="mt-4">
+              <ErrorRetryCard
+                title={isTe ? 'హాస్టళ్లను లోడ్ చేయలేకపోయాము' : 'Unable to load hostel listings'}
+                message={
+                  isDevOrStagingEnvironment()
+                    ? `${fetchError.message} (Endpoint: ${fetchError.endpoint}${
+                        fetchError.status !== undefined ? ` · Status: ${fetchError.status}` : ''
+                      }${fetchError.code ? ` · Code: ${fetchError.code}` : ''})`
+                    : fetchError.message
+                }
+                onRetry={() => setRetryNonce((n) => n + 1)}
+                retryLabel={isTe ? 'మళ్లీ ప్రయత్నించండి' : 'Retry'}
+                secondaryAction={
+                  activeLocation || query || gender !== 'ALL' ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setQuery('');
+                        resetAllFilters();
+                      }}
+                      className="pg-btn-secondary min-h-[42px] px-4 py-2 text-sm"
+                    >
+                      {isTe ? 'ఫిల్టర్లు క్లియర్ చేయండి' : 'Reset filters'}
+                    </button>
+                  ) : undefined
+                }
+              />
+            </div>
+          )}
+
+          {loading && !fetchError && listings.length === 0 && (
+            <div
+              role="status"
+              aria-busy="true"
+              aria-label="Loading hostel listings"
+              data-testid="directory-loading-skeleton"
+              className="mt-5 grid gap-6 md:grid-cols-2 lg:grid-cols-3"
+            >
+              {[1, 2, 3, 4, 5, 6].map((idx) => (
+                <div
+                  key={idx}
+                  className="pg-card-static overflow-hidden"
+                >
+                  <div className="aspect-16/9 w-full animate-pulse bg-slate-200/80 dark:bg-slate-800/70" />
+                  <div className="space-y-3 p-5">
+                    <div className="flex justify-between gap-2">
+                      <div className="h-5 w-24 animate-pulse rounded-full bg-slate-200/80 dark:bg-slate-800" />
+                      <div className="h-5 w-16 animate-pulse rounded-full bg-slate-200/80 dark:bg-slate-800" />
+                    </div>
+                    <div className="h-6 w-3/4 animate-pulse rounded-lg bg-slate-200/80 dark:bg-slate-800" />
+                    <div className="h-4 w-1/2 animate-pulse rounded-md bg-slate-100 dark:bg-slate-800/60" />
+                    <div className="h-10 w-full animate-pulse rounded-xl bg-slate-100 dark:bg-slate-800/60" />
+                  </div>
+                </div>
+              ))}
             </div>
           )}
 

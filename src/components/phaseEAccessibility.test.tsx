@@ -51,6 +51,8 @@ import { WhatsAppIntegrationCard } from './settings/WhatsAppIntegrationCard.tsx'
 import { SendManualWhatsappModal } from './whatsapp/SendManualWhatsappModal.tsx';
 import { RecordPaymentModal } from './billing/RecordPaymentModal.tsx';
 import { TenantPaymentsTab } from '../pages/tenant/TenantPaymentsTab.tsx';
+import { HostelDirectoryPage } from '../pages/HostelDirectoryPage.tsx';
+import { RouteErrorBoundary } from './ui/RouteErrorBoundary.tsx';
 
 type Listener = (event: ShimEvent) => void;
 
@@ -2866,4 +2868,127 @@ test('RecordPaymentModal Generate QR lets owner pick saved payment accounts and 
     assert.ok((updatedIntent?.getAttribute('href') || '').includes('pa=backup%40oksbi'));
     assert.ok(payModal.textContent.includes('000099998888'));
   });
+});
+
+test('HostelDirectoryPage renders loading skeleton, error/retry card with endpoint diagnostics, malformed card guard, and RouteErrorBoundary fallback', async () => {
+  const originalFetch = globalThis.fetch;
+  let resolveSlowFetch!: (res: Response) => void;
+  let callCount = 0;
+
+  globalThis.fetch = (async () => {
+    callCount += 1;
+    if (callCount === 1) {
+      return new Promise<Response>((resolve) => {
+        resolveSlowFetch = resolve;
+      });
+    }
+    return new Response(
+      JSON.stringify({
+        properties: [
+          {
+            id: 91,
+            name: 'Vignan Boys Nest',
+            slug: 'vignan-boys-nest-vadlamudi',
+            address: 'Main Rd, Vadlamudi',
+            locality: 'Vadlamudi',
+            city: 'Guntur',
+            genderType: 'BOYS',
+            amenities: null,
+            photos: null,
+            description: 'Clean hostel near Vignan.',
+            totalBeds: 20,
+            vacantBeds: 5,
+            minRent: 6000,
+            maxRent: 6500,
+            avgRating: 4.5,
+            reviewCount: 3,
+          },
+        ],
+        hubs: [{ slug: 'guntur', label: 'Guntur', hostelCount: 1 }],
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    await withMountedDom(async ({ container, clickEl, createTrackedRoot }) => {
+      const root = createTrackedRoot(container);
+      await act(async () => {
+        root.render(
+          <MemoryRouter initialEntries={['/hostels']}>
+            <ToastProvider>
+              <LanguageProvider>
+                <AuthContext.Provider value={makeAuthValue('OWNER')}>
+                  <RouteErrorBoundary title="Unable to load Hostels Directory">
+                    <HostelDirectoryPage />
+                  </RouteErrorBoundary>
+                </AuthContext.Provider>
+              </LanguageProvider>
+            </ToastProvider>
+          </MemoryRouter>
+        );
+        await Promise.resolve();
+      });
+
+      const skeleton = container.querySelector('[data-testid="directory-loading-skeleton"]');
+      assert.ok(skeleton, 'Loading skeleton grid renders while /api/public/properties is pending');
+      assert.ok(container.textContent.includes('Find Student Hostels & PGs'));
+
+      // Simulate 502 error response from slow first fetch
+      await act(async () => {
+        resolveSlowFetch(
+          new Response(JSON.stringify({ error: 'Upstream database unreachable' }), {
+            status: 502,
+            headers: { 'content-type': 'application/json' },
+          })
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const alertBox = container.querySelector('[role="alert"]');
+      assert.ok(alertBox, 'ErrorRetryCard renders on directory fetch failure');
+      assert.ok(alertBox.textContent.includes('Upstream database unreachable'));
+
+      const retryBtn = alertBox
+        .getElementsByTagName('button')
+        .find((b) => b.textContent.includes('Retry'));
+      assert.ok(retryBtn, 'Retry button renders on ErrorRetryCard');
+      await clickEl(retryBtn);
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      assert.ok(container.textContent.includes('Vignan Boys Nest'));
+      assert.ok(container.textContent.includes('1 verified hostel available'));
+
+      // Verify RouteErrorBoundary catches an uncaught child render exception cleanly without leaving a blank viewport
+      function CrashChild(): React.ReactElement {
+        throw new Error('Simulated hydration crash');
+      }
+      const origConsoleError = console.error;
+      console.error = () => {};
+      try {
+        await act(async () => {
+          root.render(
+            <MemoryRouter>
+              <RouteErrorBoundary title="Directory Crash Fallback">
+                <CrashChild />
+              </RouteErrorBoundary>
+            </MemoryRouter>
+          );
+          await Promise.resolve();
+        });
+      } finally {
+        console.error = origConsoleError;
+      }
+
+      assert.ok(container.textContent.includes('Directory Crash Fallback'));
+      assert.ok(container.textContent.includes('Try Again'));
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
