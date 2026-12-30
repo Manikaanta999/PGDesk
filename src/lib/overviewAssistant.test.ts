@@ -2,9 +2,21 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildHostelSetupChecklist,
+  getOverviewUiCopy,
   resolvePgAssistantResponse,
   summarizeListingReadiness,
 } from './overviewAssistant.ts';
+
+test('getOverviewUiCopy provides concise EN/TE icon-first strings', () => {
+  const en = getOverviewUiCopy('en');
+  const te = getOverviewUiCopy('te');
+  assert.equal(en.addStudentBtn, '+ Student');
+  assert.equal(en.recordRentBtn, '₹ Rent');
+  assert.equal(en.pilotFreeChip, '★ Pilot Free');
+  assert.equal(en.setupPill(0, 17), 'Setup: 0/17 beds → Logbook');
+  assert.ok(te.addStudentBtn.includes('విద్యార్థి'));
+  assert.ok(te.setupPill(0, 17).includes('లాగ్‌బుక్'));
+});
 
 test('buildHostelSetupChecklist flags incomplete steps when studentsCount === 0', () => {
   const readiness = summarizeListingReadiness({

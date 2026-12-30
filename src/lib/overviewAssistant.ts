@@ -1,4 +1,109 @@
+import type { LanguageCode } from './i18n';
 import { computePublicListingReadiness, splitPropertyMedia, type PublicListingReadiness } from './propertyMedia';
+
+export interface OverviewUiCopy {
+  mobileTitle: string;
+  students: string;
+  free: string;
+  due: string;
+  issues: string;
+  addStudentBtn: string;
+  recordRentBtn: string;
+  setupPill: (occupied: number, total: number) => string;
+  allClearPill: string;
+  pendingPill: (count: number) => string;
+  pilotFreeChip: string;
+  inLabel: string;
+  outLabel: string;
+  netLabel: string;
+  expensesLink: string;
+  reportsLink: string;
+  listingOn: string;
+  listingOff: string;
+  photosBtn: string;
+  leadsBtn: (count: number) => string;
+  directoryBtn: string;
+  notificationsTitle: string;
+  noNewAlerts: string;
+  viewAllAlerts: string;
+  markReadBtn: string;
+  quickPayBtn: string;
+  assistantLabel: string;
+  promptUnpaid: string;
+  promptWhatsapp: string;
+  promptLeads: (leads: number) => string;
+}
+
+const OVERVIEW_COPY: Record<LanguageCode, OverviewUiCopy> = {
+  en: {
+    mobileTitle: 'Overview',
+    students: 'Students',
+    free: 'Free',
+    due: 'Due',
+    issues: 'Issues',
+    addStudentBtn: '+ Student',
+    recordRentBtn: '₹ Rent',
+    setupPill: (occupied, total) => `Setup: ${occupied}/${total} beds → Logbook`,
+    allClearPill: 'All clear',
+    pendingPill: (count) => `${count} pending`,
+    pilotFreeChip: '★ Pilot Free',
+    inLabel: 'In',
+    outLabel: 'Out',
+    netLabel: 'Net',
+    expensesLink: 'Expenses',
+    reportsLink: 'Reports',
+    listingOn: 'Listing ON',
+    listingOff: 'Listing OFF',
+    photosBtn: 'Photos',
+    leadsBtn: (count) => `Leads ${count}`,
+    directoryBtn: 'Directory',
+    notificationsTitle: 'Notifications',
+    noNewAlerts: 'All caught up — 0 new alerts',
+    viewAllAlerts: 'Inbox',
+    markReadBtn: 'Done',
+    quickPayBtn: '₹ Pay',
+    assistantLabel: 'PG Assistant',
+    promptUnpaid: 'Who owes?',
+    promptWhatsapp: 'WhatsApp draft',
+    promptLeads: (leads) => `Why ${leads} leads?`,
+  },
+  te: {
+    mobileTitle: 'సారాంశం',
+    students: 'విద్యార్థులు',
+    free: 'ఖాళీ',
+    due: 'బాకీ',
+    issues: 'సమస్యలు',
+    addStudentBtn: '+ విద్యార్థి',
+    recordRentBtn: '₹ అద్దె',
+    setupPill: (occupied, total) => `సెటప్: ${occupied}/${total} బెడ్లు → లాగ్‌బుక్`,
+    allClearPill: 'అన్నీ సిద్ధం',
+    pendingPill: (count) => `${count} పెండింగ్`,
+    pilotFreeChip: '★ పైలట్ ఫ్రీ',
+    inLabel: 'వచ్చింది',
+    outLabel: 'ఖర్చు',
+    netLabel: 'మిగులు',
+    expensesLink: 'ఖర్చులు',
+    reportsLink: 'నివేదిక',
+    listingOn: 'లిస్టింగ్ ON',
+    listingOff: 'లిస్టింగ్ OFF',
+    photosBtn: 'ఫోటోలు',
+    leadsBtn: (count) => `లీడ్స్ ${count}`,
+    directoryBtn: 'డైరెక్టరీ',
+    notificationsTitle: 'నోటిఫికేషన్లు',
+    noNewAlerts: 'కొత్త అలర్ట్లు ఏవీ లేవు',
+    viewAllAlerts: 'ఇన్‌బాక్స్',
+    markReadBtn: 'సరే',
+    quickPayBtn: '₹ చెల్లించు',
+    assistantLabel: 'PG అసిస్టెంట్',
+    promptUnpaid: 'ఎవరు బాకీ?',
+    promptWhatsapp: 'WhatsApp మెసేజ్',
+    promptLeads: (leads) => `${leads} లీడ్స్ ఎందుకు?`,
+  },
+};
+
+export function getOverviewUiCopy(lang: LanguageCode): OverviewUiCopy {
+  return OVERVIEW_COPY[lang] ?? OVERVIEW_COPY.en;
+}
 
 export type PgAssistantPromptId = 'unpaid' | 'whatsapp' | 'leads';
 

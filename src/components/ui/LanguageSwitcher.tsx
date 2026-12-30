@@ -89,7 +89,8 @@ export function LanguageSwitcher({
         }`}
       >
         <Globe className="h-3.5 w-3.5 shrink-0 text-[#065F46] dark:text-emerald-400" aria-hidden="true" />
-        <span className="font-mono text-slate-900 dark:text-white">{language === 'te' ? 'తెలుగు' : 'EN'}</span>
+        <span className="font-mono text-slate-900 sm:hidden dark:text-white">{language === 'te' ? 'తె' : 'EN'}</span>
+        <span className="hidden font-mono text-slate-900 sm:inline dark:text-white">{language === 'te' ? 'తెలుగు' : 'EN'}</span>
         <span aria-hidden="true" className="text-slate-400 dark:text-slate-500">
           /
         </span>

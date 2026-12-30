@@ -38,6 +38,7 @@ interface DashboardLayoutProps {
   title: string;
   mobileTitle?: string;
   breadcrumb?: string;
+  hideBreadcrumbOnMobile?: boolean;
   actions?: React.ReactNode;
   inlineHeaderControl?: React.ReactNode;
   hideActionsOnMobile?: boolean;
@@ -143,6 +144,7 @@ export function DashboardLayout({
   title,
   mobileTitle,
   breadcrumb,
+  hideBreadcrumbOnMobile = false,
   actions,
   inlineHeaderControl,
   hideActionsOnMobile = false,
@@ -394,7 +396,9 @@ export function DashboardLayout({
           <div className="flex min-w-0 flex-1 items-center justify-between gap-1.5 sm:gap-2">
             <div className="min-w-0 flex-1">
               {breadcrumb && (
-                <p className="truncate text-[11px] font-medium text-slate-600 sm:text-xs dark:text-slate-300">
+                <p
+                  className={`${hideBreadcrumbOnMobile ? 'hidden sm:block ' : ''}truncate text-[11px] font-medium text-slate-600 sm:text-xs dark:text-slate-300`}
+                >
                   {breadcrumb}
                 </p>
               )}
