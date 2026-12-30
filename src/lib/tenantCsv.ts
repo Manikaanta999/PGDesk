@@ -1,5 +1,5 @@
 import Papa from 'papaparse';
-import { formatDateDDMMYYYY, formatIndianPhone } from './format.ts';
+import { formatBedLabel, formatDateDDMMYYYY, formatIndianPhone } from './format.ts';
 
 export interface TenantCsvRow {
   id: number;
@@ -51,7 +51,7 @@ export function formatRoomAssignment(
   }
 
   const roomPart = room ? `Room ${room}${type ? ` (${type})` : ''}` : '';
-  const bedPart = bed && bed.toLowerCase() !== 'unassigned' ? `Bed ${bed}` : '';
+  const bedPart = bed && bed.toLowerCase() !== 'unassigned' ? formatBedLabel(bed) : '';
 
   if (roomPart && bedPart) return `${roomPart} - ${bedPart}`;
   return roomPart || bedPart || 'Unassigned';

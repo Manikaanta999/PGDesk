@@ -35,8 +35,23 @@ export function formatTitleCase(value: string | null | undefined): string {
 }
 
 export function formatBedLabel(value: string | null | undefined): string {
-  const label = value?.trim().replace(/^(?:bed\s*)+/i, '').trim();
+  const raw = value?.trim() || '';
+  if (/^unassigned$/i.test(raw)) return 'Unassigned';
+  const label = raw.replace(/^(?:bed\s*)+/i, '').trim();
   return `Bed ${label || '—'}`;
+}
+
+export function formatRoomBedText(
+  roomNumber: string | null | undefined,
+  bedLabel: string | null | undefined
+): string {
+  const room = (roomNumber || '').trim();
+  const bed = (bedLabel || '').trim();
+  const normalizedBed = bed && !/^unassigned$/i.test(bed) ? formatBedLabel(bed) : '';
+  if (room && normalizedBed) return `Room ${room} · ${normalizedBed}`;
+  if (room) return `Room ${room}`;
+  if (normalizedBed) return normalizedBed;
+  return 'Unassigned';
 }
 
 const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];

@@ -552,7 +552,7 @@ export function OverviewPage() {
       aria-label="Filter dashboard by hostel"
       value={selectedPropertyId}
       onChange={(e) => setSelectedPropertyId(e.target.value)}
-      className="min-h-[40px] w-full max-w-[220px] rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 focus:border-emerald-500 focus:outline-none sm:min-h-[38px] dark:border-slate-700/80 dark:bg-[#0B1220] dark:text-slate-100"
+      className="min-h-[40px] w-auto max-w-[220px] rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 focus:border-emerald-500 focus:outline-none sm:min-h-[38px] dark:border-slate-700/80 dark:bg-[#0B1220] dark:text-slate-100"
     >
       <option value="">All Hostels</option>
       {data?.properties.map((p) => (

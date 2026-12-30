@@ -48,6 +48,7 @@ import { useToast } from '../../context/ToastContext';
 import { ApiError, apiFetch, downloadAuthorizedFile } from '../../lib/api';
 import { type DuplicateConflictInfo, parseDuplicateConflict, useSubmissionLock } from '../../lib/duplicateProtection';
 import {
+  formatBedLabel,
   formatDateIN,
   formatIndianPhone,
   formatINR,
@@ -959,7 +960,7 @@ export function TenantPortalPage() {
                         <dt className="shrink-0 text-slate-500 dark:text-slate-400">Room &amp; Bed</dt>
                         <dd className="min-w-0 break-words text-right font-mono font-semibold">
                           {data.room ? `Room ${data.room.roomNumber}` : 'Room'}{' '}
-                          {data.bed ? `· Bed ${data.bed.bedLabel}` : ''}
+                          {data.bed ? `· ${formatBedLabel(data.bed.bedLabel)}` : ''}
                         </dd>
                       </div>
                       <div className="flex justify-between gap-3">
@@ -1189,7 +1190,7 @@ export function TenantPortalPage() {
                   <p className="mt-0.5 text-sm text-slate-600 dark:text-slate-300">
                     {data.property?.name || data.organization?.name} ·{' '}
                     {data.room ? `Room ${data.room.roomNumber}` : 'Assigned Room'}
-                    {data.bed ? ` · Bed ${data.bed.bedLabel}` : ''}
+                    {data.bed ? ` · ${formatBedLabel(data.bed.bedLabel)}` : ''}
                   </p>
                 </div>
 
@@ -1224,7 +1225,7 @@ export function TenantPortalPage() {
                   <p className="text-xs text-slate-600 dark:text-slate-300">Room &amp; Bed</p>
                   <p className="mt-0.5 font-mono text-sm font-semibold text-slate-900 dark:text-slate-100">
                     {data.room ? `Room ${data.room.roomNumber}` : 'Room'}
-                    {data.bed ? ` · Bed ${data.bed.bedLabel}` : ''}
+                    {data.bed ? ` · ${formatBedLabel(data.bed.bedLabel)}` : ''}
                   </p>
                 </div>
                 <div>

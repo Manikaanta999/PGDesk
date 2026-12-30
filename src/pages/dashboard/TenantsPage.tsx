@@ -1,13 +1,38 @@
 import { Select } from '../../components/ui/Select';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { ColumnDef } from '@tanstack/react-table';
-import { Check, Copy, Download, Link2, MessageCircle, Pencil, Plus, Search, Upload, X } from 'lucide-react';
+import {
+  Briefcase,
+  Building2,
+  Calendar,
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  Download,
+  IndianRupee,
+  Link2,
+  MessageCircle,
+  Pencil,
+  Phone,
+  Plus,
+  Search,
+  ShieldCheck,
+  Upload,
+  UserCheck,
+  Users,
+  X,
+} from 'lucide-react';
+import {
+  RecordPaymentModal,
+  type RecordPaymentSubmitPayload,
+  type RecordPaymentTarget,
+} from '../../components/billing/RecordPaymentModal';
 import { AddHistoricalStayModal, type HistoricalPropertyOption } from '../../components/tenants/AddHistoricalStayModal';
 import { SendManualWhatsappModal, type ManualWhatsappTarget } from '../../components/whatsapp/SendManualWhatsappModal';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { AccessibleModal } from '../../components/ui/AccessibleModal';
-import { DataTable } from '../../components/ui/DataTable';
 import { DuplicateConflictBanner } from '../../components/ui/DuplicateConflictBanner';
 import { ErrorRetryCard } from '../../components/ui/ErrorRetryCard';
 import {
@@ -19,17 +44,27 @@ import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { useToast } from '../../context/ToastContext';
 import { apiFetch } from '../../lib/api';
-import { calculateAdmissionInvoice, deriveInvoiceStatus, validateMaskedIdNumber } from '../../lib/billing';
-import { formatAccountLinkStatus, formatInvoiceStatus, formatTenantStatus } from '../../lib/dashboardHelpers';
+import { calculateAdmissionInvoice, validateMaskedIdNumber } from '../../lib/billing';
+import { formatAccountLinkStatus, formatTenantStatus } from '../../lib/dashboardHelpers';
 import {
   formatBedLabel,
   formatDateIN,
   formatIndianPhone,
   formatINR,
+  formatRoomBedText,
   formatTitleCase,
 } from '../../lib/format';
 import { buildTenantsCsv, getTenantsCsvFilename } from '../../lib/tenantCsv';
 import { uploadFileWithProgress } from '../../lib/fileUpload';
+
+interface OpenInvoiceSummary {
+  invoiceId: number;
+  invoiceNumber: string;
+  periodLabel: string;
+  totalAmount: number;
+  paidAmount: number;
+  balanceDue: number;
+}
 
 interface TenantRow {
   id: number;
@@ -58,9 +93,60 @@ interface TenantRow {
   paidTotal?: number;
   invoiceCount?: number;
   rentStatus?: string;
+  openInvoiceCount?: number;
+  openInvoice?: OpenInvoiceSummary | null;
+  whatsappNotificationConsent?: boolean;
   whatsappNotificationOptOutAt?: string | null;
   occupation: string;
   companyOrCollege: string;
+}
+
+type ResidentsTab = 'DUES' | 'ALL' | 'LEFT';
+
+const PAGE_SIZE = 25;
+
+function getPaymentBadge(
+  t: Pick<TenantRow, 'balanceDue' | 'paidTotal' | 'invoiceCount' | 'rentStatus'>,
+  isTe: boolean
+): { label: string; className: string } {
+  if (t.balanceDue > 0) {
+    const isPartPaid = t.rentStatus === 'PARTIAL' || (t.paidTotal ?? 0) > 0;
+    return isPartPaid
+      ? {
+          label: isTe ? 'పాక్షికం (Part paid)' : 'Part paid',
+          className:
+            'border-amber-500/35 bg-amber-500/12 text-amber-800 dark:border-amber-400/35 dark:bg-amber-500/15 dark:text-amber-300',
+        }
+      : {
+          label: isTe ? 'బాకీ (Unpaid)' : 'Unpaid',
+          className:
+            'border-rose-500/35 bg-rose-500/12 text-rose-700 dark:border-rose-400/35 dark:bg-rose-500/15 dark:text-rose-300',
+        };
+  }
+  if ((t.invoiceCount ?? 0) === 0 || t.rentStatus === 'NO_INVOICE') {
+    return {
+      label: isTe ? 'చెల్లించలేదు (Unpaid)' : 'Unpaid',
+      className:
+        'border-amber-500/35 bg-amber-500/12 text-amber-800 dark:border-amber-400/35 dark:bg-amber-500/15 dark:text-amber-300',
+    };
+  }
+  return {
+    label: isTe ? 'చెల్లించారు (Paid)' : 'Paid',
+    className:
+      'border-emerald-500/35 bg-emerald-500/12 text-[#065F46] dark:border-emerald-400/35 dark:bg-emerald-500/15 dark:text-emerald-300',
+  };
+}
+
+function formatCompactRoomBedBlock(
+  roomNumber: string | null | undefined,
+  bedLabel: string | null | undefined
+): string {
+  const room = (roomNumber || '').trim();
+  const cleanBed = formatBedLabel(bedLabel);
+  const bedShort = cleanBed.startsWith('Bed ') ? `B${cleanBed.slice(4)}` : cleanBed;
+  if (room && cleanBed !== 'Unassigned') return `${room} · ${bedShort}`;
+  if (room) return `Rm ${room}`;
+  return cleanBed;
 }
 
 interface PropertyBrief {
@@ -109,21 +195,40 @@ export function TenantsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const { user, organization } = useAuth();
   const isOwner = user?.role === 'OWNER';
-  const { language, tHeading } = useLanguage();
+  const { language } = useLanguage();
   const isTe = language === 'te';
   const { showToast } = useToast();
 
   const [tenants, setTenants] = useState<TenantRow[]>([]);
+  const [totalTenants, setTotalTenants] = useState(0);
+  const [page, setPage] = useState(1);
+  const [totalOutstanding, setTotalOutstanding] = useState(0);
+  const [owingCount, setOwingCount] = useState(0);
+  const [counts, setCounts] = useState<{ dues: number; all: number; movedOut: number }>({
+    dues: 0,
+    all: 0,
+    movedOut: 0,
+  });
+  const [loading, setLoading] = useState(true);
   const [properties, setProperties] = useState<PropertyBrief[]>([]);
   const [allHistoricalProperties, setAllHistoricalProperties] = useState<HistoricalPropertyOption[]>([]);
-  const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState(
-    searchParams.get('historical') === '1' ? 'HISTORICAL' : (searchParams.get('status') || 'ALL')
-  );
+  const [searchInput, setSearchInput] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [activeTabFilter, setActiveTabFilter] = useState<ResidentsTab>(() => {
+    const raw = (searchParams.get('status') || '').toUpperCase();
+    if (raw === 'LEFT') return 'LEFT';
+    if (raw === 'DUES' || searchParams.get('dueOnly') === '1') return 'DUES';
+    return 'ALL';
+  });
   const [propertyFilter, setPropertyFilter] = useState(searchParams.get('propertyId') || '');
-  const [dueOnly, setDueOnly] = useState(false);
+  const [hostelSheetOpen, setHostelSheetOpen] = useState(false);
+  const [detailTenant, setDetailTenant] = useState<TenantRow | null>(null);
+  const [payTargets, setPayTargets] = useState<RecordPaymentTarget[]>([]);
+  const [activePayTarget, setActivePayTarget] = useState<RecordPaymentTarget | null>(null);
+  const [recordingPayment, setRecordingPayment] = useState(false);
   const [exportingCsv, setExportingCsv] = useState(false);
   const [historicalModalOpen, setHistoricalModalOpen] = useState(searchParams.get('historical') === '1');
+  const savedScrollYRef = useRef<number | null>(null);
 
   // Onboarding Wizard Modal
   const [wizardOpen, setWizardOpen] = useState(searchParams.get('new') === '1');
@@ -214,38 +319,103 @@ export function TenantsPage() {
 
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  const loadTenants = useCallback(async () => {
-    const params = new URLSearchParams({ pageSize: '100' });
-    if (statusFilter === 'HISTORICAL') {
-      params.set('recordSource', 'HISTORICAL_IMPORT');
-    } else if (statusFilter !== 'ALL') {
-      params.set('status', statusFilter);
+  useEffect(() => {
+    const timer = globalThis.setTimeout(() => {
+      setDebouncedSearch(searchInput.trim());
+    }, 180);
+    return () => globalThis.clearTimeout(timer);
+  }, [searchInput]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [activeTabFilter, propertyFilter, debouncedSearch]);
+
+  const preserveScroll = useCallback(() => {
+    if (typeof window !== 'undefined') {
+      savedScrollYRef.current = window.scrollY;
+    }
+  }, []);
+
+  const restoreScrollIfSaved = useCallback(() => {
+    const y = savedScrollYRef.current;
+    if (y === null || typeof window === 'undefined' || typeof window.scrollTo !== 'function') return;
+    savedScrollYRef.current = null;
+    if (typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(() => window.scrollTo({ top: y, behavior: 'auto' }));
+    } else {
+      window.scrollTo({ top: y, behavior: 'auto' });
+    }
+  }, []);
+
+  const loadTenants = useCallback(async (opts?: { keepScroll?: boolean }) => {
+    const params = new URLSearchParams({
+      page: String(page),
+      pageSize: String(PAGE_SIZE),
+      sortBy: 'DUE_DESC',
+    });
+    if (activeTabFilter === 'DUES') {
+      params.set('status', 'DUES');
+      params.set('dueOnly', 'true');
+    } else if (activeTabFilter === 'LEFT') {
+      params.set('status', 'LEFT');
+    } else {
+      params.set('status', 'ALL');
     }
     if (propertyFilter) params.set('propertyId', propertyFilter);
-    if (dueOnly) params.set('dueOnly', 'true');
-    if (search.trim()) params.set('search', search.trim());
+    if (debouncedSearch) params.set('search', debouncedSearch);
 
     setLoadError(null);
+    if (!opts?.keepScroll) setLoading(true);
     try {
       const [tRes, pRes] = await Promise.all([
-        apiFetch<{ tenants: TenantRow[] }>(`/api/tenants?${params.toString()}`),
+        apiFetch<{
+          tenants: TenantRow[];
+          total?: number;
+          totalOutstanding?: number;
+          owingCount?: number;
+          counts?: { dues: number; all: number; movedOut: number };
+        }>(`/api/tenants?${params.toString()}`),
         apiFetch<{ properties: PropertyBrief[]; archivedProperties?: PropertyBrief[] }>('/api/properties'),
       ]);
-      setTenants(tRes.tenants);
+      const list = Array.isArray(tRes.tenants) ? tRes.tenants : [];
+      setTenants(list);
+      setTotalTenants(typeof tRes.total === 'number' ? tRes.total : list.length);
+      setTotalOutstanding(
+        typeof tRes.totalOutstanding === 'number'
+          ? tRes.totalOutstanding
+          : list.reduce((s, r) => s + Math.max(0, r.balanceDue || 0), 0)
+      );
+      setOwingCount(
+        typeof tRes.owingCount === 'number'
+          ? tRes.owingCount
+          : list.filter((r) => (r.balanceDue || 0) > 0).length
+      );
+      if (tRes.counts) {
+        setCounts(tRes.counts);
+      } else {
+        setCounts({
+          dues: list.filter((r) => (r.balanceDue || 0) > 0).length,
+          all: list.length,
+          movedOut: list.filter((r) => r.status === 'LEFT').length,
+        });
+      }
       setProperties(pRes.properties);
       setAllHistoricalProperties([...pRes.properties, ...(pRes.archivedProperties ?? [])]);
       if (pRes.properties.length > 0) {
         setForm((prev) => ({ ...prev, propertyId: prev.propertyId || pRes.properties[0].id }));
       }
+      if (opts?.keepScroll) restoreScrollIfSaved();
     } catch (err: any) {
-      const msg = err.message || 'Failed to load tenants';
+      const msg = err.message || 'Failed to load residents';
       setLoadError(msg);
       showToast(msg, 'error');
+    } finally {
+      setLoading(false);
     }
-  }, [statusFilter, propertyFilter, dueOnly, search, showToast]);
+  }, [activeTabFilter, propertyFilter, debouncedSearch, page, showToast, restoreScrollIfSaved]);
 
   useEffect(() => {
-    loadTenants();
+    void loadTenants();
   }, [loadTenants]);
 
   useEffect(() => {
@@ -471,10 +641,11 @@ export function TenantsPage() {
       showToast(successMsg);
       setWizardOpen(false);
       setStep(1);
-      setSearch('');
-      setStatusFilter('ALL');
+      setSearchInput('');
+      setDebouncedSearch('');
+      setActiveTabFilter('ALL');
       setPropertyFilter('');
-      setDueOnly(false);
+      setPage(1);
       setSearchParams({});
       const nextKey =
         typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `adm-${Date.now()}`;
@@ -504,8 +675,7 @@ export function TenantsPage() {
         generateJoiningInvoice: true,
         sendWhatsappWelcome: true,
       });
-      const fresh = await apiFetch<{ tenants: TenantRow[] }>('/api/tenants?pageSize=100');
-      setTenants(fresh.tenants);
+      await loadTenants({ keepScroll: true });
     } catch (err: any) {
       const conflict = parseDuplicateConflict(err);
       if (conflict) {
@@ -522,17 +692,21 @@ export function TenantsPage() {
   const handleDownloadCsv = async () => {
     setExportingCsv(true);
     try {
-      const params = new URLSearchParams({ pageSize: '100' });
-      if (statusFilter !== 'ALL') params.set('status', statusFilter);
+      const params = new URLSearchParams({ pageSize: '100', sortBy: 'DUE_DESC' });
+      if (activeTabFilter === 'DUES') {
+        params.set('status', 'DUES');
+        params.set('dueOnly', 'true');
+      } else if (activeTabFilter === 'LEFT') {
+        params.set('status', 'LEFT');
+      }
       if (propertyFilter) params.set('propertyId', propertyFilter);
-      if (dueOnly) params.set('dueOnly', 'true');
-      if (search.trim()) params.set('search', search.trim());
+      if (debouncedSearch) params.set('search', debouncedSearch);
 
       const exported: TenantRow[] = [];
       let total = 0;
-      let page = 1;
+      let nextPage = 1;
       do {
-        params.set('page', String(page));
+        params.set('page', String(nextPage));
         const result = await apiFetch<{
           tenants: TenantRow[];
           total: number;
@@ -540,11 +714,11 @@ export function TenantsPage() {
         }>(`/api/tenants?${params.toString()}`);
         exported.push(...result.tenants);
         total = result.total;
-        page += 1;
+        nextPage += 1;
       } while (exported.length < total);
 
       if (exported.length === 0) {
-        showToast('No matching tenants to export', 'info');
+        showToast('No matching residents to export', 'info');
         return;
       }
 
@@ -558,15 +732,131 @@ export function TenantsPage() {
       link.click();
       document.body.removeChild(link);
       URL.revokeObjectURL(url);
-      showToast(`Exported ${exported.length} tenant${exported.length === 1 ? '' : 's'} to CSV`);
+      showToast(`Exported ${exported.length} resident${exported.length === 1 ? '' : 's'} to CSV`);
     } catch (error: any) {
-      showToast(error.message || 'Could not export tenant records.', 'error');
+      showToast(error.message || 'Could not export resident records.', 'error');
     } finally {
       setExportingCsv(false);
     }
   };
 
+  const openRecordPaymentForTenant = useCallback(
+    async (t: TenantRow) => {
+      preserveScroll();
+      const baseTarget = t.openInvoice
+        ? {
+            invoiceId: t.openInvoice.invoiceId,
+            invoiceNumber: t.openInvoice.invoiceNumber,
+            tenantName: t.name,
+            roomNumber: t.roomNumber,
+            bedLabel: formatBedLabel(t.bedLabel),
+            periodLabel: t.openInvoice.periodLabel,
+            totalAmount: t.openInvoice.totalAmount,
+            paidAmount: t.openInvoice.paidAmount,
+            balanceDue: t.openInvoice.balanceDue,
+            tenantPhone: t.phone || undefined,
+            whatsappNotificationConsent: t.whatsappNotificationConsent,
+            whatsappOptedOut: Boolean(t.whatsappNotificationOptOutAt),
+          }
+        : null;
+
+      if (baseTarget) {
+        setPayTargets([baseTarget]);
+        setActivePayTarget(baseTarget);
+      }
+
+      if (!baseTarget || (t.openInvoiceCount ?? 0) > 1) {
+        try {
+          const invRes = await apiFetch<{
+            invoices: Array<{
+              id: number;
+              invoiceNumber: string;
+              periodLabel: string;
+              amount: number;
+              paidAmount: number;
+              balanceDue: number;
+              tenantName: string;
+              tenantPhone?: string;
+              roomNumber?: string;
+              bedLabel?: string;
+              whatsappNotificationConsent?: boolean;
+              whatsappOptedOut?: boolean;
+            }>;
+          }>(`/api/billing/invoices?tenantId=${t.id}&pageSize=50`);
+          const openTargets: RecordPaymentTarget[] = (invRes.invoices || [])
+            .filter((inv) => inv.balanceDue > 0)
+            .map((inv) => ({
+              invoiceId: inv.id,
+              invoiceNumber: inv.invoiceNumber,
+              tenantName: inv.tenantName || t.name,
+              roomNumber: inv.roomNumber || t.roomNumber,
+              bedLabel: formatBedLabel(inv.bedLabel || t.bedLabel),
+              periodLabel: inv.periodLabel,
+              totalAmount: inv.amount,
+              paidAmount: inv.paidAmount,
+              balanceDue: inv.balanceDue,
+              tenantPhone: inv.tenantPhone || t.phone || undefined,
+              whatsappNotificationConsent:
+                inv.whatsappNotificationConsent ?? t.whatsappNotificationConsent,
+              whatsappOptedOut: inv.whatsappOptedOut ?? Boolean(t.whatsappNotificationOptOutAt),
+            }));
+          if (openTargets.length > 0) {
+            setPayTargets(openTargets);
+            setActivePayTarget(openTargets[0]);
+            return;
+          }
+          if (!baseTarget) {
+            showToast('No unpaid billing invoice found for this resident.', 'info');
+            navigate(`/dashboard/billing?search=${encodeURIComponent(t.name)}`);
+          }
+        } catch {
+          if (!baseTarget) {
+            navigate(`/dashboard/billing?search=${encodeURIComponent(t.name)}`);
+          }
+        }
+      }
+    },
+    [navigate, preserveScroll, showToast]
+  );
+
+  const handleConfirmRecordPayment = async (payload: RecordPaymentSubmitPayload) => {
+    if (recordingPayment) return;
+    preserveScroll();
+    setRecordingPayment(true);
+    try {
+      await apiFetch('/api/billing/payments', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      showToast(`Payment of ${formatINR(payload.amount)} saved.`, 'success');
+      setActivePayTarget(null);
+      setPayTargets([]);
+      setDetailTenant(null);
+      await loadTenants({ keepScroll: true });
+    } catch (err: any) {
+      showToast(err.message || 'Could not record payment', 'error');
+    } finally {
+      setRecordingPayment(false);
+    }
+  };
+
+  const openWhatsappForTenant = (t: TenantRow) => {
+    preserveScroll();
+    setWhatsappTarget({
+      tenantId: t.id,
+      tenantName: t.name,
+      phone: t.phone,
+      invoiceId: t.openInvoice?.invoiceId,
+      invoiceNumber: t.openInvoice?.invoiceNumber,
+      balanceDue: t.balanceDue,
+      paidAmount: t.paidTotal,
+      whatsappOptedOut: Boolean(t.whatsappNotificationOptOutAt),
+      defaultType: t.balanceDue > 0 ? 'RENT_REMINDER' : 'TENANT_ADMISSION',
+    });
+  };
+
   const handleIssueStudentInvite = useCallback(async (tenant: TenantRow) => {
+    preserveScroll();
     setInviteBusyId(tenant.id);
     try {
       const res = await apiFetch<{ message?: string; invitationUrl?: string }>(
@@ -585,189 +875,52 @@ export function TenantsPage() {
     } finally {
       setInviteBusyId(null);
     }
-  }, [showToast]);
+  }, [preserveScroll, showToast]);
 
-  const columns = useMemo<ColumnDef<TenantRow>[]>(
-    () => [
-      {
-        accessorKey: 'name',
-        header: 'Resident',
-        cell: ({ row }) => (
-          <div>
-            <Link
-              to={`/dashboard/tenants/${row.original.id}`}
-              className="font-semibold text-slate-900 hover:text-[#065F46] dark:text-white dark:hover:text-teal-400"
-            >
-              {row.original.name}
-            </Link>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              {row.original.phone ? formatIndianPhone(row.original.phone) : row.original.email || 'No contact'} ·{' '}
-              {row.original.companyOrCollege || row.original.occupation} ·{' '}
-              {formatAccountLinkStatus(row.original.accountLinkStatus)}
-            </p>
-          </div>
-        ),
-      },
-      {
-        accessorKey: 'bedLabel',
-        header: 'Hostel / Room & Bed',
-        cell: ({ row }) => {
-          const isHist = row.original.recordSource === 'HISTORICAL_IMPORT';
-          return (
-            <div>
-              <p className="font-mono text-xs font-semibold text-slate-800 dark:text-slate-200">
-                {row.original.roomNumber
-                  ? `Room ${row.original.roomNumber} · Bed ${row.original.bedLabel}`
-                  : isHist
-                    ? row.original.historicalBedLabel || 'Historical Stay'
-                    : `Bed ${row.original.bedLabel}`}
-                {isHist ? ' (Ref)' : ''}
-              </p>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                {row.original.propertyName}
-                {row.original.propertyRecordStatus === 'ARCHIVED' ? ' (Archived)' : ''}
-              </p>
-            </div>
-          );
-        },
-      },
-      {
-        accessorKey: 'monthlyRent',
-        header: 'Monthly Rent',
-        cell: ({ row }) => (
-          <span className="font-mono text-sm font-medium tabular-nums">
-            {row.original.monthlyRent !== null && row.original.monthlyRent !== undefined
-              ? formatINR(row.original.monthlyRent)
-              : 'Not recorded'}
-          </span>
-        ),
-      },
-      {
-        accessorKey: 'balanceDue',
-        header: 'Due Balance',
-        cell: ({ row }) => {
-          const { balanceDue, invoiceCount, rentStatus } = row.original;
-          const noInvoiceYet = invoiceCount === 0 || rentStatus === 'NO_INVOICE';
-          if (balanceDue > 0) {
-            return (
-              <div>
-                <span className="font-mono text-sm font-semibold tabular-nums text-red-600 dark:text-red-400">
-                  {formatINR(balanceDue)}
-                </span>
-                {rentStatus && (
-                  <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                    {formatInvoiceStatus(rentStatus)}
-                  </p>
-                )}
-              </div>
-            );
-          }
-          if (noInvoiceYet) {
-            return <span className="font-mono text-xs font-semibold text-amber-700 dark:text-amber-400">Unpaid</span>;
-          }
-          return <span className="font-mono text-sm font-semibold text-emerald-700 dark:text-emerald-400">Paid</span>;
-        },
-      },
-      {
-        accessorKey: 'status',
-        header: 'Status',
-        cell: ({ row }) => (
-          <div className="flex flex-col items-start gap-1">
-            <span
-              className={`text-xs font-semibold ${
-                row.original.status === 'ACTIVE'
-                  ? 'text-emerald-700 dark:text-emerald-400'
-                  : row.original.status === 'NOTICE'
-                    ? 'text-amber-700 dark:text-amber-400'
-                    : 'text-slate-500 dark:text-slate-400'
-              }`}
-            >
-              {formatTenantStatus(row.original.status)}
-            </span>
-            {row.original.recordSource === 'HISTORICAL_IMPORT' && (
-              <span className="inline-flex rounded-full border border-slate-200 bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                Previous Stay
-              </span>
-            )}
-          </div>
-        ),
-      },
-      {
-        accessorKey: 'joinDate',
-        header: 'Joined',
-        cell: ({ row }) => <span className="text-xs tabular-nums">{formatDateIN(row.original.joinDate)}</span>,
-      },
-      {
-        id: 'actions',
-        header: 'Actions',
-        cell: ({ row }) => {
-          const t = row.original;
-          const canInvite =
-            row.original.recordSource !== 'HISTORICAL_IMPORT' &&
-            (isOwner || user?.role === 'MANAGER') &&
-            !t.userId &&
-            Boolean(t.email) &&
-            (t.status === 'ACTIVE' || t.status === 'NOTICE');
-          return (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Link
-                to={`/dashboard/tenants/${t.id}?edit=1`}
-                className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-              >
-                <Pencil className="h-3 w-3" />
-                <span>Edit</span>
-              </Link>
-              {canInvite && (
-                <button
-                  type="button"
-                  disabled={inviteBusyId === t.id}
-                  onClick={() => void handleIssueStudentInvite(t)}
-                  className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[11px] font-semibold text-[#065F46] hover:bg-emerald-500/15 disabled:opacity-50 dark:border-emerald-400/30 dark:bg-emerald-500/10 dark:text-emerald-400"
-                >
-                  <Link2 className="h-3 w-3" />
-                  <span>{inviteBusyId === t.id ? 'Creating...' : 'Invite Link'}</span>
-                </button>
-              )}
-              {row.original.recordSource !== 'HISTORICAL_IMPORT' &&
-                (isOwner || user?.role === 'MANAGER') &&
-                t.status !== 'LEFT' && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setWhatsappTarget({
-                        tenantId: t.id,
-                        tenantName: t.name,
-                        phone: t.phone,
-                        balanceDue: t.balanceDue,
-                        paidAmount: t.paidTotal,
-                        whatsappOptedOut: Boolean(t.whatsappNotificationOptOutAt),
-                        defaultType: t.balanceDue > 0 ? 'RENT_REMINDER' : 'TENANT_ADMISSION',
-                      })
-                    }
-                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-white/10 dark:text-slate-200 dark:hover:bg-white/5"
-                  >
-                    <MessageCircle className="h-3 w-3 text-[#065F46] dark:text-emerald-400" />
-                    <span>WhatsApp</span>
-                  </button>
-                )}
-            </div>
-          );
-        },
-      },
-    ],
-    [handleIssueStudentInvite, inviteBusyId, isOwner, user?.role]
-  );
+  const openAddWizard = () => {
+    preserveScroll();
+    setAdmissionIdempotencyKey(
+      typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `adm-${Date.now()}`
+    );
+    setStep(1);
+    setWizardOpen(true);
+  };
+
+  const selectedPropertyName = useMemo(() => {
+    if (!propertyFilter) return isTe ? 'అన్ని హాస్టళ్లు' : 'All Hostels';
+    const match = allHistoricalProperties.find((p) => String(p.id) === propertyFilter);
+    return match ? match.name : isTe ? 'హాస్టల్' : 'Hostel';
+  }, [allHistoricalProperties, isTe, propertyFilter]);
+
+  const hasActiveFilters = Boolean(debouncedSearch || propertyFilter || activeTabFilter !== 'ALL');
+  const totalPages = Math.max(1, Math.ceil(totalTenants / PAGE_SIZE));
 
   return (
     <DashboardLayout
-      title={tHeading('heading.pageStudents')}
-      breadcrumb="Home / Students"
+      title={isTe ? 'నివాసులు (Residents)' : 'Residents'}
+      mobileTitle={isTe ? 'నివాసులు' : 'Residents'}
+      breadcrumb="Home / Residents"
+      hideBreadcrumbOnMobile
+      hideActionsOnMobile
+      inlineHeaderControl={
+        <button
+          type="button"
+          onClick={openAddWizard}
+          className="pg-btn-primary h-11 min-h-[44px] shrink-0 px-3.5 text-sm whitespace-nowrap"
+        >
+          <Plus className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>
+            {isTe ? 'చేర్చు' : 'Add'}
+            <span className="sr-only sm:not-sr-only"> Student</span>
+          </span>
+        </button>
+      }
       actions={
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => void handleDownloadCsv()}
-            disabled={exportingCsv || tenants.length === 0}
+            disabled={exportingCsv || totalTenants === 0}
             className="pg-btn-secondary min-h-[44px] px-3.5 py-2 text-xs disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
           >
             <Download className="h-3.5 w-3.5" />
@@ -775,197 +928,742 @@ export function TenantsPage() {
           </button>
           <button
             type="button"
-            onClick={() => {
-              setAdmissionIdempotencyKey(
-                typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `adm-${Date.now()}`
-              );
-              setStep(1);
-              setWizardOpen(true);
-            }}
-            className="pg-btn-primary min-h-[44px] px-3.5 py-2 text-xs whitespace-nowrap"
+            onClick={openAddWizard}
+            className="pg-btn-primary min-h-[44px] px-4 py-2 text-xs whitespace-nowrap"
           >
-            <Plus className="h-3.5 w-3.5" />
-            <span>Add Student</span>
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            <span>{isTe ? 'విద్యార్థిని చేర్చండి' : 'Add Student'}</span>
           </button>
         </div>
       }
     >
-      <p className="mb-4 hidden text-sm text-slate-600 sm:block dark:text-slate-400">
-        Manage all students staying in your hostels.
-      </p>
+      <div className="min-w-0 space-y-3.5">
+        {/* 1. Compact Outstanding Summary Strip */}
+        <section
+          aria-label={isTe ? 'మొత్తం బాకీ సారాంశం' : 'Outstanding dues summary'}
+          className="pg-card-static flex min-w-0 flex-wrap items-center justify-between gap-3 px-4 py-3.5"
+        >
+          <div className="min-w-0">
+            <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
+              {isTe ? 'మొత్తం రావలసిన బాకీ' : 'Total outstanding'}
+            </p>
+            <p
+              data-testid="residents-total-outstanding"
+              className={`mt-0.5 font-mono text-2xl font-bold tabular-nums ${
+                totalOutstanding > 0
+                  ? 'text-rose-600 dark:text-rose-400'
+                  : 'text-[#065F46] dark:text-emerald-400'
+              }`}
+            >
+              {formatINR(totalOutstanding)}
+            </p>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <span
+              data-testid="residents-owing-count"
+              className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-full border px-3 py-1 text-sm font-semibold tabular-nums ${
+                owingCount > 0
+                  ? 'border-rose-500/35 bg-rose-500/10 text-rose-700 dark:border-rose-400/35 dark:bg-rose-500/15 dark:text-rose-300'
+                  : 'border-emerald-500/35 bg-emerald-500/10 text-[#065F46] dark:border-emerald-400/35 dark:bg-emerald-500/15 dark:text-emerald-300'
+              }`}
+            >
+              <Users className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>
+                {owingCount}{' '}
+                {isTe
+                  ? owingCount === 1
+                    ? 'నివాసి బాకీ'
+                    : 'మంది బాకీ'
+                  : owingCount === 1
+                    ? 'resident owes'
+                    : 'residents owe'}
+              </span>
+            </span>
+          </div>
+        </section>
 
-      {loadError && (
-        <div className="mb-4">
+        {/* 2. Sticky Search + Filters (Dues | All | Moved out + Hostel Sheet Trigger) */}
+        <section
+          aria-label={isTe ? 'శోధన మరియు ఫిల్టర్లు' : 'Search and filters'}
+          className="sticky top-[57px] z-20 -mx-4 border-y border-slate-200/80 bg-[#f1f8f5]/95 px-4 py-2.5 sm:-mx-6 sm:px-6 md:top-[69px] lg:-mx-8 lg:px-8 dark:border-white/10 dark:bg-[#030712]/95"
+        >
+          <div className="flex min-w-0 flex-col gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <div className="relative min-w-0 flex-1">
+                <Search
+                  className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+                  aria-hidden="true"
+                />
+                <input
+                  type="search"
+                  inputMode="search"
+                  value={searchInput}
+                  onChange={(e) => setSearchInput(e.target.value)}
+                  placeholder={isTe ? 'పేరు, ఫోన్, గది నం. వెతకండి...' : 'Search name, mobile, room #...'}
+                  aria-label={isTe ? 'నివాసులను వెతకండి' : 'Search residents by name, mobile, or room'}
+                  className="h-11 min-h-[44px] w-full min-w-0 rounded-xl border border-slate-200 bg-white pl-10 pr-11 text-base text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 dark:border-slate-700 dark:bg-[#050A14] dark:text-slate-100"
+                />
+                {searchInput.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchInput('')}
+                    aria-label="Clear search"
+                    className="absolute right-0 top-0 inline-flex h-11 w-11 min-h-[44px] min-w-[44px] items-center justify-center rounded-r-xl text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white"
+                  >
+                    <X className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  preserveScroll();
+                  setHostelSheetOpen(true);
+                }}
+                aria-haspopup="dialog"
+                aria-expanded={hostelSheetOpen}
+                className={`inline-flex h-11 min-h-[44px] max-w-[44%] shrink-0 items-center gap-1.5 rounded-xl border px-3 text-sm font-semibold transition-colors ${
+                  propertyFilter
+                    ? 'border-[#065F46] bg-emerald-500/12 text-[#065F46] dark:border-emerald-400/50 dark:bg-emerald-500/15 dark:text-emerald-300'
+                    : 'border-slate-200 bg-white text-slate-700 hover:border-emerald-500/50 dark:border-slate-700 dark:bg-[#0B1220] dark:text-slate-200'
+                }`}
+              >
+                <Building2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span className="truncate">{selectedPropertyName}</span>
+                <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-75" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div role="tablist" aria-label="Filter residents by status" className="flex min-w-0 flex-wrap items-center gap-2">
+              {(
+                [
+                  { id: 'DUES' as const, label: isTe ? 'బాకీలు' : 'Dues', count: counts.dues },
+                  { id: 'ALL' as const, label: isTe ? 'అందరూ' : 'All', count: counts.all },
+                  { id: 'LEFT' as const, label: isTe ? 'ఖాళీ చేసినవారు' : 'Moved out', count: counts.movedOut },
+                ] as const
+              ).map((tab) => {
+                const selected = activeTabFilter === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    onClick={() => setActiveTabFilter(tab.id)}
+                    className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border px-3.5 py-2 text-sm font-semibold transition-colors ${
+                      selected
+                        ? 'border-[#065F46] bg-[#065F46] text-white dark:border-emerald-400 dark:bg-emerald-500 dark:text-slate-950'
+                        : 'border-slate-200 bg-white text-slate-700 hover:border-emerald-500/40 dark:border-slate-700/80 dark:bg-[#0B1220] dark:text-slate-200'
+                    }`}
+                  >
+                    <span>{tab.label}</span>
+                    <span
+                      className={`font-mono text-xs tabular-nums ${
+                        selected ? 'opacity-90' : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      {tab.count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+
+        {/* 3. Error State */}
+        {loadError && (
           <ErrorRetryCard
-            title="Could not load student records"
+            title="Could not load residents"
             message={loadError}
             onRetry={() => void loadTenants()}
           />
-        </div>
-      )}
+        )}
 
-      <DataTable
-        data={tenants}
-        columns={columns}
-        searchValue={search}
-        onSearchChange={setSearch}
-        searchPlaceholder="Search by name, mobile, room, or bed..."
-        emptyTitle="No matching students"
-        emptyDescription="Try clearing your search or filters, or add a new student."
-        renderMobileCard={(t) => (
-          <div className="space-y-3">
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <Link
-                  to={`/dashboard/tenants/${t.id}`}
-                  className="font-semibold text-slate-900 hover:text-[#065F46] dark:text-white dark:hover:text-emerald-400"
+        {/* 4. Container Query Resident List: 1 col (<640px) -> 2 cols (>=640px) -> Table (>=1100px) */}
+        <div className="@container min-w-0">
+          {loading ? (
+            <div
+              aria-busy="true"
+              aria-label="Loading residents"
+              className="grid min-w-0 grid-cols-1 gap-3 @[640px]:grid-cols-2"
+            >
+              {[1, 2, 3, 4].map((idx) => (
+                <div
+                  key={idx}
+                  data-testid="resident-skeleton-card"
+                  className="pg-card-static min-w-0 animate-pulse space-y-3 p-4"
                 >
-                  {formatTitleCase(t.name)}
-                </Link>
-                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                  {t.phone ? formatIndianPhone(t.phone) : t.email || 'No contact'} ·{' '}
-                  {t.companyOrCollege || t.occupation} · {formatAccountLinkStatus(t.accountLinkStatus)}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="h-7 w-24 rounded-lg bg-slate-200 dark:bg-slate-800" />
+                    <div className="h-5 w-16 rounded-lg bg-slate-200 dark:bg-slate-800" />
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="h-4 w-32 rounded bg-slate-200 dark:bg-slate-800" />
+                    <div className="h-6 w-20 rounded-full bg-slate-200 dark:bg-slate-800" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : tenants.length === 0 ? (
+            activeTabFilter === 'DUES' && !debouncedSearch && !propertyFilter ? (
+              <div className="pg-card-static flex min-w-0 flex-col items-center justify-center px-4 py-10 text-center">
+                <span className="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-500/12 text-[#065F46] dark:bg-emerald-500/20 dark:text-emerald-400">
+                  <Check className="h-6 w-6" aria-hidden="true" />
+                </span>
+                <p className="mt-3 font-display text-base font-bold text-slate-900 dark:text-white">
+                  {isTe ? 'ఎలాంటి బాకీలు లేవు (No dues pending)' : 'No dues pending'}
                 </p>
+                <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
+                  {isTe
+                    ? 'ఈ హాస్టల్‌లో ప్రస్తుతం రావలసిన అద్దె బాకీ లేదు.'
+                    : 'All residents are settled up on rent.'}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setActiveTabFilter('ALL')}
+                  className="pg-btn-secondary mt-4 min-h-[44px] px-4 text-sm"
+                >
+                  {isTe ? 'అందరు నివాసులను చూడండి' : 'View all residents'}
+                </button>
               </div>
-              <span
-                className={`shrink-0 text-xs font-semibold ${
-                  t.status === 'ACTIVE'
-                    ? 'text-emerald-700 dark:text-emerald-400'
-                    : t.status === 'NOTICE'
-                      ? 'text-amber-700 dark:text-amber-400'
-                      : 'text-slate-500 dark:text-slate-400'
+            ) : (
+              <div className="pg-card-static flex min-w-0 flex-col items-center justify-center px-4 py-10 text-center">
+                <p className="font-display text-base font-bold text-slate-900 dark:text-white">
+                  {isTe ? 'సరిపోయే నివాసులు లేరు (No matches)' : 'No matches'}
+                </p>
+                <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
+                  {hasActiveFilters
+                    ? isTe
+                      ? 'మీ శోధన లేదా ఫిల్టర్‌లను మార్చి ప్రయత్నించండి.'
+                      : 'Try clearing your search or changing the active filters.'
+                    : isTe
+                      ? 'మొదటి నివాసిని చేర్చడానికి Add నొక్కండి.'
+                      : 'Tap Add to onboard your first resident.'}
+                </p>
+                {hasActiveFilters ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchInput('');
+                      setDebouncedSearch('');
+                      setPropertyFilter('');
+                      setActiveTabFilter('ALL');
+                    }}
+                    className="pg-btn-secondary mt-4 min-h-[44px] px-4 text-sm"
+                  >
+                    {isTe ? 'ఫిల్టర్‌లు తొలగించు' : 'Clear filters'}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={openAddWizard}
+                    className="pg-btn-primary mt-4 min-h-[44px] px-4 text-sm"
+                  >
+                    <Plus className="h-4 w-4" aria-hidden="true" />
+                    <span>{isTe ? 'నివాసిని చేర్చండి' : 'Add resident'}</span>
+                  </button>
+                )}
+              </div>
+            )
+          ) : (
+            <>
+              {/* Phone (1 col) & Tablet (2 cols >=640px container width) Cards */}
+              <div className="grid min-w-0 grid-cols-1 gap-3 @[640px]:grid-cols-2 @[1100px]:hidden">
+                {tenants.map((t) => {
+                  const roomBedShort =
+                    t.recordSource === 'HISTORICAL_IMPORT'
+                      ? t.historicalRoomNumber || t.historicalBedLabel || 'Ref'
+                      : formatCompactRoomBedBlock(t.roomNumber, t.bedLabel);
+                  const payBadge = getPaymentBadge(t, isTe);
+                  const hasDue = t.balanceDue > 0;
+                  return (
+                    <article
+                      key={t.id}
+                      data-testid={`resident-card-${t.id}`}
+                      className="pg-card-static flex min-w-0 flex-col gap-2.5 p-3.5 sm:p-4"
+                    >
+                      {/* Row 1: Room/bed block, Name (truncate, taps for detail bottom sheet), Amount due */}
+                      <div className="flex min-w-0 items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            preserveScroll();
+                            setDetailTenant(t);
+                          }}
+                          className="flex min-h-[44px] min-w-0 flex-1 items-center gap-2 rounded-xl text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                        >
+                          <span className="inline-flex shrink-0 items-center rounded-lg border border-slate-200 bg-slate-100/90 px-2 py-1 font-mono text-xs font-semibold text-slate-800 dark:border-white/15 dark:bg-[#050A14] dark:text-slate-200">
+                            {roomBedShort}
+                          </span>
+                          <span className="min-w-0 flex-1 truncate text-base font-semibold text-slate-900 dark:text-white">
+                            {formatTitleCase(t.name)}
+                          </span>
+                        </button>
+                        <span
+                          className={`shrink-0 font-mono text-base font-bold tabular-nums ${
+                            hasDue
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : 'text-[#065F46] dark:text-emerald-400'
+                          }`}
+                        >
+                          {formatINR(t.balanceDue)}
+                        </span>
+                      </div>
+
+                      {/* Row 2: Monthly rent, Unpaid / Part paid / Paid, Moved out if applicable */}
+                      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 text-sm">
+                        <span className="min-w-0 font-medium text-slate-700 tabular-nums dark:text-slate-300">
+                          {isTe ? 'నెల అద్దె: ' : 'Rent: '}
+                          <strong className="font-mono font-semibold text-slate-900 dark:text-white">
+                            {t.monthlyRent !== null && t.monthlyRent !== undefined
+                              ? `${formatINR(t.monthlyRent)}/mo`
+                              : 'Not set'}
+                          </strong>
+                        </span>
+                        <div className="flex shrink-0 flex-wrap items-center gap-2">
+                          <span
+                            className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold ${payBadge.className}`}
+                          >
+                            {payBadge.label}
+                          </span>
+                          {t.status === 'LEFT' && (
+                            <span className="inline-flex items-center rounded-full border border-slate-300 bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                              {isTe ? 'ఖాళీ చేశారు (Moved out)' : 'Moved out'}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Row 3 (only if due > 0): Record payment + WhatsApp reminder */}
+                      {hasDue && (
+                        <div className="flex min-w-0 flex-wrap gap-2 border-t border-slate-100 pt-2.5 dark:border-white/10">
+                          <button
+                            type="button"
+                            onClick={() => void openRecordPaymentForTenant(t)}
+                            className="pg-btn-primary min-h-[44px] min-w-[132px] flex-1 px-3 py-2 text-sm"
+                          >
+                            <IndianRupee className="h-4 w-4 shrink-0" aria-hidden="true" />
+                            <span>{isTe ? 'చెల్లింపు నమోదు' : 'Record payment'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openWhatsappForTenant(t)}
+                            className="pg-btn-secondary min-h-[44px] min-w-[144px] flex-1 px-3 py-2 text-sm"
+                          >
+                            <MessageCircle className="h-4 w-4 shrink-0 text-[#065F46] dark:text-emerald-400" aria-hidden="true" />
+                            <span>{isTe ? 'WhatsApp రిమైండర్' : 'WhatsApp reminder'}</span>
+                          </button>
+                        </div>
+                      )}
+                    </article>
+                  );
+                })}
+              </div>
+
+              {/* Desktop Table (>= 1100px container width) */}
+              <div className="pg-card-static hidden min-w-0 overflow-x-auto @[1100px]:block">
+                <table className="w-full border-collapse text-left text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-200/80 bg-slate-50/80 text-xs font-semibold uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:bg-[#050A14]/80 dark:text-slate-400">
+                      <th className="px-4 py-3">{isTe ? 'నివాసి' : 'Resident'}</th>
+                      <th className="px-4 py-3">{isTe ? 'గది & బెడ్' : 'Room & Bed'}</th>
+                      <th className="px-4 py-3">{isTe ? 'నెల అద్దె' : 'Monthly Rent'}</th>
+                      <th className="px-4 py-3">{isTe ? 'బాకీ & స్థితి' : 'Due & Status'}</th>
+                      <th className="px-4 py-3 text-right">{isTe ? 'చర్యలు' : 'Actions'}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {tenants.map((t) => {
+                      const payBadge = getPaymentBadge(t, isTe);
+                      const hasDue = t.balanceDue > 0;
+                      const roomBedDisplay =
+                        t.recordSource === 'HISTORICAL_IMPORT'
+                          ? t.historicalRoomNumber || formatBedLabel(t.historicalBedLabel)
+                          : formatRoomBedText(t.roomNumber, t.bedLabel);
+                      return (
+                        <tr key={`row-${t.id}`} className="transition-colors hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
+                          <td className="px-4 py-3.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                preserveScroll();
+                                setDetailTenant(t);
+                              }}
+                              className="inline-flex min-h-[44px] flex-col items-start justify-center text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                            >
+                              <span className="font-semibold text-slate-900 hover:text-[#065F46] dark:text-white dark:hover:text-emerald-400">
+                                {formatTitleCase(t.name)}
+                              </span>
+                              <span className="text-xs text-slate-500 dark:text-slate-400">
+                                {t.phone ? formatIndianPhone(t.phone) : t.email || 'No contact'} ·{' '}
+                                {t.companyOrCollege || t.occupation}
+                              </span>
+                            </button>
+                          </td>
+                          <td className="px-4 py-3.5">
+                            <p className="font-mono text-xs font-semibold text-slate-800 dark:text-slate-200">
+                              {roomBedDisplay}
+                            </p>
+                            <p className="text-xs text-slate-500 dark:text-slate-400">{t.propertyName}</p>
+                          </td>
+                          <td className="px-4 py-3.5 font-mono text-sm font-medium tabular-nums">
+                            {t.monthlyRent !== null && t.monthlyRent !== undefined
+                              ? formatINR(t.monthlyRent)
+                              : 'Not set'}
+                          </td>
+                          <td className="px-4 py-3.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span
+                                className={`font-mono text-sm font-bold tabular-nums ${
+                                  hasDue ? 'text-rose-600 dark:text-rose-400' : 'text-[#065F46] dark:text-emerald-400'
+                                }`}
+                              >
+                                {formatINR(t.balanceDue)}
+                              </span>
+                              <span
+                                className={`inline-flex rounded-full border px-2 py-0.5 text-xs font-semibold ${payBadge.className}`}
+                              >
+                                {payBadge.label}
+                              </span>
+                              {t.status === 'LEFT' && (
+                                <span className="inline-flex rounded-full border border-slate-300 bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                                  Moved out
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3.5">
+                            <div className="flex flex-wrap items-center justify-end gap-2">
+                              {hasDue && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => void openRecordPaymentForTenant(t)}
+                                    className="pg-btn-primary min-h-[44px] px-3 text-xs"
+                                  >
+                                    Record payment
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => openWhatsappForTenant(t)}
+                                    className="pg-btn-secondary min-h-[44px] px-3 text-xs"
+                                  >
+                                    WhatsApp reminder
+                                  </button>
+                                </>
+                              )}
+                              <Link
+                                to={`/dashboard/tenants/${t.id}?edit=1`}
+                                className="inline-flex min-h-[44px] items-center gap-1 rounded-xl border border-slate-200 px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                              >
+                                <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>Edit</span>
+                              </Link>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Pagination + Mobile CSV Export Utility */}
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 pt-1">
+                <span className="text-xs font-medium tabular-nums text-slate-600 dark:text-slate-400">
+                  Showing {tenants.length} of {totalTenants} residents
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleDownloadCsv()}
+                    disabled={exportingCsv || totalTenants === 0}
+                    className="pg-btn-secondary min-h-[44px] px-3 text-xs sm:hidden"
+                  >
+                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{exportingCsv ? 'CSV...' : 'CSV'}</span>
+                  </button>
+                  {totalPages > 1 && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={page <= 1}
+                        onClick={() => setPage((p) => Math.max(1, p - 1))}
+                        aria-label="Previous residents page"
+                        className="pg-btn-secondary min-h-[44px] px-3 text-xs disabled:opacity-40"
+                      >
+                        <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+                        <span>Prev</span>
+                      </button>
+                      <span className="px-1 font-mono text-xs font-semibold tabular-nums text-slate-700 dark:text-slate-300">
+                        {page} / {totalPages}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={page >= totalPages}
+                        onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                        aria-label="Next residents page"
+                        className="pg-btn-secondary min-h-[44px] px-3 text-xs disabled:opacity-40"
+                      >
+                        <span>Next</span>
+                        <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Hostel Filter Bottom Sheet */}
+      {hostelSheetOpen && (
+        <AccessibleModal
+          open
+          closeOnBackdropClick
+          onClose={() => {
+            setHostelSheetOpen(false);
+            restoreScrollIfSaved();
+          }}
+          ariaLabel="Filter by hostel"
+        >
+          <div className="pg-modal-panel flex max-h-[85dvh] w-full max-w-md flex-col overflow-hidden rounded-t-3xl border border-slate-200 bg-white shadow-2xl sm:rounded-2xl dark:border-white/15 dark:bg-[#0B1220]">
+            <div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-4 py-3.5 dark:border-white/10">
+              <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                {isTe ? 'హాస్టల్ ఎంచుకోండి' : 'Select Hostel'}
+              </h3>
+              <button
+                type="button"
+                aria-label="Close hostel filter"
+                onClick={() => {
+                  setHostelSheetOpen(false);
+                  restoreScrollIfSaved();
+                }}
+                className="inline-flex h-11 w-11 min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-white/10"
+              >
+                <X className="h-5 w-5" aria-hidden="true" />
+              </button>
+            </div>
+            <div className="min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
+              <button
+                type="button"
+                onClick={() => {
+                  setPropertyFilter('');
+                  setHostelSheetOpen(false);
+                  restoreScrollIfSaved();
+                }}
+                className={`flex min-h-[48px] w-full items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left text-sm font-semibold transition-colors ${
+                  propertyFilter === ''
+                    ? 'border-[#065F46] bg-emerald-500/12 text-[#065F46] dark:border-emerald-400 dark:text-emerald-300'
+                    : 'border-slate-200 bg-slate-50 text-slate-800 dark:border-slate-700/80 dark:bg-[#050A14] dark:text-slate-200'
                 }`}
               >
-                {formatTenantStatus(t.status)}
-              </span>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2 text-xs">
-              <div>
-                <p className="text-slate-500 dark:text-slate-400">Hostel &amp; Bed</p>
-                <p className="mt-0.5 font-medium text-slate-800 dark:text-slate-200">
-                  {t.propertyName} ·{' '}
-                  <span className="font-mono">
-                    {t.roomNumber ? `Room ${t.roomNumber} (${t.bedLabel})` : `Bed ${t.bedLabel}`}
-                  </span>
-                </p>
-              </div>
-              <div className="text-right">
-                <p className="text-slate-500 dark:text-slate-400">Monthly Rent</p>
-                <p className="mt-0.5 font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
-                  {t.monthlyRent !== null && t.monthlyRent !== undefined ? formatINR(t.monthlyRent) : 'Not recorded'}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex flex-col gap-2.5 border-t border-slate-100 pt-3 text-xs dark:border-slate-800">
-              <div className="tabular-nums">
-                <span className="text-slate-500 dark:text-slate-400">Due: </span>
-                <span
-                  className={`font-mono font-semibold ${
-                    t.balanceDue > 0
-                      ? 'text-red-600 dark:text-red-400'
-                      : t.invoiceCount === 0 || t.rentStatus === 'NO_INVOICE'
-                        ? 'text-amber-700 dark:text-amber-400'
-                        : 'text-emerald-700 dark:text-emerald-400'
-                  }`}
-                >
-                  {t.balanceDue > 0
-                    ? `${formatINR(t.balanceDue)}${t.rentStatus ? ` (${formatInvoiceStatus(t.rentStatus)})` : ''}`
-                    : t.invoiceCount === 0 || t.rentStatus === 'NO_INVOICE'
-                      ? 'Unpaid'
-                      : 'Paid'}
-                </span>
-                <span className="ml-2 text-slate-400">· Joined {formatDateIN(t.joinDate)}</span>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <Link
-                  to={`/dashboard/tenants/${t.id}?edit=1`}
-                  className="inline-flex min-h-[44px] items-center rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 active:scale-95 hover:bg-slate-50 whitespace-nowrap dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-                >
-                  Edit
-                </Link>
-                {(isOwner || user?.role === 'MANAGER') && t.recordSource !== 'HISTORICAL_IMPORT' && !t.userId && (t.status === 'ACTIVE' || t.status === 'NOTICE') && (
+                <span>{isTe ? 'అన్ని హాస్టళ్లు (All Hostels)' : 'All Hostels'}</span>
+                {propertyFilter === '' && <Check className="h-4 w-4 shrink-0" aria-hidden="true" />}
+              </button>
+              {allHistoricalProperties.map((prop) => {
+                const selected = propertyFilter === String(prop.id);
+                return (
                   <button
+                    key={prop.id}
                     type="button"
-                    disabled={inviteBusyId === t.id}
-                    onClick={() => void handleIssueStudentInvite(t)}
-                    className="inline-flex min-h-[44px] items-center rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-700 active:scale-95 whitespace-nowrap disabled:opacity-50 dark:text-emerald-400"
+                    onClick={() => {
+                      setPropertyFilter(String(prop.id));
+                      setHostelSheetOpen(false);
+                      restoreScrollIfSaved();
+                    }}
+                    className={`flex min-h-[48px] w-full items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left text-sm font-semibold transition-colors ${
+                      selected
+                        ? 'border-[#065F46] bg-emerald-500/12 text-[#065F46] dark:border-emerald-400 dark:text-emerald-300'
+                        : 'border-slate-200 bg-slate-50 text-slate-800 dark:border-slate-700/80 dark:bg-[#050A14] dark:text-slate-200'
+                    }`}
                   >
-                    {inviteBusyId === t.id ? 'Inviting...' : 'Invite Link'}
+                    <span className="min-w-0 truncate">
+                      {prop.name}
+                      {prop.recordStatus === 'ARCHIVED' ? ' (Archived)' : ''}
+                    </span>
+                    {selected && <Check className="h-4 w-4 shrink-0" aria-hidden="true" />}
                   </button>
-                )}
-                {(isOwner || user?.role === 'MANAGER') && t.recordSource !== 'HISTORICAL_IMPORT' && t.status !== 'LEFT' && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setWhatsappTarget({
-                        tenantId: t.id,
-                        tenantName: t.name,
-                        phone: t.phone,
-                        balanceDue: t.balanceDue,
-                        paidAmount: t.paidTotal,
-                        whatsappOptedOut: Boolean(t.whatsappNotificationOptOutAt),
-                        defaultType: t.balanceDue > 0 ? 'RENT_REMINDER' : 'TENANT_ADMISSION',
-                      })
-                    }
-                    className="inline-flex min-h-[44px] items-center rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-medium text-[#065F46] active:scale-95 whitespace-nowrap dark:border-slate-700 dark:text-emerald-400"
-                  >
-                    WhatsApp
-                  </button>
-                )}
-                <Link
-                  to={`/dashboard/tenants/${t.id}`}
-                  className="inline-flex min-h-[44px] items-center rounded-xl bg-emerald-500/12 px-3.5 py-1.5 text-xs font-semibold text-[#065F46] active:scale-95 whitespace-nowrap dark:text-emerald-400"
-                >
-                  Profile
-                </Link>
-              </div>
+                );
+              })}
             </div>
           </div>
-        )}
-        toolbarExtra={
-          <>
-            <span className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs font-medium text-slate-700 tabular-nums dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300">
-              Total Students: <strong className="font-mono">{tenants.length}</strong>
-            </span>
-            <Select
-              aria-label="Filter by hostel"
-              value={propertyFilter}
-              onChange={(e) => setPropertyFilter(e.target.value)}
-              className="min-h-[40px] rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
-            >
-              <option value="">All Hostels</option>
-              {allHistoricalProperties.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}{p.recordStatus === 'ARCHIVED' ? ' (Archived)' : ''}
-                </option>
-              ))}
-            </Select>
-            <Select
-              aria-label="Filter by status"
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              className="min-h-[40px] rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
-            >
-              <option value="ALL">All Statuses</option>
-              <option value="ACTIVE">Active</option>
-              <option value="NOTICE">On Notice</option>
-              <option value="LEFT">Moved Out</option>
-              <option value="HISTORICAL">Previous Stays (Historical)</option>
-            </Select>
-            <label className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-xl px-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
-              <input
-                type="checkbox"
-                checked={dueOnly}
-                onChange={(e) => setDueOnly(e.target.checked)}
-                className="h-4 w-4 accent-[#065F46]"
-              />
-              <span>With Dues Only</span>
-            </label>
-          </>
-        }
-      />
+        </AccessibleModal>
+      )}
+
+      {/* Resident Quick Detail Bottom Sheet (on name tap) */}
+      {detailTenant && (
+        <AccessibleModal
+          open
+          closeOnBackdropClick
+          onClose={() => {
+            setDetailTenant(null);
+            restoreScrollIfSaved();
+          }}
+          ariaLabel={`Resident details for ${detailTenant.name}`}
+        >
+          {(() => {
+            const t = detailTenant;
+            const roomBed =
+              t.recordSource === 'HISTORICAL_IMPORT'
+                ? [t.historicalRoomNumber ? `Room ${t.historicalRoomNumber}` : null, t.historicalBedLabel]
+                    .filter(Boolean)
+                    .join(' · ') || 'Previous Stay'
+                : formatRoomBedText(t.roomNumber, t.bedLabel);
+            const hasDue = t.balanceDue > 0;
+            const canInvite =
+              t.recordSource !== 'HISTORICAL_IMPORT' &&
+              (isOwner || user?.role === 'MANAGER') &&
+              !t.userId &&
+              (t.status === 'ACTIVE' || t.status === 'NOTICE');
+            return (
+              <div className="pg-modal-panel flex max-h-[90dvh] w-full max-w-md flex-col overflow-hidden rounded-t-3xl border border-slate-200 bg-white shadow-2xl sm:rounded-2xl dark:border-white/15 dark:bg-[#0B1220]">
+                <div className="flex shrink-0 items-start justify-between gap-3 border-b border-slate-200 px-4 py-3.5 dark:border-white/10">
+                  <div className="min-w-0">
+                    <h3 className="truncate font-display text-lg font-bold text-slate-900 dark:text-white">
+                      {formatTitleCase(t.name)}
+                    </h3>
+                    <p className="mt-0.5 text-xs font-medium text-slate-500 dark:text-slate-400">
+                      {t.propertyName} · <span className="font-mono">{roomBed}</span> · {formatTenantStatus(t.status)}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Close resident details"
+                    onClick={() => {
+                      setDetailTenant(null);
+                      restoreScrollIfSaved();
+                    }}
+                    className="inline-flex h-11 w-11 min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-white/10"
+                  >
+                    <X className="h-5 w-5" aria-hidden="true" />
+                  </button>
+                </div>
+
+                <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 py-4">
+                  <div className="grid grid-cols-2 gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-[#050A14]">
+                    <div>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">Monthly Rent</p>
+                      <p className="mt-0.5 font-mono text-base font-bold tabular-nums text-slate-900 dark:text-white">
+                        {t.monthlyRent !== null && t.monthlyRent !== undefined ? formatINR(t.monthlyRent) : 'Not set'}
+                      </p>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-xs text-slate-500 dark:text-slate-400">Amount Due</p>
+                      <p
+                        className={`mt-0.5 font-mono text-base font-bold tabular-nums ${
+                          hasDue ? 'text-rose-600 dark:text-rose-400' : 'text-[#065F46] dark:text-emerald-400'
+                        }`}
+                      >
+                        {formatINR(t.balanceDue)}
+                      </p>
+                    </div>
+                  </div>
+
+                  <dl className="space-y-2.5 text-sm">
+                    <div className="flex items-center justify-between gap-3">
+                      <dt className="flex items-center gap-2 text-xs font-medium text-slate-500 dark:text-slate-400">
+                        <Phone className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        <span>{isTe ? 'ఫోన్' : 'Phone'}</span>
+                      </dt>
+                      <dd className="min-w-0 truncate font-mono font-semibold text-slate-900 dark:text-white">
+                        {t.phone ? (
+                          <a
+                            href={`tel:${t.phone.replace(/\D/g, '')}`}
+                            className="inline-flex min-h-[44px] items-center text-[#065F46] underline dark:text-emerald-400"
+                          >
+                            {formatIndianPhone(t.phone)}
+                          </a>
+                        ) : (
+                          'Not provided'
+                        )}
+                      </dd>
+                    </div>
+                    <div className="flex items-center justify-between gap-3">
+                      <dt className="flex items-center gap-2 text-xs font-medium text-slate-500 dark:text-slate-400">
+                        <Briefcase className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        <span>{isTe ? 'వృత్తి / కాలేజీ' : 'Occupation / College'}</span>
+                      </dt>
+                      <dd className="min-w-0 truncate text-right font-medium text-slate-900 dark:text-slate-100">
+                        {[t.companyOrCollege, t.occupation].filter(Boolean).join(' · ') || '—'}
+                      </dd>
+                    </div>
+                    <div className="flex items-center justify-between gap-3">
+                      <dt className="flex items-center gap-2 text-xs font-medium text-slate-500 dark:text-slate-400">
+                        <Calendar className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        <span>{isTe ? 'చేరిన తేదీ' : 'Joined date'}</span>
+                      </dt>
+                      <dd className="font-mono text-sm font-medium text-slate-900 dark:text-slate-100">
+                        {formatDateIN(t.joinDate)}
+                      </dd>
+                    </div>
+                    <div className="flex items-center justify-between gap-3">
+                      <dt className="flex items-center gap-2 text-xs font-medium text-slate-500 dark:text-slate-400">
+                        <UserCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        <span>{isTe ? 'అకౌంట్ స్థితి' : 'Account status'}</span>
+                      </dt>
+                      <dd className="inline-flex items-center gap-1.5 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                        <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                        <span>{formatAccountLinkStatus(t.accountLinkStatus)}</span>
+                      </dd>
+                    </div>
+                  </dl>
+                </div>
+
+                <div className="flex shrink-0 flex-wrap gap-2 border-t border-slate-200 bg-white/95 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] dark:border-white/10 dark:bg-[#0B1220]/95">
+                  <Link
+                    to={`/dashboard/tenants/${t.id}?edit=1`}
+                    className="pg-btn-secondary min-h-[44px] flex-1 px-3 text-sm"
+                  >
+                    <Pencil className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>{isTe ? 'సవరించు' : 'Edit'}</span>
+                  </Link>
+                  {canInvite && (
+                    <button
+                      type="button"
+                      disabled={inviteBusyId === t.id}
+                      onClick={() => void handleIssueStudentInvite(t)}
+                      className="pg-btn-secondary min-h-[44px] flex-1 px-3 text-sm disabled:opacity-50"
+                    >
+                      <Link2 className="h-4 w-4 shrink-0 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
+                      <span>{inviteBusyId === t.id ? 'Creating...' : 'Invite Link'}</span>
+                    </button>
+                  )}
+                  <Link
+                    to={`/dashboard/tenants/${t.id}`}
+                    className="pg-btn-primary min-h-[44px] flex-1 px-3 text-sm"
+                  >
+                    <span>{isTe ? 'పూర్తి వివరాలు' : 'Full profile'}</span>
+                    <ChevronRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  </Link>
+                </div>
+              </div>
+            );
+          })()}
+        </AccessibleModal>
+      )}
+
+      {/* Record Payment Bottom Sheet (keyboard-safe numeric keypad) */}
+      {activePayTarget && (
+        <RecordPaymentModal
+          target={activePayTarget}
+          targets={payTargets.length > 1 ? payTargets : undefined}
+          onSelectTarget={(invoiceId) => {
+            const found = payTargets.find((opt) => opt.invoiceId === invoiceId);
+            if (found) setActivePayTarget(found);
+          }}
+          busy={recordingPayment}
+          onClose={() => {
+            setActivePayTarget(null);
+            setPayTargets([]);
+            restoreScrollIfSaved();
+          }}
+          onConfirm={handleConfirmRecordPayment}
+        />
+      )}
 
       {/* Multi-step Add Tenant Onboarding Wizard */}
       {wizardOpen && (
@@ -1815,7 +2513,10 @@ export function TenantsPage() {
       {whatsappTarget && (
         <SendManualWhatsappModal
           target={whatsappTarget}
-          onClose={() => setWhatsappTarget(null)}
+          onClose={() => {
+            setWhatsappTarget(null);
+            restoreScrollIfSaved();
+          }}
         />
       )}
     </DashboardLayout>

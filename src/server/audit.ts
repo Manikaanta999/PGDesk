@@ -755,8 +755,10 @@ export function formatAuditEventDescription(input: {
     case 'ROOM_CAPACITY_CHANGED':
     case 'BED_ADDED':
       return `${actor} changed capacity of Room ${String(meta.roomNumber ?? `#${id}`)}${meta.newCapacity !== undefined ? ` to ${String(meta.newCapacity)} bed(s)` : ''}.`;
-    case 'BED_STATUS_UPDATED':
-      return `${actor} marked Bed ${String(meta.bedLabel ?? `#${id}`)} as ${String(meta.newStatus ?? 'updated')}.`;
+    case 'BED_STATUS_UPDATED': {
+      const cleanLabel = String(meta.bedLabel ?? `#${id}`).replace(/^(?:bed\s*)+/i, '').trim() || `#${id}`;
+      return `${actor} marked Bed ${cleanLabel} as ${String(meta.newStatus ?? 'updated')}.`;
+    }
     case 'LOGBOOK_SETUP_ACTIVATED':
       return `${actor} activated hostel billing logbook (${String(meta.mode ?? 'SETUP')}).`;
     case 'LOGBOOK_ENTRY_CREATED':

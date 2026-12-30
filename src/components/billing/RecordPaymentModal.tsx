@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, MessageSquare, X } from 'lucide-react';
 import { AccessibleModal } from '../ui/AccessibleModal';
 import { Select } from '../ui/Select';
-import { formatINR, formatTitleCase } from '../../lib/format';
+import { formatINR, formatRoomBedText, formatTitleCase } from '../../lib/format';
 
 export type PaymentMethodOption = 'UPI' | 'CASH' | 'BANK' | 'ONLINE';
 
@@ -101,10 +101,8 @@ export function RecordPaymentModal({
   const preview = useMemo(() => computePaymentModalPreview(target, amount), [target, amount]);
 
   const roomBedText = useMemo(() => {
-    if (target.roomNumber && target.bedLabel) return `Room ${target.roomNumber} · Bed ${target.bedLabel}`;
-    if (target.roomNumber) return `Room ${target.roomNumber}`;
-    if (target.bedLabel) return `Bed ${target.bedLabel}`;
-    return 'Assigned bed';
+    if (!target.roomNumber && !target.bedLabel) return 'Assigned bed';
+    return formatRoomBedText(target.roomNumber, target.bedLabel);
   }, [target.roomNumber, target.bedLabel]);
 
   const whatsappNotice = useMemo(() => {
@@ -161,16 +159,16 @@ export function RecordPaymentModal({
       onClose={onClose}
       ariaLabel={step === 'CONFIRM' ? 'Confirm Payment' : 'Record Payment'}
     >
-      <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-t-3xl border border-slate-200 bg-white p-6 shadow-2xl sm:rounded-2xl dark:border-slate-800 dark:bg-[#0B1220]">
-        <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-4 dark:border-slate-800">
-          <div>
-            <p className="text-[11px] font-semibold uppercase tracking-wide text-[#065F46] dark:text-emerald-400">
+      <div className="pg-modal-panel flex max-h-[92dvh] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl border border-slate-200 bg-white shadow-2xl sm:rounded-2xl dark:border-slate-800 dark:bg-[#0B1220]">
+        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-slate-100 px-4 py-3.5 sm:px-6 sm:py-4 dark:border-slate-800">
+          <div className="min-w-0">
+            <p className="text-xs font-semibold uppercase tracking-wide text-[#065F46] dark:text-emerald-400">
               {step === 'CONFIRM' ? 'Step 2 of 2 · Confirm Payment' : 'Step 1 of 2 · Payment Details'}
             </p>
             <h3 className="mt-0.5 font-display text-lg font-semibold text-slate-900 dark:text-slate-100">
               {step === 'CONFIRM' ? 'Confirm Rent Payment' : 'Record Payment'}
             </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
+            <p className="truncate text-xs text-slate-500 dark:text-slate-400">
               {formatTitleCase(target.tenantName)} · {roomBedText} · {target.periodLabel || target.invoiceNumber}
             </p>
           </div>
@@ -179,21 +177,22 @@ export function RecordPaymentModal({
             onClick={onClose}
             disabled={busy}
             aria-label="Close modal"
-            className="inline-flex h-10 w-10 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 disabled:opacity-50 dark:hover:bg-slate-800"
+            className="inline-flex h-11 w-11 min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 disabled:opacity-50 dark:hover:bg-slate-800"
           >
-            <X className="h-4 w-4" aria-hidden="true" />
+            <X className="h-5 w-5" aria-hidden="true" />
           </button>
         </div>
 
         {step === 'FORM' ? (
-          <form onSubmit={handleReviewSubmit} className="mt-4 space-y-3.5">
+          <form onSubmit={handleReviewSubmit} className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6">
             {targets && targets.length > 1 && onSelectTarget && (
               <div>
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Resident Invoice</label>
                 <Select
                   value={String(target.invoiceId)}
                   onChange={(e) => onSelectTarget(Number(e.target.value))}
-                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-base text-slate-900 md:text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                 >
                   {targets.map((opt) => (
                     <option key={opt.invoiceId} value={opt.invoiceId}>
@@ -205,45 +204,45 @@ export function RecordPaymentModal({
               </div>
             )}
 
-            <div className="grid grid-cols-3 gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs dark:border-slate-800 dark:bg-slate-950">
-              <div>
+            <div className="grid grid-cols-3 gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs dark:border-slate-800 dark:bg-slate-950">
+              <div className="min-w-0">
                 <p className="text-slate-500 dark:text-slate-400">Total Rent Due</p>
-                <p className="mt-0.5 font-mono font-semibold text-slate-900 dark:text-slate-100">
+                <p className="mt-0.5 truncate font-mono font-semibold text-slate-900 dark:text-slate-100">
                   {formatINR(preview.totalRentDue)}
                 </p>
               </div>
-              <div>
+              <div className="min-w-0">
                 <p className="text-slate-500 dark:text-slate-400">Previously Paid</p>
-                <p className="mt-0.5 font-mono font-semibold text-emerald-700 dark:text-emerald-400">
+                <p className="mt-0.5 truncate font-mono font-semibold text-emerald-700 dark:text-emerald-400">
                   {formatINR(preview.previouslyPaid)}
                 </p>
               </div>
-              <div>
+              <div className="min-w-0">
                 <p className="text-slate-500 dark:text-slate-400">Current Balance</p>
-                <p className="mt-0.5 font-mono font-semibold text-red-600 dark:text-red-400">
+                <p className="mt-0.5 truncate font-mono font-semibold text-red-600 dark:text-red-400">
                   {formatINR(preview.currentBalance)}
                 </p>
               </div>
             </div>
 
             <div>
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <label htmlFor="record-payment-amount" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                   Amount Received (₹)
                 </label>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setAmount(preview.currentBalance)}
-                    className="rounded border border-slate-200 px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-                  >
-                    Full ({formatINR(preview.currentBalance)})
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setAmount(preview.currentBalance)}
+                  className="inline-flex min-h-[36px] items-center rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                >
+                  Full ({formatINR(preview.currentBalance)})
+                </button>
               </div>
               <input
                 id="record-payment-amount"
                 type="number"
+                inputMode="numeric"
+                pattern="[0-9]*"
                 required
                 min={1}
                 max={preview.currentBalance}
@@ -252,9 +251,9 @@ export function RecordPaymentModal({
                   setAmount(Number(e.target.value));
                   setFormError(null);
                 }}
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-mono text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                className="mt-1.5 h-12 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3.5 font-mono text-base text-slate-900 focus:border-emerald-500 focus:outline-none md:h-11 md:text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
               />
-              <div className="mt-1.5 flex items-center justify-between text-xs">
+              <div className="mt-1.5 flex items-center justify-between gap-2 text-xs">
                 <span className="text-slate-500 dark:text-slate-400">Remaining balance after payment</span>
                 <span
                   className={`font-mono font-semibold ${
@@ -269,8 +268,8 @@ export function RecordPaymentModal({
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="min-w-0">
                 <label htmlFor="record-payment-method" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                   Payment Mode
                 </label>
@@ -278,7 +277,7 @@ export function RecordPaymentModal({
                   id="record-payment-method"
                   value={method}
                   onChange={(e) => setMethod(e.target.value as PaymentMethodOption)}
-                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-base text-slate-900 md:text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                 >
                   <option value="UPI">UPI</option>
                   <option value="CASH">Cash</option>
@@ -286,7 +285,7 @@ export function RecordPaymentModal({
                   <option value="ONLINE">Online</option>
                 </Select>
               </div>
-              <div>
+              <div className="min-w-0">
                 <label htmlFor="record-payment-date" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                   Payment Date
                 </label>
@@ -296,7 +295,7 @@ export function RecordPaymentModal({
                   required
                   value={paidAt}
                   onChange={(e) => setPaidAt(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  className="mt-1 h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3 py-2 text-base text-slate-900 md:text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                 />
               </div>
             </div>
@@ -310,7 +309,7 @@ export function RecordPaymentModal({
                 value={reference}
                 onChange={(e) => setReference(e.target.value)}
                 placeholder="e.g., UTR63119884210 (optional)"
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                className="mt-1 h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-base text-slate-900 md:text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
               />
             </div>
 
@@ -324,51 +323,53 @@ export function RecordPaymentModal({
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
                 placeholder="e.g., Paid in 2 parts"
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                className="mt-1 h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-base text-slate-900 md:text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
               />
             </div>
 
-            <label className="flex items-start gap-2.5 rounded-lg border border-slate-200 bg-slate-50/70 p-3 text-xs dark:border-slate-800 dark:bg-slate-950/60">
+            <label className="flex min-h-[44px] items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-xs dark:border-slate-800 dark:bg-slate-950/60">
               <input
                 type="checkbox"
                 checked={sendWhatsappReceipt}
                 onChange={(e) => setSendWhatsappReceipt(e.target.checked)}
                 className="mt-0.5 h-4 w-4 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600"
               />
-              <span className="space-y-0.5">
+              <span className="min-w-0 space-y-0.5">
                 <span className="flex items-center gap-1.5 font-medium text-slate-800 dark:text-slate-200">
-                  <MessageSquare className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400" />
+                  <MessageSquare className="h-3.5 w-3.5 shrink-0 text-emerald-700 dark:text-emerald-400" />
                   Send payment receipt through WhatsApp
                 </span>
-                <span className="block text-[11px] text-slate-500 dark:text-slate-400">{whatsappNotice}</span>
+                <span className="block text-xs text-slate-500 dark:text-slate-400">{whatsappNotice}</span>
               </span>
             </label>
 
             {formError && <p className="text-xs font-medium text-red-600 dark:text-red-400">{formError}</p>}
+            </div>
 
-            <div className="flex justify-end gap-2 pt-2">
+            <div className="flex shrink-0 items-center gap-2.5 border-t border-slate-200 bg-white/95 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:justify-end sm:px-6 sm:py-4 dark:border-slate-800 dark:bg-[#0B1220]/95">
               <button
                 type="button"
                 onClick={onClose}
-                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
+                className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-xl border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 sm:flex-none dark:border-slate-700 dark:text-slate-300"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                className="rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B]"
+                className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-xl bg-[#065F46] px-4 py-2 text-sm font-semibold text-white hover:bg-[#064E3B] sm:flex-none"
               >
                 Review Payment
               </button>
             </div>
           </form>
         ) : (
-          <div className="mt-4 space-y-4">
-            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs dark:border-slate-800 dark:bg-slate-950">
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6">
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm sm:text-xs dark:border-slate-800 dark:bg-slate-950">
               <dl className="space-y-2">
                 <div className="flex justify-between gap-4">
                   <dt className="text-slate-500 dark:text-slate-400">Tenant</dt>
-                  <dd className="font-semibold text-slate-900 dark:text-slate-100">
+                  <dd className="min-w-0 truncate font-semibold text-slate-900 dark:text-slate-100">
                     {formatTitleCase(target.tenantName)}
                   </dd>
                 </div>
@@ -435,13 +436,14 @@ export function RecordPaymentModal({
                 </div>
               </dl>
             </div>
+            </div>
 
-            <div className="flex justify-end gap-2">
+            <div className="flex shrink-0 items-center gap-2.5 border-t border-slate-200 bg-white/95 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:justify-end sm:px-6 sm:py-4 dark:border-slate-800 dark:bg-[#0B1220]/95">
               <button
                 type="button"
                 disabled={busy}
                 onClick={() => setStep('FORM')}
-                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300"
+                className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-xl border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 sm:flex-none dark:border-slate-700 dark:text-slate-300"
               >
                 Back to Edit
               </button>
@@ -449,10 +451,10 @@ export function RecordPaymentModal({
                 type="button"
                 disabled={busy}
                 onClick={() => void handleFinalConfirm()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
+                className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#065F46] px-4 py-2 text-sm font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60 sm:flex-none"
               >
-                <CheckCircle2 className="h-3.5 w-3.5" />
-                {busy ? 'Recording Payment...' : 'Confirm Payment'}
+                <CheckCircle2 className="h-4 w-4" />
+                {busy ? 'Recording Payment...' : 'Save Payment'}
               </button>
             </div>
           </div>

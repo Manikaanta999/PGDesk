@@ -2,6 +2,10 @@ import { Router } from 'express';
 import { and, asc, count, desc, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import { db, schema } from '../../db/index.ts';
 import {
+  formatBedLabel,
+  formatMonthYear,
+} from '../../lib/format.ts';
+import {
   calculateAdmissionInvoice,
   calculateDepositSettlement,
   checkPlanFeatureAccess,
@@ -70,14 +74,146 @@ class AdmissionHttpError extends Error {
 
 export const tenantsRouter = Router();
 
+export interface EnrichedTenantItem {
+  id: number;
+  propertyId: number;
+  name: string;
+  phone: string | null;
+  email: string | null;
+  userId?: number | null;
+  accountLinkStatus?: string;
+  recordSource?: string | null;
+  historicalRoomNumber?: string | null;
+  historicalBedLabel?: string | null;
+  propertyName: string;
+  propertyRecordStatus?: string;
+  bedLabel: string;
+  roomNumber: string;
+  roomType?: string;
+  status: string;
+  monthlyRent: number | null;
+  securityDeposit: number;
+  joinDate: string;
+  leaveDate?: string | null;
+  occupation: string;
+  companyOrCollege: string;
+  whatsappNotificationConsent?: boolean;
+  whatsappNotificationOptOutAt?: Date | string | null;
+  balanceDue: number;
+  paidTotal: number;
+  invoiceCount: number;
+  rentStatus: 'NO_INVOICE' | 'PAID' | 'PARTIAL' | 'OVERDUE' | 'UNPAID';
+  openInvoiceCount: number;
+  openInvoice: {
+    invoiceId: number;
+    invoiceNumber: string;
+    periodLabel: string;
+    totalAmount: number;
+    paidAmount: number;
+    balanceDue: number;
+  } | null;
+  createdAt?: Date | string;
+}
+
+export function queryTenantsList(
+  allEnriched: EnrichedTenantItem[],
+  options: {
+    propertyId?: number | null;
+    recordSource?: string;
+    statusFilter?: string;
+    dueOnly?: boolean;
+    search?: string;
+    sortBy?: string;
+    page?: number;
+    pageSize?: number;
+  }
+) {
+  const page = Math.max(1, Number(options.page || 1));
+  const pageSize = Math.min(100, Math.max(5, Number(options.pageSize || 25)));
+  const statusFilter = String(options.statusFilter || 'ALL').toUpperCase();
+  const recordSourceFilter = String(options.recordSource || 'ALL').toUpperCase();
+  const dueOnly = Boolean(options.dueOnly) || statusFilter === 'DUES';
+  const search = String(options.search || '').trim().toLowerCase();
+  const sortBy = String(options.sortBy || 'DUE_DESC').toUpperCase();
+
+  let scoped = allEnriched;
+  if (options.propertyId) {
+    scoped = scoped.filter((t) => t.propertyId === options.propertyId);
+  }
+  if (recordSourceFilter === 'LIVE' || recordSourceFilter === 'HISTORICAL_IMPORT') {
+    scoped = scoped.filter((t) => (t.recordSource ?? 'LIVE') === recordSourceFilter);
+  }
+
+  // Summary totals across the hostel/source scope (before Dues/All/Moved-out tab & search)
+  const totalOutstanding = scoped.reduce((sum, t) => sum + Math.max(0, t.balanceDue), 0);
+  const owingCount = scoped.filter((t) => t.balanceDue > 0).length;
+  const counts = {
+    dues: owingCount,
+    all: scoped.length,
+    movedOut: scoped.filter((t) => t.status === 'LEFT').length,
+  };
+
+  let filtered = scoped;
+  if (statusFilter !== 'ALL' && statusFilter !== 'DUES') {
+    filtered = filtered.filter((t) => t.status === statusFilter);
+  }
+  if (dueOnly) {
+    filtered = filtered.filter((t) => t.balanceDue > 0);
+  }
+  if (search) {
+    filtered = filtered.filter(
+      (t) =>
+        t.name.toLowerCase().includes(search) ||
+        (t.phone || '').toLowerCase().includes(search) ||
+        t.bedLabel.toLowerCase().includes(search) ||
+        (t.roomNumber || '').toLowerCase().includes(search) ||
+        (t.companyOrCollege || '').toLowerCase().includes(search) ||
+        (t.propertyName || '').toLowerCase().includes(search)
+    );
+  }
+
+  const sorted = [...filtered].sort((a, b) => {
+    if (sortBy === 'NAME_ASC') {
+      return a.name.localeCompare(b.name);
+    }
+    if (sortBy === 'RECENT') {
+      const timeA = a.createdAt ? new Date(a.createdAt).getTime() : a.id;
+      const timeB = b.createdAt ? new Date(b.createdAt).getTime() : b.id;
+      return timeB - timeA;
+    }
+    // Default DUE_DESC: highest balance due first, then owing status, then active before moved out, then room/name
+    if (b.balanceDue !== a.balanceDue) return b.balanceDue - a.balanceDue;
+    const statusWeight = (s: string) => (s === 'LEFT' ? 1 : 0);
+    if (statusWeight(a.status) !== statusWeight(b.status)) {
+      return statusWeight(a.status) - statusWeight(b.status);
+    }
+    return a.name.localeCompare(b.name);
+  });
+
+  const total = sorted.length;
+  const start = (page - 1) * pageSize;
+  const tenants = sorted.slice(start, start + pageSize);
+
+  return {
+    tenants,
+    total,
+    page,
+    pageSize,
+    totalOutstanding,
+    owingCount,
+    counts,
+  };
+}
+
 tenantsRouter.get('/', requireAuth, requireRole('OWNER', 'MANAGER'), async (req: AuthRequest, res) => {
   try {
     const user = req.user!;
     const page = Math.max(1, Number(req.query.page || 1));
-    const pageSize = Math.min(100, Math.max(5, Number(req.query.pageSize || 20)));
-    const search = String(req.query.search || '').trim().toLowerCase();
+    const pageSize = Math.min(100, Math.max(5, Number(req.query.pageSize || 25)));
+    const search = String(req.query.search || '').trim();
     const statusFilter = String(req.query.status || 'ALL').toUpperCase();
     const recordSourceFilter = String(req.query.recordSource || 'ALL').toUpperCase();
+    const sortBy = String(req.query.sortBy || 'DUE_DESC').toUpperCase();
     const dueOnly = String(req.query.dueOnly || 'false') === 'true';
 
     const orgProps = await db
@@ -95,7 +231,15 @@ tenantsRouter.get('/', requireAuth, requireRole('OWNER', 'MANAGER'), async (req:
     }
     const propertyIdFilter = propertyFilter.kind === 'selected' ? propertyFilter.propertyId : null;
     if (allowedIds.length === 0) {
-      return res.json({ tenants: [], total: 0, page, pageSize });
+      return res.json({
+        tenants: [],
+        total: 0,
+        page,
+        pageSize,
+        totalOutstanding: 0,
+        owingCount: 0,
+        counts: { dues: 0, all: 0, movedOut: 0 },
+      });
     }
 
     const [allTenants, allBeds, allRooms, allInvoices, approvedPayments] = await Promise.all([
@@ -174,7 +318,23 @@ tenantsRouter.get('/', requireAuth, requireRole('OWNER', 'MANAGER'), async (req:
     const todayStr = new Date().toISOString().slice(0, 10);
     const statsByTenant = new Map<
       number,
-      { balanceDue: number; paidTotal: number; invoiceCount: number; hasOverdue: boolean; hasPartial: boolean }
+      {
+        balanceDue: number;
+        paidTotal: number;
+        invoiceCount: number;
+        hasOverdue: boolean;
+        hasPartial: boolean;
+        openInvoices: Array<{
+          invoiceId: number;
+          invoiceNumber: string;
+          periodYear: number;
+          periodMonth: number;
+          periodLabel: string;
+          totalAmount: number;
+          paidAmount: number;
+          balanceDue: number;
+        }>;
+      }
     >();
 
     for (const inv of allInvoices) {
@@ -185,6 +345,7 @@ tenantsRouter.get('/', requireAuth, requireRole('OWNER', 'MANAGER'), async (req:
         invoiceCount: 0,
         hasOverdue: false,
         hasPartial: false,
+        openInvoices: [],
       };
       prev.balanceDue += reconciled.balanceDue;
       prev.paidTotal += reconciled.paidAmount;
@@ -193,10 +354,22 @@ tenantsRouter.get('/', requireAuth, requireRole('OWNER', 'MANAGER'), async (req:
       if (reconciled.status === 'PARTIAL' || (reconciled.balanceDue > 0 && reconciled.paidAmount > 0)) {
         prev.hasPartial = true;
       }
+      if (reconciled.balanceDue > 0) {
+        prev.openInvoices.push({
+          invoiceId: inv.id,
+          invoiceNumber: inv.invoiceNumber,
+          periodYear: inv.periodYear,
+          periodMonth: inv.periodMonth,
+          periodLabel: formatMonthYear(inv.periodMonth, inv.periodYear),
+          totalAmount: inv.amount,
+          paidAmount: reconciled.paidAmount,
+          balanceDue: reconciled.balanceDue,
+        });
+      }
       statsByTenant.set(inv.tenantId, prev);
     }
 
-    let enriched = allTenants.map((t) => {
+    const enriched: EnrichedTenantItem[] = allTenants.map((t) => {
       const bed = t.bedId ? bedMap.get(t.bedId) : undefined;
       const room = bed ? roomMap.get(bed.roomId) : undefined;
       const prop = propMap.get(t.propertyId);
@@ -213,6 +386,20 @@ tenantsRouter.get('/', requireAuth, requireRole('OWNER', 'MANAGER'), async (req:
         else rentStatus = 'UNPAID';
       }
 
+      const sortedOpen = [...(stats?.openInvoices ?? [])].sort(
+        (a, b) => a.periodYear - b.periodYear || a.periodMonth - b.periodMonth || a.invoiceId - b.invoiceId
+      );
+      const firstOpen = sortedOpen[0]
+        ? {
+            invoiceId: sortedOpen[0].invoiceId,
+            invoiceNumber: sortedOpen[0].invoiceNumber,
+            periodLabel: sortedOpen[0].periodLabel,
+            totalAmount: sortedOpen[0].totalAmount,
+            paidAmount: sortedOpen[0].paidAmount,
+            balanceDue: sortedOpen[0].balanceDue,
+          }
+        : null;
+
       const isHistorical = isHistoricalTenantRecord(t);
       return {
         ...t,
@@ -225,37 +412,23 @@ tenantsRouter.get('/', requireAuth, requireRole('OWNER', 'MANAGER'), async (req:
         paidTotal,
         invoiceCount,
         rentStatus,
+        openInvoiceCount: sortedOpen.length,
+        openInvoice: firstOpen,
       };
     });
 
-    if (propertyIdFilter) {
-      enriched = enriched.filter((t) => t.propertyId === propertyIdFilter);
-    }
-    if (recordSourceFilter === 'LIVE' || recordSourceFilter === 'HISTORICAL_IMPORT') {
-      enriched = enriched.filter((t) => (t.recordSource ?? 'LIVE') === recordSourceFilter);
-    }
-    if (statusFilter !== 'ALL') {
-      enriched = enriched.filter((t) => t.status === statusFilter);
-    }
-    if (dueOnly) {
-      enriched = enriched.filter((t) => t.balanceDue > 0 || t.invoiceCount === 0);
-    }
-    if (search) {
-      enriched = enriched.filter(
-        (t) =>
-          t.name.toLowerCase().includes(search) ||
-          (t.phone || '').includes(search) ||
-          t.bedLabel.toLowerCase().includes(search) ||
-          (t.roomNumber || '').toLowerCase().includes(search) ||
-          (t.companyOrCollege || '').toLowerCase().includes(search)
-      );
-    }
+    const result = queryTenantsList(enriched, {
+      propertyId: propertyIdFilter,
+      recordSource: recordSourceFilter,
+      statusFilter,
+      dueOnly,
+      search,
+      sortBy,
+      page,
+      pageSize,
+    });
 
-    const total = enriched.length;
-    const start = (page - 1) * pageSize;
-    const items = enriched.slice(start, start + pageSize);
-
-    return res.json({ tenants: items, total, page, pageSize });
+    return res.json(result);
   } catch (err) {
     logServerError('tenants.list_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
     return res.status(500).json({ error: 'Failed to load tenants' });
@@ -477,7 +650,7 @@ export function createAdmitTenantHandler(deps: HistoricalStayHandlersDeps = {}) 
       if (bed.status === 'OCCUPIED' || bed.status === 'MAINTENANCE') {
         throw new AdmissionHttpError(
           409,
-          `Bed ${bed.bedLabel} is currently ${bed.status} and cannot be assigned.`,
+          `${formatBedLabel(bed.bedLabel)} is currently ${bed.status} and cannot be assigned.`,
           'BED_UNAVAILABLE',
           { entityType: 'BED', id: bed.id, label: bed.bedLabel, viewUrl: `/dashboard/properties?propertyId=${data.propertyId}` }
         );

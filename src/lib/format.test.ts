@@ -7,6 +7,7 @@ import {
   formatDateIN,
   formatDateTimeIST,
   formatLongMonthYear,
+  formatRoomBedText,
   formatTitleCase,
   isExternalMessagingDisabled,
 } from './format.ts';
@@ -37,10 +38,15 @@ test('title-case display formatting normalizes names and comma spacing', () => {
   assert.equal(formatTitleCase(null), '');
 });
 
-test('bed labels include one Bed prefix', () => {
+test('bed labels include one Bed prefix without duplicate Bed Bed', () => {
   assert.equal(formatBedLabel('Bed 2'), 'Bed 2');
   assert.equal(formatBedLabel('Bed Bed 2'), 'Bed 2');
   assert.equal(formatBedLabel('2'), 'Bed 2');
+  assert.equal(formatBedLabel('Unassigned'), 'Unassigned');
+  assert.equal(formatRoomBedText('101', 'Bed 1'), 'Room 101 · Bed 1');
+  assert.equal(formatRoomBedText('101', 'Bed Bed 1'), 'Room 101 · Bed 1');
+  assert.equal(formatRoomBedText('', 'Bed 1'), 'Bed 1');
+  assert.equal(formatRoomBedText('', 'Unassigned'), 'Unassigned');
 });
 
 test('long month-year formatting displays a readable dashboard period', () => {

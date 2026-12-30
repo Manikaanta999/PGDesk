@@ -1,4 +1,15 @@
-import React, { Children, isValidElement, useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, {
+  Children,
+  isValidElement,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { createPortal } from 'react-dom';
 import { Check, ChevronDown } from 'lucide-react';
 
 type SelectValue = string | number;
@@ -76,7 +87,9 @@ export function Select({
   const listboxId = useId();
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const [menuStyle, setMenuStyle] = useState<React.CSSProperties>({});
   const selectedValues = (Array.isArray(value ?? uncontrolledValue)
     ? (value ?? uncontrolledValue) as SelectValue[]
     : [value ?? uncontrolledValue]
@@ -86,10 +99,60 @@ export function Select({
   const selectedLabels = options.filter((option) => selectedValues.includes(option.value));
   const enabledIndexes = options.flatMap((option, index) => (option.disabled ? [] : [index]));
 
+  const updateMenuPosition = useCallback(() => {
+    if (!open || typeof window === 'undefined' || !triggerRef.current) return;
+    if (typeof triggerRef.current.getBoundingClientRect !== 'function') return;
+    const rect = triggerRef.current.getBoundingClientRect();
+    const viewportMargin = 16;
+    const viewportW = window.innerWidth || document.documentElement?.clientWidth || 375;
+    const viewportH = window.innerHeight || document.documentElement?.clientHeight || 812;
+    const maxAllowedWidth = Math.max(120, viewportW - viewportMargin * 2);
+    const minWidth = Math.min(Math.max(176, rect.width || 0), maxAllowedWidth);
+    const measuredWidth = menuRef.current?.offsetWidth
+      ? Math.min(Math.max(menuRef.current.offsetWidth, minWidth), maxAllowedWidth)
+      : minWidth;
+
+    const idealLeft =
+      rect.left + measuredWidth <= viewportW - viewportMargin
+        ? rect.left
+        : rect.right - measuredWidth;
+    const clampedLeft = Math.max(
+      viewportMargin,
+      Math.min(idealLeft, viewportW - viewportMargin - measuredWidth)
+    );
+
+    const spaceBelow = viewportH - rect.bottom - viewportMargin;
+    const spaceAbove = rect.top - viewportMargin;
+    const placeAbove = spaceBelow < 180 && spaceAbove > spaceBelow;
+
+    setMenuStyle({
+      left: `${Math.round(clampedLeft)}px`,
+      minWidth: `${Math.round(minWidth)}px`,
+      maxWidth: `${Math.round(maxAllowedWidth)}px`,
+      ...(placeAbove
+        ? {
+            bottom: `${Math.max(viewportMargin, Math.round(viewportH - rect.top + 6))}px`,
+            maxHeight: `${Math.min(256, Math.max(120, Math.round(spaceAbove - 6)))}px`,
+          }
+        : {
+            top: `${Math.max(viewportMargin, Math.round(rect.bottom + 6))}px`,
+            maxHeight: `${Math.min(256, Math.max(120, Math.round(spaceBelow - 6)))}px`,
+          }),
+    });
+  }, [open]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    updateMenuPosition();
+  }, [open, options.length, updateMenuPosition]);
+
   useEffect(() => {
     if (!open) return;
     const handlePointerDown = (event: Event) => {
-      if (!containerRef.current?.contains(event.target as Node)) setOpen(false);
+      const target = event.target as Node;
+      if (!containerRef.current?.contains(target) && !menuRef.current?.contains(target)) {
+        setOpen(false);
+      }
     };
     const handleEscape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
@@ -97,15 +160,24 @@ export function Select({
         triggerRef.current?.focus();
       }
     };
+    const handleViewportChange = () => updateMenuPosition();
     document.addEventListener('pointerdown', handlePointerDown);
     document.addEventListener('mousedown', handlePointerDown);
     document.addEventListener('keydown', handleEscape);
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('resize', handleViewportChange);
+      window.addEventListener('scroll', handleViewportChange, true);
+    }
     return () => {
       document.removeEventListener('pointerdown', handlePointerDown);
       document.removeEventListener('mousedown', handlePointerDown);
       document.removeEventListener('keydown', handleEscape);
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('resize', handleViewportChange);
+        window.removeEventListener('scroll', handleViewportChange, true);
+      }
     };
-  }, [open]);
+  }, [open, updateMenuPosition]);
 
   useEffect(() => {
     if (open) optionRefs.current[activeIndex]?.focus();
@@ -170,6 +242,45 @@ export function Select({
     }
   };
 
+  const listboxNode = (
+    <div
+      ref={menuRef}
+      role="listbox"
+      id={listboxId}
+      aria-label={ariaProps['aria-label'] ?? ariaProps['aria-labelledby']}
+      aria-labelledby={ariaProps['aria-labelledby']}
+      aria-hidden={!open}
+      aria-multiselectable={multiple || undefined}
+      style={open ? menuStyle : undefined}
+      className={`${
+        open ? 'pg-modal-panel fixed z-50' : 'hidden'
+      } max-h-64 w-max min-w-[11rem] max-w-[calc(100vw-2rem)] overflow-y-auto rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700/80 dark:bg-[#0B1220]`}
+    >
+      {options.map((option, index) => (
+        <button
+          key={`${option.value}-${index}`}
+          ref={(element) => {
+            optionRefs.current[index] = element;
+          }}
+          type="button"
+          role="option"
+          aria-selected={selectedValues.includes(option.value)}
+          disabled={option.disabled}
+          tabIndex={open && activeIndex === index ? 0 : -1}
+          onFocus={() => setActiveIndex(index)}
+          onClick={() => chooseOption(option)}
+          onKeyDown={handleOptionKeyDown}
+          className="flex min-h-11 w-full items-center justify-between gap-3 rounded-lg px-3 py-2.5 text-left text-sm text-slate-700 active:bg-slate-100 hover:bg-slate-100 focus-visible:bg-slate-100 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 md:min-h-10 md:py-2 dark:text-slate-200 dark:active:bg-slate-800/80 dark:hover:bg-slate-800/80 dark:hover:text-slate-100 dark:focus-visible:bg-slate-800/80 dark:focus-visible:text-slate-100 dark:active:text-slate-100"
+        >
+          <span className="min-w-0 flex-1 truncate whitespace-nowrap">{option.label}</span>
+          {selectedValues.includes(option.value) && (
+            <Check aria-hidden="true" className="h-4 w-4 shrink-0 text-[#065F46] dark:text-emerald-400" />
+          )}
+        </button>
+      ))}
+    </div>
+  );
+
   return (
     <div ref={containerRef} className="relative min-w-0">
       {name &&
@@ -214,38 +325,9 @@ export function Select({
           className={`h-4 w-4 shrink-0 text-slate-500 transition-transform duration-150 dark:text-slate-300 ${open ? 'rotate-180' : ''}`}
         />
       </button>
-      <div
-        role="listbox"
-        id={listboxId}
-        aria-label={ariaProps['aria-label'] ?? ariaProps['aria-labelledby']}
-        aria-labelledby={ariaProps['aria-labelledby']}
-        aria-hidden={!open}
-        aria-multiselectable={multiple || undefined}
-        className={`${open ? 'pg-modal-panel absolute left-0 top-full z-50 mt-1.5' : 'hidden'} max-h-64 w-max min-w-full max-w-[90vw] overflow-y-auto rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700/80 dark:bg-[#0B1220]`}
-      >
-        {options.map((option, index) => (
-          <button
-            key={`${option.value}-${index}`}
-            ref={(element) => {
-              optionRefs.current[index] = element;
-            }}
-            type="button"
-            role="option"
-            aria-selected={selectedValues.includes(option.value)}
-            disabled={option.disabled}
-            tabIndex={open && activeIndex === index ? 0 : -1}
-            onFocus={() => setActiveIndex(index)}
-            onClick={() => chooseOption(option)}
-            onKeyDown={handleOptionKeyDown}
-            className="flex min-h-11 w-full items-center justify-between gap-3 rounded-lg px-3 py-2.5 text-left text-sm text-slate-700 active:bg-slate-100 hover:bg-slate-100 focus-visible:bg-slate-100 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 md:min-h-10 md:py-2 dark:text-slate-200 dark:active:bg-slate-800/80 dark:hover:bg-slate-800/80 dark:hover:text-slate-100 dark:focus-visible:bg-slate-800/80 dark:focus-visible:text-slate-100 dark:active:text-slate-100"
-          >
-            <span className="truncate">{option.label}</span>
-            {selectedValues.includes(option.value) && (
-              <Check aria-hidden="true" className="h-4 w-4 shrink-0 text-[#065F46] dark:text-emerald-400" />
-            )}
-          </button>
-        ))}
-      </div>
+      {typeof document !== 'undefined' && document.body
+        ? createPortal(listboxNode, document.body)
+        : listboxNode}
     </div>
   );
 }

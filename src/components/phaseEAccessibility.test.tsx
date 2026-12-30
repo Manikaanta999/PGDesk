@@ -375,6 +375,8 @@ class ShimDocument extends ShimNode {
   documentElement: ShimElement;
   defaultView: ShimWindow | null = null;
   activeElement: ShimElement | null = null;
+  oninput: unknown = null;
+  onchange: unknown = null;
 
   constructor() {
     super(9, '#document', null as unknown as ShimDocument);
@@ -419,6 +421,8 @@ class ShimDocument extends ShimNode {
 
 class ShimWindow {
   document: ShimDocument;
+  innerWidth = 375;
+  innerHeight = 812;
   location = { href: 'http://localhost/dashboard', pathname: '/dashboard', search: '' };
   history = { pushState: () => {}, replaceState: () => {} };
   self = this;
@@ -915,7 +919,7 @@ test('HeroProductPreview, LanguageSwitcher globe dropdown, and DemoRequestForm s
 });
 
 test('custom Select exposes accessible options and updates its selected value', async () => {
-  await withMountedDom(async ({ container, clickEl, createTrackedRoot }) => {
+  await withMountedDom(async ({ doc, container, clickEl, createTrackedRoot }) => {
     const root = createTrackedRoot(container);
     let selectedValue = '';
     await act(async () => {
@@ -928,18 +932,51 @@ test('custom Select exposes accessible options and updates its selected value', 
           }}
         >
           <option value="">All Hostels</option>
-          <option value="12">Lakshmi Hostel</option>
+          <option value="12">Sri Sai Boys Hostel</option>
         </Select>
       );
     });
 
     const trigger = container.getElementsByTagName('button')[0];
     assert.equal(trigger.getAttribute('role'), 'combobox');
+    (trigger as unknown as { getBoundingClientRect: () => DOMRect }).getBoundingClientRect = () =>
+      ({
+        left: 235,
+        right: 359,
+        top: 120,
+        bottom: 160,
+        width: 124,
+        height: 40,
+        x: 235,
+        y: 120,
+        toJSON: () => ({}),
+      }) as DOMRect;
     await clickEl(trigger);
-    const option = container
+
+    const listbox = doc.body.querySelector('[role="listbox"]');
+    assert.ok(listbox, 'Dropdown menu renders via portal into document.body');
+    assert.equal(container.querySelector('[role="listbox"]'), null, 'Portaled listbox sits outside container');
+    const lbClass = listbox.getAttribute('class') || '';
+    assert.ok(lbClass.includes('fixed') && lbClass.includes('z-50'), 'Menu uses fixed z-50 positioning');
+    assert.ok(
+      lbClass.includes('min-w-[11rem]') && lbClass.includes('max-w-[calc(100vw-2rem)]'),
+      'Menu clamps width to min-w-[11rem] max-w-[calc(100vw-2rem)]'
+    );
+    const leftPx = Number.parseInt(String(listbox.style.left || '0'), 10);
+    const minWidthPx = Number.parseInt(String(listbox.style.minWidth || '0'), 10);
+    assert.ok(leftPx >= 16, `Portaled menu left (${leftPx}px) stays >= 16px on 375px viewport`);
+    assert.ok(
+      leftPx + minWidthPx <= 375 - 16,
+      `Portaled menu right edge (${leftPx + minWidthPx}px) stays within 375px - 16px`
+    );
+
+    const option = listbox
       .getElementsByTagName('button')
-      .find((button) => button.getAttribute('role') === 'option' && button.textContent.includes('Lakshmi Hostel'));
+      .find((button) => button.getAttribute('role') === 'option' && button.textContent.includes('Sri Sai Boys Hostel'));
     assert.ok(option);
+    const optSpan = option.getElementsByTagName('span')[0];
+    assert.ok((optSpan?.getAttribute('class') || '').includes('whitespace-nowrap'));
+    assert.ok((optSpan?.getAttribute('class') || '').includes('truncate'));
     await clickEl(option);
     assert.equal(selectedValue, '12');
   });
@@ -2217,6 +2254,261 @@ test('TenantsPage Onboard New Tenant (?new=1) renders responsive mobile sheet, s
       await clickEl(closeBtn!);
       assert.equal(doc.body.querySelector('[aria-label="Onboard New Tenant"]'), null);
       assert.equal(doc.body.style.overflow, '');
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('Redesigned Residents screen renders container-query cards, highest-due order, sheets, keyboard-safe RecordPayment, states, and no Bed Bed duplication', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const url = rawUrl.replace(/^https?:\/\/[^/]+/, '');
+    if (url.startsWith('/api/properties')) {
+      return new Response(
+        JSON.stringify({
+          properties: [
+            { id: 1, name: 'Green Nest PG', city: 'Guntur', automationEnabled: true },
+            { id: 2, name: 'Sunrise Residency', city: 'Vijayawada', automationEnabled: true },
+          ],
+          archivedProperties: [],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.startsWith('/api/tenants')) {
+      const parsed = new URL(url, 'http://localhost');
+      const status = parsed.searchParams.get('status') || 'ALL';
+      const searchQ = (parsed.searchParams.get('search') || '').toLowerCase();
+      const propId = parsed.searchParams.get('propertyId');
+      const allRows = [
+        {
+          id: 11,
+          name: 'Ravi Kumar Reddy With Very Long Resident Name',
+          phone: '9848011111',
+          email: 'ravi@example.in',
+          accountLinkStatus: 'LINKED',
+          recordSource: 'LIVE',
+          propertyId: 1,
+          propertyName: 'Green Nest PG',
+          bedLabel: 'Bed 1',
+          roomNumber: '101',
+          status: 'ACTIVE',
+          monthlyRent: 7500,
+          securityDeposit: 5000,
+          joinDate: '2026-08-01',
+          balanceDue: 5500,
+          paidTotal: 2000,
+          invoiceCount: 1,
+          rentStatus: 'PARTIAL',
+          openInvoiceCount: 1,
+          openInvoice: {
+            invoiceId: 501,
+            invoiceNumber: 'INV-501',
+            periodLabel: 'December 2026',
+            totalAmount: 7500,
+            paidAmount: 2000,
+            balanceDue: 5500,
+          },
+          occupation: 'Student',
+          companyOrCollege: 'Vignan University',
+        },
+        {
+          id: 12,
+          name: 'Suresh Babu',
+          phone: '9848022222',
+          email: null,
+          accountLinkStatus: 'UNLINKED',
+          recordSource: 'LIVE',
+          propertyId: 2,
+          propertyName: 'Sunrise Residency',
+          bedLabel: 'Bed 2',
+          roomNumber: '202',
+          status: 'LEFT',
+          monthlyRent: 6000,
+          securityDeposit: 0,
+          joinDate: '2026-07-10',
+          balanceDue: 0,
+          paidTotal: 6000,
+          invoiceCount: 1,
+          rentStatus: 'PAID',
+          openInvoiceCount: 0,
+          openInvoice: null,
+          occupation: 'Engineer',
+          companyOrCollege: 'TCS',
+        },
+      ];
+      let filtered = propId ? allRows.filter((r) => String(r.propertyId) === propId) : allRows;
+      const totalOutstanding = filtered.reduce((s, r) => s + r.balanceDue, 0);
+      const owingCount = filtered.filter((r) => r.balanceDue > 0).length;
+      const counts = {
+        dues: owingCount,
+        all: filtered.length,
+        movedOut: filtered.filter((r) => r.status === 'LEFT').length,
+      };
+      if (status === 'DUES') filtered = filtered.filter((r) => r.balanceDue > 0);
+      if (status === 'LEFT') filtered = filtered.filter((r) => r.status === 'LEFT');
+      if (searchQ) filtered = filtered.filter((r) => r.name.toLowerCase().includes(searchQ));
+      return new Response(
+        JSON.stringify({
+          tenants: filtered,
+          total: filtered.length,
+          page: 1,
+          pageSize: 25,
+          totalOutstanding,
+          owingCount,
+          counts,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }) as typeof fetch;
+
+  try {
+    await withMountedDom(async ({ doc, container, clickEl, createTrackedRoot }) => {
+      const root = createTrackedRoot(container);
+      await act(async () => {
+        root.render(
+          <MemoryRouter initialEntries={['/dashboard/tenants']}>
+            <ToastProvider>
+              <LanguageProvider>
+                <AuthContext.Provider value={makeAuthValue('OWNER')}>
+                  <TenantsPage />
+                </AuthContext.Provider>
+              </LanguageProvider>
+            </ToastProvider>
+          </MemoryRouter>
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      // Summary strip + container query grid + zero Bed Bed duplicate
+      assert.ok(container.textContent.includes('Residents'));
+      assert.ok(container.textContent.includes('Total outstanding'));
+      assert.ok(container.textContent.includes('₹5,500'));
+      assert.ok(container.textContent.includes('1 resident owes'));
+      assert.equal(container.textContent.includes('Bed Bed'), false, 'Must never render duplicate Bed Bed');
+      assert.ok(container.textContent.includes('101 · B1'));
+      assert.ok(container.textContent.includes('Part paid'));
+      assert.ok(container.textContent.includes('Paid'));
+      assert.ok(container.textContent.includes('Moved out'));
+
+      const cqWrap = container
+        .getElementsByTagName('div')
+        .find((d) => (d.getAttribute('class') || '').includes('@container'));
+      assert.ok(cqWrap, 'Container query wrapper (@container) must surround resident list');
+      const cardsGrid = cqWrap
+        .getElementsByTagName('div')
+        .find((d) => (d.getAttribute('class') || '').includes('@[640px]:grid-cols-2'));
+      assert.ok(cardsGrid, 'Responsive container query grid scales 1 col -> @[640px]:grid-cols-2 -> @[1100px]:hidden');
+
+      // Row 3 renders on owing card ONLY
+      const owingCard = container.querySelector('[data-testid="resident-card-11"]');
+      const paidCard = container.querySelector('[data-testid="resident-card-12"]');
+      assert.ok(owingCard && paidCard);
+      assert.ok(owingCard.textContent.includes('Record payment'));
+      assert.ok(owingCard.textContent.includes('WhatsApp reminder'));
+      assert.equal(paidCard.textContent.includes('Record payment'), false);
+
+      // Tap resident name opens quick detail bottom sheet with phone, occupation, joined date, account status, Edit
+      const nameTapBtn = owingCard
+        .getElementsByTagName('button')
+        .find((b) => b.textContent.includes('Ravi Kumar Reddy'));
+      assert.ok(nameTapBtn);
+      await clickEl(nameTapBtn);
+      const detailDialog = doc.body.querySelector('[role="dialog"]');
+      assert.ok(detailDialog, 'Resident detail bottom sheet opens on name tap');
+      assert.equal(detailDialog.textContent.includes('Bed Bed'), false);
+      assert.ok(detailDialog.textContent.includes('Vignan University'));
+      assert.ok(detailDialog.textContent.includes('01 Aug 2026'));
+      assert.ok(detailDialog.textContent.includes('Edit'));
+      const closeDetailBtn = detailDialog.querySelector('[aria-label="Close resident details"]');
+      await clickEl(closeDetailBtn!);
+      assert.equal(doc.body.querySelector('[role="dialog"]'), null);
+
+      // Tap Record payment opens bottom sheet with numeric keypad + sticky footer
+      const recordPayBtn = owingCard
+        .getElementsByTagName('button')
+        .find((b) => b.textContent.includes('Record payment'));
+      assert.ok(recordPayBtn);
+      await clickEl(recordPayBtn);
+      const payDialog = doc.body.querySelector('[aria-label="Record Payment"]');
+      assert.ok(payDialog, 'Record Payment bottom sheet opens');
+      assert.equal(payDialog.textContent.includes('Bed Bed'), false);
+      const amountInp = payDialog.querySelector('#record-payment-amount');
+      assert.equal(amountInp?.getAttribute('inputMode') || amountInp?.getAttribute('inputmode'), 'numeric');
+      await clickEl(payDialog.querySelector('[aria-label="Close modal"]')!);
+
+      // Tap Hostel filter button opens Hostel Filter bottom sheet
+      const hostelBtn = container
+        .getElementsByTagName('button')
+        .find((b) => b.textContent.includes('All Hostels'));
+      assert.ok(hostelBtn);
+      await clickEl(hostelBtn);
+      const hostelDialog = doc.body.querySelector('[aria-label="Filter by hostel"]');
+      assert.ok(hostelDialog, 'Hostel filter bottom sheet opens');
+      const sunriseBtn = hostelDialog
+        .getElementsByTagName('button')
+        .find((b) => b.textContent.includes('Sunrise Residency'));
+      assert.ok(sunriseBtn);
+      await clickEl(sunriseBtn);
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      // Sunrise Residency has 0 owing residents -> switching to Dues shows "No dues pending"
+      const duesTab = container
+        .getElementsByTagName('button')
+        .find((b) => b.getAttribute('role') === 'tab' && b.textContent.includes('Dues'));
+      assert.ok(duesTab);
+      await clickEl(duesTab);
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      assert.ok(container.textContent.includes('No matches'));
+
+      const clearBtn = container
+        .getElementsByTagName('button')
+        .find((b) => b.textContent.includes('Clear filters'));
+      assert.ok(clearBtn, 'Clear filters button renders on No matches');
+      await clickEl(clearBtn);
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      assert.ok(container.textContent.includes('Ravi Kumar Reddy'));
+
+      // Check empty search triggers Clear filters cleanly too
+      const searchEl = container
+        .getElementsByTagName('input')
+        .find((inp) => inp.getAttribute('type') === 'search');
+      assert.ok(searchEl);
+      assert.ok((searchEl.getAttribute('class') || '').includes('text-base'), 'Search input uses >=16px text-base');
+      const protoValueSetter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(searchEl), 'value')?.set;
+      await act(async () => {
+        if (protoValueSetter) {
+          protoValueSetter.call(searchEl, 'nonexistent-xyz');
+        } else {
+          searchEl.value = 'nonexistent-xyz';
+        }
+        searchEl.dispatchEvent(new ShimEvent('input', { bubbles: true }));
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 250));
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      assert.ok(container.textContent.includes('No matches'));
     });
   } finally {
     globalThis.fetch = originalFetch;

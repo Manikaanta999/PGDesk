@@ -4,7 +4,7 @@ import { EmptyState } from '../../components/ui/EmptyState';
 import { useLanguage } from '../../context/LanguageContext';
 import { useToast } from '../../context/ToastContext';
 import { downloadAuthorizedFile } from '../../lib/api';
-import { formatDateIN, formatINR } from '../../lib/format';
+import { formatBedLabel, formatDateIN, formatINR } from '../../lib/format';
 import {
   formatDepositStatus,
   formatPaymentApprovalLabel,
@@ -77,7 +77,7 @@ export function TenantPastHostelsTab({ pastStays }: TenantPastHostelsTabProps) {
                       <dt className="text-slate-500 dark:text-slate-400">Room &amp; Bed</dt>
                       <dd className="mt-0.5 font-mono font-semibold text-slate-900 dark:text-white">
                         {stay.roomNumber ? `Room ${stay.roomNumber}` : 'Room'}{' '}
-                        {stay.bedLabel ? `· Bed ${stay.bedLabel}` : ''}
+                        {stay.bedLabel ? `· ${formatBedLabel(stay.bedLabel)}` : ''}
                       </dd>
                       {stay.roomType && (
                         <dd className="text-[11px] text-slate-500 dark:text-slate-400">

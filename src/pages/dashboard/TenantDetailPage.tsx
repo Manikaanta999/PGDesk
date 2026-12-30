@@ -34,7 +34,7 @@ import {
   formatPriorityLabel,
   formatTenantStatus,
 } from '../../lib/dashboardHelpers';
-import { formatDateIN, formatIndianPhone, formatINR, formatMonthYear, formatTitleCase } from '../../lib/format';
+import { formatBedLabel, formatDateIN, formatIndianPhone, formatINR, formatMonthYear, formatTitleCase } from '../../lib/format';
 import { getKycStatusLabel, getMoveOutRequestLabel } from '../../lib/studentPortalHelpers';
 
 interface TenantDetailResponse {
@@ -692,7 +692,7 @@ export function TenantDetailPage() {
                       ]
                         .filter(Boolean)
                         .join(' · ') || 'Not specified (Historical)'
-                    : `${room ? `Room ${room.roomNumber} (${room.isAc ? 'AC' : 'Non-AC'}) · ` : ''}${bed ? `Bed ${bed.bedLabel}` : 'Unassigned'}`}
+                    : `${room ? `Room ${room.roomNumber} (${room.isAc ? 'AC' : 'Non-AC'}) · ` : ''}${bed ? formatBedLabel(bed.bedLabel) : 'Unassigned'}`}
                 </dd>
               </div>
               <div className="flex justify-between gap-3">

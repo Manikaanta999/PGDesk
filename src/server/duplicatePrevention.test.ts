@@ -816,3 +816,53 @@ test('expireOrganizationTrials transitions each expired trial exactly once and s
   assert.equal(secondRun, 0);
   assert.equal(events.length, 1);
 });
+
+test('queryTenantsList handles 220+ residents with server pagination, highest-due ordering, totals, and filters', async () => {
+  const { queryTenantsList } = await import('./routes/tenants.ts');
+  const dataset = Array.from({ length: 225 }, (_, i) => {
+    const id = i + 1;
+    const isLeft = id % 15 === 0;
+    const due = id === 7 ? 18500 : id % 3 === 0 ? (id % 5) * 1500 + 1000 : 0;
+    return {
+      id,
+      propertyId: id % 2 === 0 ? 2 : 1,
+      name: `Resident ${String(id).padStart(3, '0')}`,
+      phone: `984800${String(id).padStart(4, '0')}`,
+      email: null,
+      propertyName: id % 2 === 0 ? 'North Block' : 'South Block',
+      bedLabel: `Bed ${(i % 4) + 1}`,
+      roomNumber: `${100 + (i % 20)}`,
+      status: isLeft ? 'LEFT' : 'ACTIVE',
+      monthlyRent: 6500,
+      securityDeposit: 5000,
+      joinDate: '2026-08-01',
+      occupation: 'Student',
+      companyOrCollege: 'Vignan',
+      balanceDue: due,
+      paidTotal: due > 0 ? 1000 : 6500,
+      invoiceCount: 1,
+      rentStatus: (due > 0 ? 'PARTIAL' : 'PAID') as 'PARTIAL' | 'PAID',
+      openInvoiceCount: due > 0 ? 1 : 0,
+      openInvoice: due > 0 ? { invoiceId: id, invoiceNumber: `INV-${id}`, periodLabel: 'Dec 2026', totalAmount: due + 1000, paidAmount: 1000, balanceDue: due } : null,
+    };
+  });
+
+  const page1 = queryTenantsList(dataset, { page: 1, pageSize: 25, sortBy: 'DUE_DESC' });
+  assert.equal(page1.total, 225);
+  assert.equal(page1.tenants.length, 25);
+  assert.equal(page1.tenants[0].id, 7, 'Highest balance due resident appears first');
+  assert.equal(page1.tenants[0].balanceDue, 18500);
+  assert.equal(page1.counts.all, 225);
+  assert.equal(page1.counts.movedOut, 15);
+  assert.equal(page1.owingCount, page1.counts.dues);
+  assert.ok(page1.totalOutstanding > 18500);
+
+  const page2Dues = queryTenantsList(dataset, { statusFilter: 'DUES', page: 2, pageSize: 25 });
+  assert.equal(page2Dues.total, page1.owingCount);
+  assert.ok(page2Dues.tenants.every((t) => t.balanceDue > 0));
+  assert.ok(page2Dues.tenants[0].balanceDue >= page2Dues.tenants[page2Dues.tenants.length - 1].balanceDue);
+
+  const prop1 = queryTenantsList(dataset, { propertyId: 1, statusFilter: 'LEFT', search: '015' });
+  assert.equal(prop1.total, 1);
+  assert.equal(prop1.tenants[0].id, 15);
+});

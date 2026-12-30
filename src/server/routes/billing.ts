@@ -73,6 +73,7 @@ export function createGetBillingInvoicesHandler(deps: { database?: typeof db } =
     const page = Math.max(1, Number(req.query.page || 1));
     const pageSize = Math.min(100, Math.max(5, Number(req.query.pageSize || 25)));
     const statusFilter = String(req.query.status || 'ALL').toUpperCase();
+    const tenantIdFilter = req.query.tenantId ? Number(req.query.tenantId) : null;
     const monthFilter = String(req.query.month || '').trim();
     const search = String(req.query.search || '').trim().toLowerCase();
 
@@ -259,6 +260,9 @@ export function createGetBillingInvoicesHandler(deps: { database?: typeof db } =
 
     if (propertyId) {
       rows = rows.filter((r) => r.propertyId === propertyId);
+    }
+    if (tenantIdFilter && Number.isFinite(tenantIdFilter)) {
+      rows = rows.filter((r) => r.tenantId === tenantIdFilter);
     }
     if (monthFilter) {
       rows = rows.filter((r) => r.periodKey === monthFilter);

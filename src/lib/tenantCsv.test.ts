@@ -17,8 +17,9 @@ test('formatTenantPaymentStatus classifies Paid vs Pending Dues vs Unpaid accura
   assert.equal(formatTenantPaymentStatus(12500), 'Pending Dues');
 });
 
-test('formatRoomAssignment handles assigned rooms, room types, and unassigned beds', () => {
+test('formatRoomAssignment handles assigned rooms, room types, duplicate Bed prefix, and unassigned beds', () => {
   assert.equal(formatRoomAssignment('101', 'DOUBLE', '101-A'), 'Room 101 (DOUBLE) - Bed 101-A');
+  assert.equal(formatRoomAssignment('101', 'DOUBLE', 'Bed 1'), 'Room 101 (DOUBLE) - Bed 1');
   assert.equal(formatRoomAssignment('204', '', '204-B'), 'Room 204 - Bed 204-B');
   assert.equal(formatRoomAssignment('', '', 'Unassigned'), 'Unassigned');
   assert.equal(formatRoomAssignment('', '', ''), 'Unassigned');
