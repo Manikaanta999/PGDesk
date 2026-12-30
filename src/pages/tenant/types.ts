@@ -1,3 +1,5 @@
+import type { OrganizationPaymentMethod } from '../../lib/upiPayment';
+
 export type IdDocType = 'Aadhaar' | 'PAN' | 'Passport' | 'Driving License' | 'College ID';
 
 export interface InvoiceItemRow {
@@ -138,6 +140,7 @@ export interface TenantOverviewResponse {
     noticePeriodDays: number;
     bankDetails?: string;
     paymentInstructions?: string;
+    paymentMethods?: OrganizationPaymentMethod[];
   } | null;
   property: {
     id: number;

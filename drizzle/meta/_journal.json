@@ -253,6 +253,13 @@
       "when": 1798635508203,
       "tag": "0035_logbook_activity_redesign",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1798653254124,
+      "tag": "0036_wealthy_klaw",
+      "breakpoints": true
     }
   ]
 }

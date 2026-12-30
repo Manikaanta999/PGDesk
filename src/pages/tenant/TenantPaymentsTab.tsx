@@ -1,15 +1,20 @@
-import React, { useRef, useState } from 'react';
-import { Banknote, Copy, Download, Eye, Landmark, QrCode, X } from 'lucide-react';
+import React, { useMemo, useRef, useState } from 'react';
+import { Banknote, Copy, Download, ExternalLink, Eye, Landmark, QrCode, Smartphone, X } from 'lucide-react';
 import { FileUploadField, type FileUploadFieldHandle } from '../../components/ui/FileUploadField';
 import { AccessibleModal } from '../../components/ui/AccessibleModal';
 import { AuthorizedImage } from '../../components/ui/AuthorizedImage';
 import { DuplicateConflictBanner } from '../../components/ui/DuplicateConflictBanner';
 import { EmptyState } from '../../components/ui/EmptyState';
+import { UpiQrCode } from '../../components/billing/UpiQrCode';
 import { useLanguage } from '../../context/LanguageContext';
 import { useToast } from '../../context/ToastContext';
 import { apiFetch, downloadAuthorizedFile } from '../../lib/api';
 import { createClientIdempotencyKey, type DuplicateConflictInfo, parseDuplicateConflict } from '../../lib/duplicateProtection';
 import { formatDateIN, formatINR } from '../../lib/format';
+import {
+  buildUpiAppIntentUrls,
+  resolveOrganizationPaymentMethods,
+} from '../../lib/upiPayment';
 import {
   formatPaymentApprovalLabel,
   formatStudentInvoiceStatus,
@@ -27,6 +32,7 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
 
   const [selectedInvoice, setSelectedInvoice] = useState<TenantInvoiceRow | null>(null);
   const [upiInv, setUpiInv] = useState<TenantInvoiceRow | null>(null);
+  const [selectedMethodId, setSelectedMethodId] = useState<string>('');
   const [upiAmount, setUpiAmount] = useState(0);
   const [utrRef, setUtrRef] = useState('');
   const [upiNotes, setUpiNotes] = useState('');
@@ -39,8 +45,42 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
   const [upiIdempotencyKey, setUpiIdempotencyKey] = useState('');
   const [previewScreenshotUrl, setPreviewScreenshotUrl] = useState<string | null>(null);
 
+  const paymentMethods = useMemo(
+    () => resolveOrganizationPaymentMethods(data.organization, { activeOnly: true }),
+    [data.organization]
+  );
+
+  const activePaymentMethod = useMemo(() => {
+    if (paymentMethods.length === 0) return null;
+    return (
+      paymentMethods.find((m) => m.id === selectedMethodId) ??
+      paymentMethods.find((m) => m.isDefault) ??
+      paymentMethods[0]
+    );
+  }, [paymentMethods, selectedMethodId]);
+
+  const effectiveQrAmount = useMemo(() => {
+    if (!upiInv) return 0;
+    const raw = Number.isFinite(upiAmount) ? Math.round(upiAmount) : upiInv.balanceDue;
+    return Math.min(upiInv.balanceDue, Math.max(1, raw));
+  }, [upiAmount, upiInv]);
+
+  const intentUrls = useMemo(() => {
+    if (!upiInv || !activePaymentMethod?.upiId) return null;
+    return buildUpiAppIntentUrls({
+      upiId: activePaymentMethod.upiId,
+      payeeName: activePaymentMethod.payeeName || data.organization?.upiPayeeName || data.organization?.name,
+      amount: effectiveQrAmount,
+      note: `${upiInv.invoiceNumber} ${upiInv.periodLabel || 'Rent'}`,
+    });
+  }, [upiInv, activePaymentMethod, data.organization, effectiveQrAmount]);
+
   const openPayModal = (inv: TenantInvoiceRow) => {
     setUpiInv(inv);
+    if (!selectedMethodId && paymentMethods.length > 0) {
+      const def = paymentMethods.find((m) => m.isDefault) ?? paymentMethods[0];
+      setSelectedMethodId(def.id);
+    }
     setUpiAmount(inv.balanceDue);
     setUtrRef('');
     setUpiNotes('');
@@ -56,11 +96,12 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
     setUpiScreenshotUrl('');
   };
 
-  const handleCopyUpi = () => {
-    if (!data.organization?.upiId) return;
-    navigator.clipboard?.writeText(data.organization.upiId).then(
+  const handleCopyUpi = (vpa?: string | null) => {
+    const targetVpa = vpa || activePaymentMethod?.upiId || data.organization?.upiId;
+    if (!targetVpa) return;
+    navigator.clipboard?.writeText(targetVpa).then(
       () => showToast('UPI ID copied to clipboard'),
-      () => showToast(`UPI ID: ${data.organization?.upiId}`, 'info')
+      () => showToast(`UPI ID: ${targetVpa}`, 'info')
     );
   };
 
@@ -173,7 +214,7 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
               </div>
               <button
                 type="button"
-                onClick={handleCopyUpi}
+                onClick={() => handleCopyUpi(data.organization?.upiId)}
                 className="pg-btn-secondary px-2 py-1 text-[11px]"
               >
                 <Copy className="h-3 w-3" />
@@ -181,10 +222,11 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
               </button>
             </div>
             <p className="mt-2 font-mono text-sm font-bold text-slate-900 dark:text-white">
-              {data.organization.upiId}
+              {activePaymentMethod?.upiId || data.organization.upiId}
             </p>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              Payee: {data.organization.upiPayeeName} (GPay, PhonePe, Paytm)
+              Payee: {activePaymentMethod?.payeeName || data.organization.upiPayeeName} (GPay, PhonePe, Paytm)
+              {paymentMethods.length > 1 ? ` · ${paymentMethods.length} saved accounts available` : ''}
             </p>
           </div>
 
@@ -644,28 +686,171 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs dark:border-white/10 dark:bg-[#050A14]">
-              <p>
-                Pay balance <span className="font-mono font-bold text-slate-900 dark:text-white">{formatINR(upiInv.balanceDue)}</span> to:
-              </p>
-              <p className="font-mono text-sm font-bold text-[#065F46] dark:text-emerald-400">
-                {data.organization.upiId}
-              </p>
-              <p className="text-slate-500">Payee: {data.organization.upiPayeeName} (GPay / PhonePe / Paytm)</p>
-            </div>
-            <div className="mt-4 space-y-3">
+            <div className="space-y-3">
+              {paymentMethods.length > 1 && (
+                <div>
+                  <p className="mb-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Choose Hostel Payment Account (Backup Available)
+                  </p>
+                  <div className="flex flex-wrap gap-1.5" role="group" aria-label="Select hostel payment account">
+                    {paymentMethods.map((pm) => {
+                      const isSelected = activePaymentMethod?.id === pm.id;
+                      return (
+                        <button
+                          key={pm.id}
+                          type="button"
+                          onClick={() => setSelectedMethodId(pm.id)}
+                          aria-pressed={isSelected}
+                          className={`inline-flex min-h-[36px] items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors ${
+                            isSelected
+                              ? 'border-[#065F46] bg-emerald-500/12 text-[#065F46] dark:border-emerald-400 dark:bg-emerald-500/15 dark:text-emerald-300'
+                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#050A14] dark:text-slate-300'
+                          }`}
+                        >
+                          <span>{pm.label}</span>
+                          {pm.isDefault && <span className="text-[10px] opacity-75">(Default)</span>}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               <div>
-                <label className="block text-xs font-medium">Amount Paid (₹) *</label>
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="tenant-upi-amount" className="block text-xs font-medium">
+                    Amount to Pay (₹) *
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setUpiAmount(upiInv.balanceDue)}
+                    className="rounded-md border border-slate-200 px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
+                  >
+                    Full ({formatINR(upiInv.balanceDue)})
+                  </button>
+                </div>
                 <input
+                  id="tenant-upi-amount"
                   type="number"
+                  inputMode="numeric"
                   required
                   min={1}
                   max={upiInv.balanceDue}
-                  value={upiAmount}
+                  value={upiAmount || ''}
                   onChange={(e) => setUpiAmount(Number(e.target.value))}
-                  className={`${inputClass} font-mono`}
+                  className={`${inputClass} font-mono text-base md:text-sm`}
                 />
+                <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                  Edit amount above for partial rent (e.g., ₹3,000 of {formatINR(upiInv.balanceDue)}). QR &amp; app link update automatically.
+                </p>
               </div>
+
+              <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4 text-center text-xs dark:border-white/10 dark:bg-[#050A14]">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-left">
+                  <div className="min-w-0">
+                    <p className="font-semibold text-slate-900 dark:text-white">
+                      {activePaymentMethod?.label || 'UPI Payment'} ·{' '}
+                      <span className="font-mono text-[#065F46] dark:text-emerald-400">{formatINR(effectiveQrAmount)}</span>
+                    </p>
+                    {activePaymentMethod?.upiId && (
+                      <p className="truncate font-mono text-xs font-bold text-[#065F46] dark:text-emerald-400">
+                        {activePaymentMethod.upiId}
+                      </p>
+                    )}
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Payee: {activePaymentMethod?.payeeName || data.organization.upiPayeeName} · ₹0 gateway fee
+                    </p>
+                  </div>
+                  {(activePaymentMethod?.upiId || data.organization.upiId) && (
+                    <button
+                      type="button"
+                      onClick={() => handleCopyUpi(activePaymentMethod?.upiId || data.organization?.upiId)}
+                      className="pg-btn-secondary min-h-[34px] shrink-0 px-2.5 py-1 text-[11px]"
+                    >
+                      <Copy className="h-3 w-3" aria-hidden="true" />
+                      <span>Copy UPI ID</span>
+                    </button>
+                  )}
+                </div>
+
+                {intentUrls && (
+                  <div className="space-y-2.5 pt-1">
+                    <div className="flex justify-center">
+                      <UpiQrCode
+                        value={intentUrls.upiUri}
+                        size={172}
+                        label={`Dynamic UPI QR for ${formatINR(effectiveQrAmount)}`}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <a
+                        href={intentUrls.upiUri}
+                        className="pg-btn-primary inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold"
+                      >
+                        <Smartphone className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>Pay {formatINR(effectiveQrAmount)} via UPI App</span>
+                        <ExternalLink className="h-3 w-3 shrink-0 opacity-80" aria-hidden="true" />
+                      </a>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        <a
+                          href={intentUrls.gpayUri}
+                          className="inline-flex min-h-[36px] items-center justify-center rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                        >
+                          GPay
+                        </a>
+                        <a
+                          href={intentUrls.phonepeUri}
+                          className="inline-flex min-h-[36px] items-center justify-center rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                        >
+                          PhonePe
+                        </a>
+                        <a
+                          href={intentUrls.paytmUri}
+                          className="inline-flex min-h-[36px] items-center justify-center rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                        >
+                          Paytm
+                        </a>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {activePaymentMethod?.qrImageUrl && (
+                  <div className="space-y-1.5 pt-1">
+                    {intentUrls && (
+                      <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                        Owner&apos;s Uploaded QR
+                      </p>
+                    )}
+                    <AuthorizedImage
+                      src={activePaymentMethod.qrImageUrl}
+                      alt={`${activePaymentMethod.label} QR`}
+                      className="mx-auto max-h-48 w-auto rounded-xl border border-slate-200 bg-white p-1.5 object-contain"
+                      fallback={<p className="text-xs text-slate-500">Uploaded QR unavailable.</p>}
+                    />
+                  </div>
+                )}
+
+                {(activePaymentMethod?.bankName || activePaymentMethod?.accountNumber || activePaymentMethod?.ifsc) && (
+                  <div className="rounded-lg border border-slate-200 bg-white p-2.5 text-left text-[11px] dark:border-slate-800 dark:bg-slate-900">
+                    <p className="font-semibold text-slate-800 dark:text-slate-200">
+                      {activePaymentMethod.bankName || 'Bank Transfer'}
+                    </p>
+                    {activePaymentMethod.accountNumber && (
+                      <p className="font-mono text-slate-700 dark:text-slate-300">A/C: {activePaymentMethod.accountNumber}</p>
+                    )}
+                    {activePaymentMethod.ifsc && (
+                      <p className="font-mono text-slate-700 dark:text-slate-300">IFSC: {activePaymentMethod.ifsc}</p>
+                    )}
+                  </div>
+                )}
+
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  After paying, enter your 12-digit UTR below so your owner can verify &amp; issue your PDF/WhatsApp receipt.
+                </p>
+              </div>
+            </div>
+            <div className="mt-4 space-y-3">
               <div>
                 <label className="block text-xs font-medium">12-Digit UPI / UTR Reference *</label>
                 <input
@@ -677,7 +862,7 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
                     setUtrRef(e.target.value);
                   }}
                   placeholder="e.g., 631198442019"
-                  className={`${inputClass} font-mono`}
+                  className={`${inputClass} font-mono text-base md:text-sm`}
                 />
               </div>
               <div>

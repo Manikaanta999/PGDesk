@@ -155,8 +155,8 @@ test('sanitizeUploadFilename strips paths, unsafe chars, double dots, and caps l
   assert.ok(sanitizedLong.endsWith('.jpeg'));
 });
 
-test('category/folder mappings, privacy flags, and extension inference cover all 7 categories', () => {
-  assert.equal(FILE_CATEGORIES.length, 7);
+test('category/folder mappings, privacy flags, and extension inference cover all 8 categories', () => {
+  assert.equal(FILE_CATEGORIES.length, 8);
   assert.equal(folderToCategory('id-docs'), 'KYC_DOCUMENT');
   assert.equal(folderToCategory('receipts'), 'PAYMENT_PROOF');
   assert.equal(folderToCategory('complaints'), 'COMPLAINT_PHOTO');
@@ -166,10 +166,12 @@ test('category/folder mappings, privacy flags, and extension inference cover all
 
   assert.equal(categoryToFolder('KYC_DOCUMENT'), 'id-docs');
   assert.equal(categoryToFolder('PAYMENT_PROOF'), 'receipts');
+  assert.equal(categoryToFolder('PAYMENT_QR'), 'receipts');
   assert.equal(categoryToFolder('PROPERTY_VIDEO'), 'properties');
   assert.equal(isPrivateCategory('KYC_DOCUMENT'), true);
   assert.equal(isPrivateCategory('OTHER'), true);
   assert.equal(isPrivateCategory('PAYMENT_PROOF'), true);
+  assert.equal(isPrivateCategory('PAYMENT_QR'), true);
   assert.equal(isPrivateCategory('COMPLAINT_PHOTO'), false);
   assert.equal(isPrivateCategory('PROPERTY_IMAGE'), false);
   assert.equal(isPrivateCategory('PROPERTY_VIDEO'), false);

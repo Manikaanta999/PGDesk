@@ -1,0 +1,3 @@
+ALTER TABLE "uploaded_files" DROP CONSTRAINT "uploaded_files_category_check";--> statement-breakpoint
+ALTER TABLE "organizations" ADD COLUMN "payment_methods" jsonb DEFAULT '[]'::jsonb NOT NULL;--> statement-breakpoint
+ALTER TABLE "uploaded_files" ADD CONSTRAINT "uploaded_files_category_check" CHECK ("uploaded_files"."category" IN ('KYC_DOCUMENT', 'PAYMENT_PROOF', 'PAYMENT_QR', 'COMPLAINT_PHOTO', 'PROPERTY_IMAGE', 'PROPERTY_VIDEO', 'PROFILE_AVATAR', 'OTHER'));

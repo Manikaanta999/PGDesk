@@ -1,8 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, MessageSquare, X } from 'lucide-react';
+import { CheckCircle2, Copy, MessageSquare, QrCode, X } from 'lucide-react';
 import { AccessibleModal } from '../ui/AccessibleModal';
+import { AuthorizedImage } from '../ui/AuthorizedImage';
 import { Select } from '../ui/Select';
+import { UpiQrCode } from './UpiQrCode';
+import { apiFetch } from '../../lib/api';
 import { formatINR, formatRoomBedText, formatTitleCase } from '../../lib/format';
+import {
+  buildUpiPaymentUri,
+  type OrganizationPaymentMethod,
+  resolveOrganizationPaymentMethods,
+} from '../../lib/upiPayment';
 
 export type PaymentMethodOption = 'UPI' | 'CASH' | 'BANK' | 'ONLINE';
 
@@ -50,10 +58,17 @@ export function computePaymentModalPreview(target: RecordPaymentTarget, amountIn
   };
 }
 
+function previewOrSafeAmount(amountInput: number, maxBalance: number): number {
+  const cap = Math.max(1, Math.round(maxBalance));
+  const val = Number.isFinite(amountInput) ? Math.round(amountInput) : cap;
+  return Math.min(cap, Math.max(1, val));
+}
+
 export function RecordPaymentModal({
   target,
   targets,
   onSelectTarget,
+  paymentMethods: propPaymentMethods,
   busy = false,
   onClose,
   onConfirm,
@@ -61,11 +76,12 @@ export function RecordPaymentModal({
   target: RecordPaymentTarget;
   targets?: RecordPaymentTarget[];
   onSelectTarget?: (invoiceId: number) => void;
+  paymentMethods?: OrganizationPaymentMethod[];
   busy?: boolean;
   onClose: () => void;
   onConfirm: (payload: RecordPaymentSubmitPayload) => Promise<void> | void;
 }) {
-  const [step, setStep] = useState<'FORM' | 'CONFIRM'>('FORM');
+  const [step, setStep] = useState<'FORM' | 'QR' | 'CONFIRM'>('FORM');
   const [amount, setAmount] = useState<number>(Math.max(1, target.balanceDue));
   const [method, setMethod] = useState<PaymentMethodOption>('UPI');
   const [reference, setReference] = useState('');
@@ -77,6 +93,11 @@ export function RecordPaymentModal({
   const [notes, setNotes] = useState('');
   const [sendWhatsappReceipt, setSendWhatsappReceipt] = useState(true);
   const [formError, setFormError] = useState<string | null>(null);
+  const [orgPaymentMethods, setOrgPaymentMethods] = useState<OrganizationPaymentMethod[]>(() =>
+    propPaymentMethods ? resolveOrganizationPaymentMethods({ paymentMethods: propPaymentMethods }, { activeOnly: true }) : []
+  );
+  const [selectedQrAccountId, setSelectedQrAccountId] = useState<string>('');
+  const [copiedQrText, setCopiedQrText] = useState<string | null>(null);
   const [submissionKey, setSubmissionKey] = useState(() =>
     typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
       ? `pay-${target.invoiceId}-${crypto.randomUUID()}`
@@ -97,6 +118,61 @@ export function RecordPaymentModal({
         : `pay-${target.invoiceId}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
     );
   }, [target.invoiceId, target.balanceDue]);
+
+  useEffect(() => {
+    if (propPaymentMethods) {
+      const normalized = resolveOrganizationPaymentMethods({ paymentMethods: propPaymentMethods }, { activeOnly: true });
+      setOrgPaymentMethods(normalized);
+      return;
+    }
+    if (typeof window === 'undefined' || typeof fetch !== 'function') return;
+    let active = true;
+    apiFetch<{
+      upiId?: string;
+      upiPayeeName?: string;
+      bankDetails?: string;
+      paymentMethods?: OrganizationPaymentMethod[];
+    }>('/api/billing/payment-methods')
+      .then((res) => {
+        if (!active) return;
+        const resolved = resolveOrganizationPaymentMethods(
+          {
+            upiId: res.upiId,
+            upiPayeeName: res.upiPayeeName,
+            bankDetails: res.bankDetails,
+            paymentMethods: res.paymentMethods,
+          },
+          { activeOnly: true }
+        );
+        setOrgPaymentMethods(resolved);
+      })
+      .catch(() => {
+        // Non-blocking fallback when offline or in isolated render tests
+      });
+    return () => {
+      active = false;
+    };
+  }, [propPaymentMethods]);
+
+  const selectedQrAccount = useMemo(() => {
+    if (orgPaymentMethods.length === 0) return null;
+    return (
+      orgPaymentMethods.find((m) => m.id === selectedQrAccountId) ??
+      orgPaymentMethods.find((m) => m.isDefault) ??
+      orgPaymentMethods[0]
+    );
+  }, [orgPaymentMethods, selectedQrAccountId]);
+
+  const qrAmount = previewOrSafeAmount(amount, target.balanceDue);
+  const dynamicQrUri = useMemo(() => {
+    if (!selectedQrAccount?.upiId) return null;
+    return buildUpiPaymentUri({
+      upiId: selectedQrAccount.upiId,
+      payeeName: selectedQrAccount.payeeName || selectedQrAccount.label,
+      amount: qrAmount,
+      note: `${target.invoiceNumber} ${target.tenantName}`,
+    });
+  }, [selectedQrAccount, qrAmount, target.invoiceNumber, target.tenantName]);
 
   const preview = useMemo(() => computePaymentModalPreview(target, amount), [target, amount]);
 
@@ -157,16 +233,20 @@ export function RecordPaymentModal({
       open
       busy={busy}
       onClose={onClose}
-      ariaLabel={step === 'CONFIRM' ? 'Confirm Payment' : 'Record Payment'}
+      ariaLabel={step === 'CONFIRM' ? 'Confirm Payment' : step === 'QR' ? 'Collect Rent via QR' : 'Record Payment'}
     >
       <div className="pg-modal-panel flex max-h-[92dvh] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl border border-slate-200 bg-white shadow-2xl sm:rounded-2xl dark:border-slate-800 dark:bg-[#0B1220]">
         <div className="flex shrink-0 items-start justify-between gap-3 border-b border-slate-100 px-4 py-3.5 sm:px-6 sm:py-4 dark:border-slate-800">
           <div className="min-w-0">
             <p className="text-xs font-semibold uppercase tracking-wide text-[#065F46] dark:text-emerald-400">
-              {step === 'CONFIRM' ? 'Step 2 of 2 · Confirm Payment' : 'Step 1 of 2 · Payment Details'}
+              {step === 'CONFIRM'
+                ? 'Step 2 of 2 · Confirm Payment'
+                : step === 'QR'
+                  ? 'Scan & Collect · Show QR to Resident'
+                  : 'Step 1 of 2 · Payment Details'}
             </p>
             <h3 className="mt-0.5 font-display text-lg font-semibold text-slate-900 dark:text-slate-100">
-              {step === 'CONFIRM' ? 'Confirm Rent Payment' : 'Record Payment'}
+              {step === 'CONFIRM' ? 'Confirm Rent Payment' : step === 'QR' ? 'Generate Payment QR' : 'Record Payment'}
             </h3>
             <p className="truncate text-xs text-slate-500 dark:text-slate-400">
               {formatTitleCase(target.tenantName)} · {roomBedText} · {target.periodLabel || target.invoiceNumber}
@@ -226,17 +306,33 @@ export function RecordPaymentModal({
             </div>
 
             <div>
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <label htmlFor="record-payment-amount" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                   Amount Received (₹)
                 </label>
-                <button
-                  type="button"
-                  onClick={() => setAmount(preview.currentBalance)}
-                  className="inline-flex min-h-[36px] items-center rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-                >
-                  Full ({formatINR(preview.currentBalance)})
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!selectedQrAccountId && orgPaymentMethods[0]) {
+                        const def = orgPaymentMethods.find((m) => m.isDefault) ?? orgPaymentMethods[0];
+                        setSelectedQrAccountId(def.id);
+                      }
+                      setStep('QR');
+                    }}
+                    className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-xs font-semibold text-[#065F46] hover:bg-emerald-500/20 dark:border-emerald-400/40 dark:bg-emerald-500/15 dark:text-emerald-300"
+                  >
+                    <QrCode className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>Generate QR</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAmount(preview.currentBalance)}
+                    className="inline-flex min-h-[36px] items-center rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                  >
+                    Full ({formatINR(preview.currentBalance)})
+                  </button>
+                </div>
               </div>
               <input
                 id="record-payment-amount"
@@ -362,6 +458,168 @@ export function RecordPaymentModal({
               </button>
             </div>
           </form>
+        ) : step === 'QR' ? (
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6">
+              {orgPaymentMethods.length === 0 ? (
+                <div className="rounded-xl border border-amber-300/60 bg-amber-50 p-4 text-xs text-amber-900 dark:border-amber-700/60 dark:bg-amber-950/30 dark:text-amber-200">
+                  No UPI ID or payment account is configured yet. Add your UPI ID, bank account, or uploaded QR under Settings → Hostel &amp; Rent Settings.
+                </div>
+              ) : (
+                <>
+                  <div>
+                    <label htmlFor="record-qr-account" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                      Select Saved UPI ID / Bank / QR Account
+                    </label>
+                    <Select
+                      id="record-qr-account"
+                      aria-label="Select saved payment account"
+                      value={selectedQrAccount?.id || ''}
+                      onChange={(e) => {
+                        setSelectedQrAccountId(e.target.value);
+                        setCopiedQrText(null);
+                      }}
+                      className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-base text-slate-900 md:text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    >
+                      {orgPaymentMethods.map((pm) => (
+                        <option key={pm.id} value={pm.id}>
+                          {pm.label}
+                          {pm.isDefault ? ' (Default)' : ''}
+                          {pm.upiId ? ` · ${pm.upiId}` : pm.bankName ? ` · ${pm.bankName}` : ''}
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <label htmlFor="record-qr-amount" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                        Amount to Collect (₹)
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setAmount(preview.currentBalance)}
+                        className="inline-flex min-h-[32px] items-center rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                      >
+                        Full ({formatINR(preview.currentBalance)})
+                      </button>
+                    </div>
+                    <input
+                      id="record-qr-amount"
+                      type="number"
+                      inputMode="numeric"
+                      pattern="[0-9]*"
+                      min={1}
+                      max={preview.currentBalance}
+                      value={amount || ''}
+                      onChange={(e) => setAmount(Number(e.target.value))}
+                      className="mt-1 h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3.5 font-mono text-base text-slate-900 focus:border-emerald-500 focus:outline-none md:text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    />
+                  </div>
+
+                  {selectedQrAccount && (
+                    <div className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-center dark:border-slate-800 dark:bg-slate-950/70">
+                      <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                        {selectedQrAccount.label} ·{' '}
+                        <span className="font-mono text-[#065F46] dark:text-emerald-400">{formatINR(qrAmount)}</span>
+                      </p>
+
+                      {dynamicQrUri && (
+                        <div className="flex flex-col items-center gap-2">
+                          <UpiQrCode
+                            value={dynamicQrUri}
+                            size={188}
+                            label={`UPI QR for ${selectedQrAccount.label} ${formatINR(qrAmount)}`}
+                          />
+                          <div className="flex flex-wrap items-center justify-center gap-2 text-xs">
+                            <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
+                              {selectedQrAccount.upiId}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!selectedQrAccount.upiId) return;
+                                navigator.clipboard?.writeText(selectedQrAccount.upiId);
+                                setCopiedQrText(selectedQrAccount.upiId);
+                              }}
+                              className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                            >
+                              <Copy className="h-3 w-3" aria-hidden="true" />
+                              <span>{copiedQrText === selectedQrAccount.upiId ? 'Copied' : 'Copy UPI ID'}</span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {selectedQrAccount.qrImageUrl && (
+                        <div className="space-y-1.5 pt-1">
+                          {dynamicQrUri && (
+                            <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                              Uploaded Static QR
+                            </p>
+                          )}
+                          <AuthorizedImage
+                            src={selectedQrAccount.qrImageUrl}
+                            alt={`${selectedQrAccount.label} QR`}
+                            className="mx-auto max-h-52 w-auto rounded-xl border border-slate-200 bg-white p-2 object-contain"
+                            fallback={<p className="text-xs text-slate-500">Uploaded QR image unavailable.</p>}
+                          />
+                        </div>
+                      )}
+
+                      {(selectedQrAccount.bankName || selectedQrAccount.accountNumber || selectedQrAccount.ifsc) && (
+                        <div className="rounded-xl border border-slate-200 bg-white p-3 text-left text-xs dark:border-slate-800 dark:bg-slate-900">
+                          <p className="font-semibold text-slate-800 dark:text-slate-100">
+                            {selectedQrAccount.bankName || 'Bank Transfer Details'}
+                          </p>
+                          {selectedQrAccount.payeeName && (
+                            <p className="mt-0.5 text-slate-600 dark:text-slate-300">A/C Name: {selectedQrAccount.payeeName}</p>
+                          )}
+                          {selectedQrAccount.accountNumber && (
+                            <p className="mt-0.5 font-mono text-slate-700 dark:text-slate-200">
+                              A/C: {selectedQrAccount.accountNumber}
+                            </p>
+                          )}
+                          {selectedQrAccount.ifsc && (
+                            <p className="mt-0.5 font-mono text-slate-700 dark:text-slate-200">
+                              IFSC: {selectedQrAccount.ifsc}
+                            </p>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+
+            <div className="flex shrink-0 items-center gap-2.5 border-t border-slate-200 bg-white/95 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:justify-end sm:px-6 sm:py-4 dark:border-slate-800 dark:bg-[#0B1220]/95">
+              <button
+                type="button"
+                onClick={() => setStep('FORM')}
+                className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-xl border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 sm:flex-none dark:border-slate-700 dark:text-slate-300"
+              >
+                Back
+              </button>
+              <button
+                type="button"
+                disabled={!selectedQrAccount}
+                onClick={() => {
+                  if (selectedQrAccount) {
+                    setAmount(qrAmount);
+                    setMethod(selectedQrAccount.kind === 'BANK' && !selectedQrAccount.upiId ? 'BANK' : 'UPI');
+                    if (!notes.trim()) {
+                      setNotes(`Collected via ${selectedQrAccount.label}`);
+                    }
+                  }
+                  setStep('FORM');
+                }}
+                className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-xl bg-[#065F46] px-4 py-2 text-sm font-semibold text-white hover:bg-[#064E3B] disabled:opacity-50 sm:flex-none"
+              >
+                Payment Received · Fill UTR
+              </button>
+            </div>
+          </div>
         ) : (
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6">

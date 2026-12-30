@@ -2,6 +2,12 @@ import { z } from 'zod';
 import { validateMaskedIdNumber } from './billing.ts';
 import { normalizeSocialUrl } from './socialLinks.ts';
 import {
+  IFSC_CODE_REGEX,
+  isUploadedQrReference,
+  isValidUpiVpa,
+  MAX_ORGANIZATION_PAYMENT_METHODS,
+} from './upiPayment.ts';
+import {
   newPasswordZodField,
   PASSWORD_MAX_LENGTH,
   PASSWORD_MIN_LENGTH,
@@ -466,11 +472,47 @@ export const updateEnquirySchema = z.object({
   notes: z.string().trim().max(600).default(''),
 });
 
+export const organizationPaymentMethodSchema = z
+  .object({
+    id: z.string().trim().min(1).max(48).regex(/^[a-zA-Z0-9_-]+$/),
+    label: z.string().trim().min(2, 'Saved name must be at least 2 characters').max(60),
+    kind: z.enum(['UPI', 'BANK', 'QR']),
+    upiId: z.string().trim().max(80).optional().default(''),
+    payeeName: z.string().trim().max(100).optional().default(''),
+    bankName: z.string().trim().max(100).optional().default(''),
+    accountNumber: z.string().trim().max(40).optional().default(''),
+    ifsc: z.string().trim().toUpperCase().max(11).optional().default(''),
+    qrImageUrl: z.string().trim().max(255).optional().default(''),
+    isDefault: z.boolean().default(false),
+    isActive: z.boolean().default(true),
+  })
+  .superRefine((val, ctx) => {
+    if (val.upiId && !isValidUpiVpa(val.upiId)) {
+      ctx.addIssue({ code: 'custom', path: ['upiId'], message: 'Enter a valid UPI ID (e.g., hostel@okaxis).' });
+    }
+    if (val.kind === 'UPI' && !val.upiId) {
+      ctx.addIssue({ code: 'custom', path: ['upiId'], message: 'UPI ID is required for UPI accounts.' });
+    }
+    if (val.kind === 'BANK' && !val.bankName && !val.accountNumber && !val.upiId) {
+      ctx.addIssue({ code: 'custom', path: ['bankName'], message: 'Enter bank name / account details or UPI ID.' });
+    }
+    if (val.ifsc && !IFSC_CODE_REGEX.test(val.ifsc)) {
+      ctx.addIssue({ code: 'custom', path: ['ifsc'], message: 'Enter a valid 11-character IFSC code (e.g., HDFC0001234).' });
+    }
+    if (val.kind === 'QR' && !val.qrImageUrl && !val.upiId) {
+      ctx.addIssue({ code: 'custom', path: ['qrImageUrl'], message: 'Upload a QR image or enter a UPI ID.' });
+    }
+    if (val.qrImageUrl && !isUploadedQrReference(val.qrImageUrl)) {
+      ctx.addIssue({ code: 'custom', path: ['qrImageUrl'], message: 'QR image must be a verified uploaded file reference.' });
+    }
+  });
+
 export const updateSettingsSchema = z.object({
   name: z.string().trim().min(2).max(120),
   brandColor: z.string().regex(/^#[0-9A-Fa-f]{6}$/),
   upiId: z.string().trim().min(3).max(80),
   upiPayeeName: z.string().trim().min(2).max(100),
+  paymentMethods: z.array(organizationPaymentMethodSchema).max(MAX_ORGANIZATION_PAYMENT_METHODS).optional(),
   gstin: z
     .string()
     .trim()

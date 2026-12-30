@@ -26,6 +26,7 @@ export interface RoomPricingSummaryItem {
   vacantBeds?: number;
 }
 import type { WrappedDataKey } from '../lib/encryption.ts';
+import type { OrganizationPaymentMethod } from '../lib/upiPayment.ts';
 
 export const userRoleEnum = pgEnum('user_role', ['ADMIN', 'OWNER', 'MANAGER', 'TENANT']);
 export const accountLinkStatusEnum = pgEnum('account_link_status', [
@@ -136,6 +137,7 @@ export const organizations = pgTable(
     email: text('email').notNull().default('ops@pgdesk.in'),
     address: text('address').notNull().default('Bengaluru, Karnataka'),
     bankDetails: text('bank_details').notNull().default(''),
+    paymentMethods: jsonb('payment_methods').$type<OrganizationPaymentMethod[]>().notNull().default([]),
     paymentInstructions: text('payment_instructions').notNull().default(''),
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
@@ -1236,7 +1238,7 @@ export const uploadedFiles = pgTable(
     check('uploaded_files_delete_attempts_check', sql`${table.deleteAttempts} >= 0`),
     check(
       'uploaded_files_category_check',
-      sql`${table.category} IN ('KYC_DOCUMENT', 'PAYMENT_PROOF', 'COMPLAINT_PHOTO', 'PROPERTY_IMAGE', 'PROFILE_AVATAR', 'OTHER')`
+      sql`${table.category} IN ('KYC_DOCUMENT', 'PAYMENT_PROOF', 'PAYMENT_QR', 'COMPLAINT_PHOTO', 'PROPERTY_IMAGE', 'PROPERTY_VIDEO', 'PROFILE_AVATAR', 'OTHER')`
     ),
     check('uploaded_files_encryption_version_check', sql`${table.encryptionVersion} IN (0, 1)`),
     check(

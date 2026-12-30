@@ -8,6 +8,7 @@ import {
   reconcileInvoiceWithPayments,
 } from '../../lib/billing.ts';
 import { formatDateIN, formatMonthYear } from '../../lib/format.ts';
+import { resolveOrganizationPaymentMethods } from '../../lib/upiPayment.ts';
 import { generateReceiptPdfBytes } from '../../lib/pdfReceipt.ts';
 import { generateInvoicesSchema, recordPaymentSchema, reversePaymentSchema } from '../../lib/validation.ts';
 import {
@@ -335,6 +336,47 @@ export function createGetBillingInvoicesHandler(deps: { database?: typeof db } =
 }
 
 billingRouter.get('/invoices', requireAuth, requireRole('OWNER', 'MANAGER'), createGetBillingInvoicesHandler());
+
+export function createGetBillingPaymentMethodsHandler(
+  database: Pick<typeof db, 'select'> = db
+) {
+  return async (req: AuthRequest, res: Response) => {
+    try {
+      const user = req.user!;
+      const [org] = await database
+        .select({
+          upiId: schema.organizations.upiId,
+          upiPayeeName: schema.organizations.upiPayeeName,
+          bankDetails: schema.organizations.bankDetails,
+          paymentMethods: schema.organizations.paymentMethods,
+        })
+        .from(schema.organizations)
+        .where(eq(schema.organizations.id, user.organizationId))
+        .limit(1);
+
+      if (!org) {
+        return res.status(404).json({ error: 'Organization not found' });
+      }
+
+      return res.json({
+        upiId: org.upiId,
+        upiPayeeName: org.upiPayeeName,
+        bankDetails: org.bankDetails || '',
+        paymentMethods: resolveOrganizationPaymentMethods(org, { activeOnly: true }),
+      });
+    } catch (err) {
+      logServerError('billing.payment_methods_failed', err, {
+        req,
+        res,
+        actorId: req.user?.id,
+        organizationId: req.user?.organizationId,
+      });
+      return res.status(500).json({ error: 'Failed to load payment methods' });
+    }
+  };
+}
+
+billingRouter.get('/payment-methods', requireAuth, requireRole('OWNER', 'MANAGER'), createGetBillingPaymentMethodsHandler());
 
 billingRouter.post('/generate', requireAuth, requireRole('OWNER', 'MANAGER'),  async (req: AuthRequest, res) => {
   try {

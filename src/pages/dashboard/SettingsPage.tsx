@@ -1,12 +1,26 @@
 import { Select } from '../../components/ui/Select';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
-import { Building2, Copy, HelpCircle, KeyRound, Plus, ShieldCheck, X } from 'lucide-react';
+import {
+  Building2,
+  Copy,
+  HelpCircle,
+  KeyRound,
+  Landmark,
+  Plus,
+  QrCode,
+  ShieldCheck,
+  Star,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { AccountSettingsPanel } from '../../components/account/AccountSettingsPanel';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { WhatsAppIntegrationCard } from '../../components/settings/WhatsAppIntegrationCard';
 import { AccessibleModal } from '../../components/ui/AccessibleModal';
+import { AuthorizedImage } from '../../components/ui/AuthorizedImage';
 import { ErrorRetryCard } from '../../components/ui/ErrorRetryCard';
+import { FileUploadField } from '../../components/ui/FileUploadField';
 import { LanguageSwitcher } from '../../components/ui/LanguageSwitcher';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
@@ -15,6 +29,14 @@ import { apiFetch } from '../../lib/api';
 import { formatDateIN, formatDateTimeIST, formatLocalDateTime } from '../../lib/format';
 import { PASSWORD_MIN_LENGTH, validateNewPassword } from '../../lib/passwordPolicy';
 import { isPilotOrganization } from '../../lib/subscriptionPolicy';
+import {
+  MAX_ORGANIZATION_PAYMENT_METHODS,
+  normalizePaymentMethodsList,
+  type OrganizationPaymentMethod,
+  type PaymentMethodKind,
+  resolveOrganizationPaymentMethods,
+  syncLegacyOrgPaymentFields,
+} from '../../lib/upiPayment';
 
 export function SettingsPage() {
   const { user, organization, refreshSession } = useAuth();
@@ -57,6 +79,7 @@ export function SettingsPage() {
     email: '',
     address: '',
     bankDetails: '',
+    paymentMethods: [] as OrganizationPaymentMethod[],
     paymentInstructions: '',
   });
   const [quota, setQuota] = useState<{
@@ -75,7 +98,13 @@ export function SettingsPage() {
       (subscription?.status === 'PILOT' && subscription.accessAllowed));
   const [staff, setStaff] = useState<Array<{ id: number; name: string; email: string; phone: string | null; role: string }>>([]);
   const [pendingInvitations, setPendingInvitations] = useState<Array<{ id: number; name: string; email: string; expiresAt: string }>>([]);
-  const [initialPayoutSnapshot, setInitialPayoutSnapshot] = useState({ upiId: '', upiPayeeName: '', gstin: '', bankDetails: '' });
+  const [initialPayoutSnapshot, setInitialPayoutSnapshot] = useState({
+    upiId: '',
+    upiPayeeName: '',
+    gstin: '',
+    bankDetails: '',
+    paymentMethodsJson: '[]',
+  });
   const [settingsCurrentPassword, setSettingsCurrentPassword] = useState('');
   const [adminUsers, setAdminUsers] = useState<
     Array<{ id: number; name: string; email: string; phone: string | null; role: 'MANAGER' | 'TENANT'; hasPassword: boolean }>
@@ -130,6 +159,7 @@ export function SettingsPage() {
     try {
       const res = await apiFetch<any>('/api/settings');
       if (res.organization) {
+        const resolvedMethods = resolveOrganizationPaymentMethods(res.organization);
         setOrgForm({
           name: res.organization.name || '',
           brandColor: res.organization.brandColor || '#0F766E',
@@ -146,6 +176,7 @@ export function SettingsPage() {
           email: res.organization.email || '',
           address: res.organization.address || '',
           bankDetails: res.organization.bankDetails || '',
+          paymentMethods: resolvedMethods,
           paymentInstructions: res.organization.paymentInstructions || '',
         });
       }
@@ -156,11 +187,13 @@ export function SettingsPage() {
       setStaff(res.staff || []);
       setPendingInvitations(res.pendingInvitations || []);
       if (res.organization) {
+        const resolvedMethods = resolveOrganizationPaymentMethods(res.organization);
         setInitialPayoutSnapshot({
           upiId: res.organization.upiId || '',
           upiPayeeName: res.organization.upiPayeeName || '',
           gstin: res.organization.gstin || '',
           bankDetails: res.organization.bankDetails || '',
+          paymentMethodsJson: JSON.stringify(resolvedMethods),
         });
         setSettingsCurrentPassword('');
       }
@@ -190,7 +223,68 @@ export function SettingsPage() {
     loadSettings();
   }, [loadSettings]);
 
-  const payoutDetailsChanged = orgForm.upiId !== initialPayoutSnapshot.upiId || orgForm.upiPayeeName !== initialPayoutSnapshot.upiPayeeName || orgForm.gstin !== initialPayoutSnapshot.gstin || orgForm.bankDetails !== initialPayoutSnapshot.bankDetails;
+  const payoutDetailsChanged =
+    orgForm.upiId !== initialPayoutSnapshot.upiId ||
+    orgForm.upiPayeeName !== initialPayoutSnapshot.upiPayeeName ||
+    orgForm.gstin !== initialPayoutSnapshot.gstin ||
+    orgForm.bankDetails !== initialPayoutSnapshot.bankDetails ||
+    JSON.stringify(normalizePaymentMethodsList(orgForm.paymentMethods)) !== initialPayoutSnapshot.paymentMethodsJson;
+
+  const updatePaymentMethods = (nextMethods: OrganizationPaymentMethod[]) => {
+    const normalized = normalizePaymentMethodsList(nextMethods);
+    const synced =
+      normalized.length > 0
+        ? syncLegacyOrgPaymentFields(normalized, {
+            upiId: orgForm.upiId,
+            upiPayeeName: orgForm.upiPayeeName,
+            bankDetails: orgForm.bankDetails,
+          })
+        : {
+            upiId: orgForm.upiId,
+            upiPayeeName: orgForm.upiPayeeName,
+            bankDetails: orgForm.bankDetails,
+          };
+    setOrgForm((prev) => ({
+      ...prev,
+      paymentMethods: normalized,
+      upiId: synced.upiId,
+      upiPayeeName: synced.upiPayeeName,
+      bankDetails: synced.bankDetails,
+    }));
+  };
+
+  const addPaymentAccount = (kind: PaymentMethodKind) => {
+    if (orgForm.paymentMethods.length >= MAX_ORGANIZATION_PAYMENT_METHODS) {
+      showToast(`You can save up to ${MAX_ORGANIZATION_PAYMENT_METHODS} payment accounts.`, 'info');
+      return;
+    }
+    const index = orgForm.paymentMethods.length + 1;
+    const label =
+      kind === 'UPI'
+        ? index === 1
+          ? 'Primary UPI'
+          : `Backup UPI ${index}`
+        : kind === 'BANK'
+          ? `Bank Account ${orgForm.paymentMethods.filter((m) => m.kind === 'BANK').length + 1}`
+          : `Saved QR ${orgForm.paymentMethods.filter((m) => m.kind === 'QR').length + 1}`;
+    const id = `pm-${Date.now().toString(36)}-${index}`;
+    updatePaymentMethods([
+      ...orgForm.paymentMethods,
+      {
+        id,
+        label,
+        kind,
+        upiId: '',
+        payeeName: orgForm.upiPayeeName || orgForm.name || '',
+        bankName: '',
+        accountNumber: '',
+        ifsc: '',
+        qrImageUrl: '',
+        isDefault: orgForm.paymentMethods.length === 0,
+        isActive: true,
+      },
+    ]);
+  };
   const handleRevokeStaffInvite = async (invitationId: number) => {
     if (inviteActionLockRef.current || inviteActionId === invitationId) return;
     inviteActionLockRef.current = true;
@@ -573,7 +667,18 @@ export function SettingsPage() {
                   <input
                     disabled={!isOwner}
                     value={orgForm.upiId}
-                    onChange={(e) => setOrgForm({ ...orgForm, upiId: e.target.value })}
+                    onChange={(e) => {
+                      const nextUpi = e.target.value;
+                      setOrgForm((prev) => ({
+                        ...prev,
+                        upiId: nextUpi,
+                        paymentMethods: prev.paymentMethods.map((item) =>
+                          item.isDefault && (item.kind === 'UPI' || item.id === 'primary-upi')
+                            ? { ...item, upiId: nextUpi }
+                            : item
+                        ),
+                      }));
+                    }}
                     className={`${inputClass} font-mono`}
                   />
                 </div>
@@ -582,7 +687,16 @@ export function SettingsPage() {
                   <input
                     disabled={!isOwner}
                     value={orgForm.upiPayeeName}
-                    onChange={(e) => setOrgForm({ ...orgForm, upiPayeeName: e.target.value })}
+                    onChange={(e) => {
+                      const nextPayee = e.target.value;
+                      setOrgForm((prev) => ({
+                        ...prev,
+                        upiPayeeName: nextPayee,
+                        paymentMethods: prev.paymentMethods.map((item) =>
+                          item.isDefault ? { ...item, payeeName: nextPayee } : item
+                        ),
+                      }));
+                    }}
                     className={inputClass}
                   />
                 </div>
@@ -718,6 +832,271 @@ export function SettingsPage() {
                     />
                   </div>
                 </div>
+              </div>
+
+              {/* Saved Payment Accounts: Multiple UPI IDs, Bank Accounts & Uploaded QRs */}
+              <div className="mt-6 rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-[#050A14]">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-white">
+                      Fail-Safe Payment Accounts (Multiple UPI IDs, 2+ Banks &amp; Uploaded QRs)
+                    </h3>
+                    <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                      Save backup UPI IDs, 2 bank accounts, or uploaded standee QR images with custom names. Select any account when collecting rent or let residents switch if a bank is busy.
+                    </p>
+                  </div>
+                  {isOwner && orgForm.paymentMethods.length < MAX_ORGANIZATION_PAYMENT_METHODS && (
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => addPaymentAccount('UPI')}
+                        className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-[#065F46] hover:bg-emerald-500/20 dark:border-emerald-400/40 dark:bg-emerald-500/15 dark:text-emerald-300"
+                      >
+                        <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Add UPI ID</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => addPaymentAccount('BANK')}
+                        className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                      >
+                        <Landmark className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Add Bank A/C</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => addPaymentAccount('QR')}
+                        className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                      >
+                        <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Upload QR</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {orgForm.paymentMethods.length > 0 && (
+                  <div className="mt-4 space-y-3">
+                    {orgForm.paymentMethods.map((pm, idx) => (
+                      <div
+                        key={pm.id}
+                        className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs dark:border-slate-800 dark:bg-slate-900/90"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5 dark:border-slate-800">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                              {pm.kind === 'UPI' ? 'UPI' : pm.kind === 'BANK' ? 'Bank Account' : 'Uploaded QR'}
+                            </span>
+                            {pm.isDefault && (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                                <Star className="h-3 w-3" aria-hidden="true" />
+                                Default
+                              </span>
+                            )}
+                            {!pm.isActive && (
+                              <span className="inline-flex items-center rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                                Paused
+                              </span>
+                            )}
+                          </div>
+                          {isOwner && (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {!pm.isDefault && pm.isActive && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updatePaymentMethods(
+                                      orgForm.paymentMethods.map((item, i) => ({
+                                        ...item,
+                                        isDefault: i === idx,
+                                      }))
+                                    )
+                                  }
+                                  className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
+                                >
+                                  Set Default
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updatePaymentMethods(
+                                    orgForm.paymentMethods.map((item, i) =>
+                                      i === idx ? { ...item, isActive: !item.isActive } : item
+                                    )
+                                  )
+                                }
+                                className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
+                              >
+                                {pm.isActive ? 'Pause' : 'Activate'}
+                              </button>
+                              {orgForm.paymentMethods.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updatePaymentMethods(orgForm.paymentMethods.filter((_, i) => i !== idx))
+                                  }
+                                  aria-label={`Remove ${pm.label}`}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-rose-200 px-2 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-50 dark:border-rose-900/60 dark:text-rose-300 dark:hover:bg-rose-950/40"
+                                >
+                                  <Trash2 className="h-3 w-3" aria-hidden="true" />
+                                  <span>Remove</span>
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                              Saved Name *
+                            </label>
+                            <input
+                              required
+                              disabled={!isOwner}
+                              value={pm.label}
+                              onChange={(e) =>
+                                updatePaymentMethods(
+                                  orgForm.paymentMethods.map((item, i) =>
+                                    i === idx ? { ...item, label: e.target.value } : item
+                                  )
+                                )
+                              }
+                              placeholder="e.g., HDFC Main / ICICI Backup"
+                              className={inputClass}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                              Account Holder / Payee Name
+                            </label>
+                            <input
+                              disabled={!isOwner}
+                              value={pm.payeeName || ''}
+                              onChange={(e) =>
+                                updatePaymentMethods(
+                                  orgForm.paymentMethods.map((item, i) =>
+                                    i === idx ? { ...item, payeeName: e.target.value } : item
+                                  )
+                                )
+                              }
+                              placeholder="e.g., Sri Sai Boys Hostel"
+                              className={inputClass}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                              UPI ID {pm.kind === 'UPI' ? '*' : '(Optional — enables dynamic QR)'}
+                            </label>
+                            <input
+                              required={pm.kind === 'UPI'}
+                              disabled={!isOwner}
+                              value={pm.upiId || ''}
+                              onChange={(e) =>
+                                updatePaymentMethods(
+                                  orgForm.paymentMethods.map((item, i) =>
+                                    i === idx ? { ...item, upiId: e.target.value } : item
+                                  )
+                                )
+                              }
+                              placeholder="e.g., srisai@okhdfcbank"
+                              className={`${inputClass} font-mono`}
+                            />
+                          </div>
+
+                          {pm.kind === 'BANK' && (
+                            <>
+                              <div>
+                                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                                  Bank Name
+                                </label>
+                                <input
+                                  disabled={!isOwner}
+                                  value={pm.bankName || ''}
+                                  onChange={(e) =>
+                                    updatePaymentMethods(
+                                      orgForm.paymentMethods.map((item, i) =>
+                                        i === idx ? { ...item, bankName: e.target.value } : item
+                                      )
+                                    )
+                                  }
+                                  placeholder="e.g., HDFC Bank"
+                                  className={inputClass}
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                                  Account Number
+                                </label>
+                                <input
+                                  disabled={!isOwner}
+                                  value={pm.accountNumber || ''}
+                                  onChange={(e) =>
+                                    updatePaymentMethods(
+                                      orgForm.paymentMethods.map((item, i) =>
+                                        i === idx ? { ...item, accountNumber: e.target.value } : item
+                                      )
+                                    )
+                                  }
+                                  placeholder="Account number"
+                                  className={`${inputClass} font-mono`}
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                                  IFSC Code
+                                </label>
+                                <input
+                                  disabled={!isOwner}
+                                  value={pm.ifsc || ''}
+                                  onChange={(e) =>
+                                    updatePaymentMethods(
+                                      orgForm.paymentMethods.map((item, i) =>
+                                        i === idx ? { ...item, ifsc: e.target.value.toUpperCase() } : item
+                                      )
+                                    )
+                                  }
+                                  placeholder="e.g., HDFC0001234"
+                                  maxLength={11}
+                                  className={`${inputClass} font-mono uppercase`}
+                                />
+                              </div>
+                            </>
+                          )}
+
+                          {(pm.kind === 'QR' || Boolean(pm.qrImageUrl)) && (
+                            <div className="sm:col-span-2 lg:col-span-3">
+                              <FileUploadField
+                                label="Upload Static Payment QR Image (PNG / JPG / WebP)"
+                                category="PAYMENT_QR"
+                                value={pm.qrImageUrl || null}
+                                onChange={(url) =>
+                                  updatePaymentMethods(
+                                    orgForm.paymentMethods.map((item, i) =>
+                                      i === idx ? { ...item, qrImageUrl: url || '' } : item
+                                    )
+                                  )
+                                }
+                                disabled={!isOwner}
+                                allowRemove
+                              />
+                              {pm.qrImageUrl && (
+                                <div className="mt-2">
+                                  <AuthorizedImage
+                                    src={pm.qrImageUrl}
+                                    alt={`${pm.label} QR`}
+                                    className="max-h-32 w-auto rounded-lg border border-slate-200 bg-white p-1.5 object-contain"
+                                  />
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {isOwner && payoutDetailsChanged && (

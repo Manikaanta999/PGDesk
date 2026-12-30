@@ -9,6 +9,7 @@ import {
 import { formatDateIN, formatMonthYear } from '../../lib/format.ts';
 import { generateReceiptPdfBytes } from '../../lib/pdfReceipt.ts';
 import { splitActiveAndPastStays } from '../../lib/studentPortalHelpers.ts';
+import { resolveOrganizationPaymentMethods } from '../../lib/upiPayment.ts';
 import {
   createComplaintSchema,
   studentMoveOutRequestSchema,
@@ -321,6 +322,7 @@ router.get('/overview', authenticate, requireRole('TENANT'), async (req: AuthReq
             noticePeriodDays: org.noticePeriodDays,
             bankDetails: org.bankDetails || '',
             paymentInstructions: org.paymentInstructions || '',
+            paymentMethods: resolveOrganizationPaymentMethods(org, { activeOnly: true }),
           }
         : null,
       property: prop

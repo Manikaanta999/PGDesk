@@ -45,6 +45,7 @@ import {
 } from '../fileEncryption.ts';
 import { canAccessUploadedFile, parseUploadedFileId } from './authorization.ts';
 import { logServerError, logServerWarn, sanitizeErrorForLog } from '../safeLogger.ts';
+import { normalizePaymentMethodsList, resolveOrganizationPaymentMethods } from '../../lib/upiPayment.ts';
 
 export type UploadedFileRecord = typeof schema.uploadedFiles.$inferSelect;
 export type UploadedFileInsert = typeof schema.uploadedFiles.$inferInsert;
@@ -468,6 +469,50 @@ export async function defaultFindLinkedAccessRecords(
       )
     );
 
+  if (params.file.category === 'PAYMENT_QR') {
+    const fileUrl = `/api/files/${params.file.id}`;
+    const [orgRow] = await executor
+      .select({
+        upiId: schema.organizations.upiId,
+        upiPayeeName: schema.organizations.upiPayeeName,
+        bankDetails: schema.organizations.bankDetails,
+        paymentMethods: schema.organizations.paymentMethods,
+      })
+      .from(schema.organizations)
+      .where(eq(schema.organizations.id, params.organizationId))
+      .limit(1);
+
+    const methods = resolveOrganizationPaymentMethods(orgRow);
+    const matchedQr = methods.some((m) => m.qrImageUrl === fileUrl);
+    if (!matchedQr) {
+      return linkedRecords;
+    }
+    const hasActiveQr = methods.some((m) => m.qrImageUrl === fileUrl && m.isActive);
+    const [orgProperties, activeTenants] = await Promise.all([
+      executor
+        .select({ id: schema.properties.id })
+        .from(schema.properties)
+        .where(and(eq(schema.properties.organizationId, params.organizationId), isNull(schema.properties.deletedAt))),
+      hasActiveQr
+        ? executor
+            .select({ userId: schema.tenants.userId, propertyId: schema.tenants.propertyId })
+            .from(schema.tenants)
+            .where(
+              and(
+                eq(schema.tenants.organizationId, params.organizationId),
+                isNull(schema.tenants.deletedAt),
+                eq(schema.tenants.status, 'ACTIVE')
+              )
+            )
+        : Promise.resolve([]),
+    ]);
+    linkedRecords.push(
+      ...orgProperties.map((p) => ({ userId: null, propertyId: p.id })),
+      ...activeTenants
+    );
+    return linkedRecords;
+  }
+
   const includePaymentLinks =
     params.includeNonPrivateLinks || params.file.category === 'PAYMENT_PROOF';
   if (!includePaymentLinks) {
@@ -582,7 +627,10 @@ export async function findReferencedFileIds(
 
   const [orgRows, userRows, propertyRows, tenantRows, paymentRows, complaintRows] = await Promise.all([
     executor
-      .select({ logoUrl: schema.organizations.logoUrl })
+      .select({
+        logoUrl: schema.organizations.logoUrl,
+        paymentMethods: schema.organizations.paymentMethods,
+      })
       .from(schema.organizations)
       .where(eq(schema.organizations.id, organizationId)),
     executor
@@ -620,7 +668,12 @@ export async function findReferencedFileIds(
     if (id !== null) referenced.add(id);
   };
 
-  for (const row of orgRows) recordRef(row.logoUrl);
+  for (const row of orgRows) {
+    recordRef(row.logoUrl);
+    for (const pm of normalizePaymentMethodsList(row.paymentMethods)) {
+      recordRef(pm.qrImageUrl);
+    }
+  }
   for (const row of userRows) recordRef(row.photoUrl);
   for (const row of propertyRows) {
     if (Array.isArray(row.photos)) {

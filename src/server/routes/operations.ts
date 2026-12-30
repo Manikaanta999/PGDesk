@@ -39,6 +39,12 @@ import { enqueueOutboxNotificationSafe, formatIstTimestamp } from '../transactio
 import { logServerError } from '../safeLogger.ts';
 import { adjustExpense, createExpenseRecord, listExpenseLedgerRows } from '../expenseLedger.ts';
 import {
+  normalizePaymentMethodsList,
+  resolveOrganizationPaymentMethods,
+  syncLegacyOrgPaymentFields,
+} from '../../lib/upiPayment.ts';
+import { IMAGE_MIME_TYPES } from '../../lib/fileValidation.ts';
+import {
   excludeHistoricalBillingRecords,
   isActiveHostelProperty,
   isHistoricalTenantRecord,
@@ -1741,7 +1747,12 @@ export function createGetSettingsHandler(deps: SettingsGetDeps = {}) {
       const limits = getActiveEntitlement(org?.planTier, subscriptionsEnabled);
 
       return res.json({
-        organization: org,
+        organization: org
+          ? {
+              ...org,
+              paymentMethods: resolveOrganizationPaymentMethods(org),
+            }
+          : org,
         subscription: org ? resolveSubscriptionAccess(org) : null,
         subscriptionsEnabled,
         quota: {
@@ -1768,6 +1779,20 @@ export interface SettingsPatchDeps {
     organizationId: number,
     values: Record<string, unknown>
   ) => Promise<typeof schema.organizations.$inferSelect | undefined>;
+  loadUploadedFilesByIds?: (
+    organizationId: number,
+    fileIds: number[]
+  ) => Promise<
+    Array<{
+      id: number;
+      organizationId: number;
+      ownerUserId: number | null;
+      isPrivate: boolean;
+      status: string;
+      category: string;
+      mimeType: string;
+    }>
+  >;
   recordAudit?: typeof logAudit;
 }
 
@@ -1805,6 +1830,60 @@ export function createPatchSettingsHandler(deps: SettingsPatchDeps = {}) {
 
       let changedSensitiveFields: string[] = [];
       let previousOrgEmail: string | null = null;
+      const incomingPaymentMethods =
+        parsed.data.paymentMethods !== undefined
+          ? normalizePaymentMethodsList(parsed.data.paymentMethods)
+          : undefined;
+      const syncedFields =
+        incomingPaymentMethods && incomingPaymentMethods.length > 0
+          ? syncLegacyOrgPaymentFields(incomingPaymentMethods, {
+              upiId: parsed.data.upiId,
+              upiPayeeName: parsed.data.upiPayeeName,
+              bankDetails: parsed.data.bankDetails,
+            })
+          : {
+              upiId: parsed.data.upiId,
+              upiPayeeName: parsed.data.upiPayeeName,
+              bankDetails: parsed.data.bankDetails,
+            };
+
+      const qrFileIds = (incomingPaymentMethods ?? [])
+        .map((m) => parseUploadedFileId(m.qrImageUrl))
+        .filter((id): id is number => id !== null);
+      if (qrFileIds.length > 0 && (!deps.updateOrganization || deps.loadUploadedFilesByIds)) {
+        const loadedFiles = deps.loadUploadedFilesByIds
+          ? await deps.loadUploadedFilesByIds(user.organizationId, qrFileIds)
+          : await db
+              .select({
+                id: schema.uploadedFiles.id,
+                organizationId: schema.uploadedFiles.organizationId,
+                ownerUserId: schema.uploadedFiles.ownerUserId,
+                isPrivate: schema.uploadedFiles.isPrivate,
+                status: schema.uploadedFiles.status,
+                category: schema.uploadedFiles.category,
+                mimeType: schema.uploadedFiles.mimeType,
+              })
+              .from(schema.uploadedFiles)
+              .where(
+                and(
+                  eq(schema.uploadedFiles.organizationId, user.organizationId),
+                  inArray(schema.uploadedFiles.id, qrFileIds)
+                )
+              );
+        const byId = new Map(loadedFiles.map((f) => [f.id, f]));
+        for (const pm of incomingPaymentMethods ?? []) {
+          if (!pm.qrImageUrl) continue;
+          const fileId = parseUploadedFileId(pm.qrImageUrl);
+          const file = fileId !== null ? byId.get(fileId) : undefined;
+          const mimeOk = file ? (IMAGE_MIME_TYPES as readonly string[]).includes(file.mimeType) : false;
+          if (!file || !canAttachUploadedFileReference(user, file) || file.category !== 'PAYMENT_QR' || !mimeOk) {
+            return res.status(403).json({
+              error: 'Uploaded QR codes must be verified PNG/JPG/WebP payment QR images owned by your organization.',
+            });
+          }
+        }
+      }
+
       if (!deps.updateOrganization) {
         const [[existingOrg], [actorRow]] = await Promise.all([
           db
@@ -1822,11 +1901,16 @@ export function createPatchSettingsHandler(deps: SettingsPatchDeps = {}) {
           return res.status(404).json({ error: 'Organization not found' });
         }
         previousOrgEmail = existingOrg.email;
+        const existingPaymentMethods = resolveOrganizationPaymentMethods(existingOrg);
+        const paymentMethodsChanged =
+          incomingPaymentMethods !== undefined &&
+          JSON.stringify(incomingPaymentMethods) !== JSON.stringify(existingPaymentMethods);
         const payoutChanged =
-          parsed.data.upiId !== existingOrg.upiId ||
-          parsed.data.upiPayeeName !== existingOrg.upiPayeeName ||
+          syncedFields.upiId !== existingOrg.upiId ||
+          syncedFields.upiPayeeName !== existingOrg.upiPayeeName ||
           (parsed.data.gstin ?? '') !== (existingOrg.gstin ?? '') ||
-          (parsed.data.bankDetails ?? '') !== (existingOrg.bankDetails ?? '');
+          (syncedFields.bankDetails ?? '') !== (existingOrg.bankDetails ?? '') ||
+          paymentMethodsChanged;
         if (payoutChanged) {
           changedSensitiveFields.push('Payout / GSTIN details');
           if (actorRow?.passwordHash && req.authMethod !== 'GOOGLE') {
@@ -1837,7 +1921,7 @@ export function createPatchSettingsHandler(deps: SettingsPatchDeps = {}) {
             if (!suppliedPassword || !verifyPassword(suppliedPassword, actorRow.passwordHash)) {
               return res.status(400).json({
                 code: 'CURRENT_PASSWORD_REQUIRED',
-                error: 'Confirm your current password to update UPI ID, Payee Name, GSTIN, or Bank Details.',
+                error: 'Confirm your current password to update UPI ID, Payee Name, Payment Accounts, GSTIN, or Bank Details.',
               });
             }
           }
@@ -1852,6 +1936,10 @@ export function createPatchSettingsHandler(deps: SettingsPatchDeps = {}) {
 
       const updated = await updateOrganization(user.organizationId, {
         ...parsed.data,
+        upiId: syncedFields.upiId,
+        upiPayeeName: syncedFields.upiPayeeName,
+        bankDetails: syncedFields.bankDetails,
+        ...(incomingPaymentMethods !== undefined ? { paymentMethods: incomingPaymentMethods } : {}),
         updatedAt: new Date(),
       });
       if (!updated) {

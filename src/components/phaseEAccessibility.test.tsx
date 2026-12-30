@@ -49,6 +49,8 @@ import { TenantsPage } from '../pages/dashboard/TenantsPage.tsx';
 import { createTenantSchema } from '../lib/validation.ts';
 import { WhatsAppIntegrationCard } from './settings/WhatsAppIntegrationCard.tsx';
 import { SendManualWhatsappModal } from './whatsapp/SendManualWhatsappModal.tsx';
+import { RecordPaymentModal } from './billing/RecordPaymentModal.tsx';
+import { TenantPaymentsTab } from '../pages/tenant/TenantPaymentsTab.tsx';
 
 type Listener = (event: ShimEvent) => void;
 
@@ -2652,4 +2654,216 @@ test('Active Devices & Sessions card uses readable UA labels, expandable raw UA,
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test('RecordPaymentModal Generate QR lets owner pick saved payment accounts and prefill UTR collection, and TenantPaymentsTab updates dynamic QR and app intents for partial payment', async () => {
+  await withMountedDom(async ({ doc, container, clickEl, createTrackedRoot }) => {
+    const root = createTrackedRoot(container);
+    await act(async () => {
+      root.render(
+        <RecordPaymentModal
+          target={{
+            invoiceId: 88,
+            invoiceNumber: 'INV-2026-0088',
+            tenantName: 'Ravi Kumar',
+            roomNumber: '101',
+            bedLabel: 'Bed 1',
+            periodLabel: 'December 2026',
+            totalAmount: 6500,
+            paidAmount: 0,
+            balanceDue: 6500,
+          }}
+          paymentMethods={[
+            {
+              id: 'hdfc-main',
+              label: 'HDFC Hostel Main',
+              kind: 'UPI',
+              upiId: 'hdfcmain@okhdfcbank',
+              payeeName: 'Sunrise Hostel',
+              isDefault: true,
+              isActive: true,
+            },
+            {
+              id: 'icici-backup',
+              label: 'ICICI Backup Bank',
+              kind: 'BANK',
+              upiId: 'icicibackup@okicici',
+              payeeName: 'Sunrise Backup',
+              bankName: 'ICICI Bank',
+              accountNumber: '123456789012',
+              ifsc: 'ICIC0000123',
+              isDefault: false,
+              isActive: true,
+            },
+          ]}
+          onClose={() => {}}
+          onConfirm={async () => {}}
+        />
+      );
+    });
+
+    const genQrBtn = doc.body
+      .getElementsByTagName('button')
+      .find((b) => b.textContent.includes('Generate QR'));
+    assert.ok(genQrBtn, 'RecordPaymentModal renders Generate QR button');
+    await clickEl(genQrBtn);
+
+    const qrDialog = doc.body.querySelector('[aria-label="Collect Rent via QR"]');
+    assert.ok(qrDialog, 'Generate QR step renders cleanly');
+    assert.ok(qrDialog.textContent.includes('HDFC Hostel Main'));
+    assert.ok(qrDialog.textContent.includes('hdfcmain@okhdfcbank'));
+    assert.ok(qrDialog.querySelector('[role="img"]'), 'Dynamic SVG QR renders');
+
+    const accountSelectTrigger = qrDialog.querySelector('[aria-label="Select saved payment account"]');
+    assert.ok(accountSelectTrigger);
+    await clickEl(accountSelectTrigger);
+    const backupOpt = doc.body
+      .getElementsByTagName('button')
+      .find((b) => b.getAttribute('role') === 'option' && b.textContent.includes('ICICI Backup Bank'));
+    assert.ok(backupOpt);
+    await clickEl(backupOpt);
+    assert.ok(qrDialog.textContent.includes('icicibackup@okicici'));
+    assert.ok(qrDialog.textContent.includes('123456789012'));
+
+    const receivedBtn = qrDialog
+      .getElementsByTagName('button')
+      .find((b) => b.textContent.includes('Payment Received'));
+    assert.ok(receivedBtn);
+    await clickEl(receivedBtn);
+    const formDialog = doc.body.querySelector('[aria-label="Record Payment"]');
+    assert.ok(formDialog, 'Returns to Record Payment step 1 cleanly');
+    const notesInput = formDialog.querySelector('#record-payment-notes');
+    assert.equal(notesInput?.value, 'Collected via ICICI Backup Bank');
+  });
+
+  await withMountedDom(async ({ doc, container, clickEl, createTrackedRoot }) => {
+    const root = createTrackedRoot(container);
+    await act(async () => {
+      root.render(
+        <LanguageProvider>
+          <ToastProvider>
+            <TenantPaymentsTab
+              onRefresh={async () => {}}
+              data={{
+                tenant: {
+                  id: 11,
+                  name: 'Ravi Kumar',
+                  phone: '9848011111',
+                  email: 'ravi@example.in',
+                  joinDate: '2026-08-01',
+                  leaveDate: null,
+                  status: 'ACTIVE',
+                  monthlyRent: 6500,
+                  securityDeposit: 5000,
+                  occupation: 'Student',
+                  companyOrCollege: 'Vignan',
+                  permanentAddress: 'Guntur',
+                  idType: 'Aadhaar',
+                  idNumberMasked: 'XXXX1234',
+                  idDocumentUrl: null,
+                  emergencyContactName: 'Father',
+                  emergencyContactPhone: '9848099999',
+                },
+                organization: {
+                  name: 'Sunrise Hostel',
+                  upiId: 'sunrise@okaxis',
+                  upiPayeeName: 'Sunrise Hostel',
+                  phone: '9848000000',
+                  noticePeriodDays: 30,
+                  paymentMethods: [
+                    {
+                      id: 'main-upi',
+                      label: 'Primary UPI',
+                      kind: 'UPI',
+                      upiId: 'sunrise@okaxis',
+                      payeeName: 'Sunrise Hostel',
+                      isDefault: true,
+                      isActive: true,
+                    },
+                    {
+                      id: 'backup-bank',
+                      label: 'Backup SBI',
+                      kind: 'BANK',
+                      upiId: 'backup@oksbi',
+                      payeeName: 'Sunrise Backup',
+                      bankName: 'SBI',
+                      accountNumber: '000099998888',
+                      ifsc: 'SBIN0000456',
+                      isDefault: false,
+                      isActive: true,
+                    },
+                  ],
+                },
+                property: { id: 1, name: 'Sunrise Block A', address: 'Vadlamudi', locality: 'Vadlamudi', city: 'Guntur' },
+                bed: { id: 1, bedLabel: 'Bed 1' },
+                room: { id: 1, roomNumber: '101', roomType: 'DOUBLE', isAc: false },
+                invoices: [
+                  {
+                    id: 501,
+                    invoiceNumber: 'INV-501',
+                    periodLabel: 'December 2026',
+                    periodStart: '2026-12-01',
+                    periodEnd: '2026-12-31',
+                    items: [{ label: 'Monthly Rent', type: 'RENT', amount: 6500 }],
+                    amount: 6500,
+                    paidAmount: 0,
+                    balanceDue: 6500,
+                    dueDate: '2026-12-05',
+                    status: 'UNPAID',
+                    isProRata: false,
+                    createdAt: '2026-12-01T00:00:00.000Z',
+                  },
+                ],
+                payments: [],
+                complaints: [],
+                notices: [],
+              }}
+            />
+          </ToastProvider>
+        </LanguageProvider>
+      );
+    });
+
+    const openBtn = container
+      .getElementsByTagName('button')
+      .find((b) => b.textContent.includes('I Have Paid'));
+    assert.ok(openBtn);
+    await clickEl(openBtn);
+
+    const payModal = doc.body.querySelector('[aria-label="Pay via UPI"]');
+    assert.ok(payModal, 'Tenant Pay via UPI modal opens');
+    assert.ok(payModal.querySelector('[role="img"]'), 'Dynamic QR SVG renders immediately');
+
+    const amountInp = payModal.querySelector('#tenant-upi-amount');
+    assert.ok(amountInp);
+    const protoValueSetter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(amountInp), 'value')?.set;
+    await act(async () => {
+      if (protoValueSetter) {
+        protoValueSetter.call(amountInp, '3000');
+      } else {
+        amountInp.value = '3000';
+      }
+      amountInp.dispatchEvent(new ShimEvent('input', { bubbles: true }));
+      await Promise.resolve();
+    });
+
+    const anchors = payModal.getElementsByTagName('a');
+    const mainIntent = anchors.find((a) => (a.getAttribute('href') || '').startsWith('upi://pay?'));
+    const gpayIntent = anchors.find((a) => (a.getAttribute('href') || '').startsWith('tez://upi/pay?'));
+    const phonepeIntent = anchors.find((a) => (a.getAttribute('href') || '').startsWith('phonepe://pay?'));
+    const paytmIntent = anchors.find((a) => (a.getAttribute('href') || '').startsWith('paytmmp://pay?'));
+    assert.ok(mainIntent && gpayIntent && phonepeIntent && paytmIntent);
+    assert.ok((mainIntent.getAttribute('href') || '').includes('am=3000.00'), 'Partial ₹3,000 updates upi://pay amount live');
+
+    const backupBtn = payModal
+      .getElementsByTagName('button')
+      .find((b) => b.textContent.includes('Backup SBI'));
+    assert.ok(backupBtn);
+    await clickEl(backupBtn);
+    const updatedIntent = payModal
+      .getElementsByTagName('a')
+      .find((a) => (a.getAttribute('href') || '').startsWith('upi://pay?'));
+    assert.ok((updatedIntent?.getAttribute('href') || '').includes('pa=backup%40oksbi'));
+    assert.ok(payModal.textContent.includes('000099998888'));
+  });
 });

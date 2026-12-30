@@ -43,6 +43,13 @@ export const IMAGE_COMPRESSION_PROFILES: Record<FileCategory, ImageCompressionPr
     initialQuality: 0.84,
     minQuality: 0.5,
   },
+  PAYMENT_QR: {
+    maxDimension: 1200,
+    targetMaxBytes: 180 * 1024, // 180 KB (keeps QR finder modules sharp)
+    skipBelowBytes: 60 * 1024,
+    initialQuality: 0.88,
+    minQuality: 0.6,
+  },
   KYC_DOCUMENT: {
     maxDimension: 1600,
     targetMaxBytes: 260 * 1024, // 260 KB (keeps ID text sharp)
