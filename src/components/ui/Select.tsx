@@ -11,6 +11,7 @@ import React, {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown } from 'lucide-react';
+import { PG_DIALOG_OPENED_EVENT } from './useAccessibleDialog';
 
 type SelectValue = string | number;
 
@@ -83,6 +84,7 @@ export function Select({
     Array.isArray(defaultValue) ? defaultValue.map(String) : String(defaultValue ?? '')
   );
   const [open, setOpen] = useState(false);
+  const [ownerDialogId, setOwnerDialogId] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
   const listboxId = useId();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -90,9 +92,10 @@ export function Select({
   const menuRef = useRef<HTMLDivElement>(null);
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [menuStyle, setMenuStyle] = useState<React.CSSProperties>({});
-  const selectedValues = (Array.isArray(value ?? uncontrolledValue)
-    ? (value ?? uncontrolledValue) as SelectValue[]
-    : [value ?? uncontrolledValue]
+  const resolvedValue = value === undefined ? uncontrolledValue : (value ?? '');
+  const selectedValues = (Array.isArray(resolvedValue)
+    ? (resolvedValue as SelectValue[])
+    : [resolvedValue]
   ).map(String);
   const selectedValue = selectedValues[0] ?? '';
   const selectedOption = options.find((option) => option.value === selectedValue);
@@ -142,7 +145,10 @@ export function Select({
   }, [open]);
 
   useLayoutEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setMenuStyle({});
+      return;
+    }
     updateMenuPosition();
   }, [open, options.length, updateMenuPosition]);
 
@@ -156,34 +162,58 @@ export function Select({
     };
     const handleEscape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
         setOpen(false);
-        triggerRef.current?.focus();
+        triggerRef.current?.focus({ preventScroll: true });
       }
     };
-    const handleViewportChange = () => updateMenuPosition();
-    document.addEventListener('pointerdown', handlePointerDown);
-    document.addEventListener('mousedown', handlePointerDown);
-    document.addEventListener('keydown', handleEscape);
+    const handleViewportChange = (event?: Event) => {
+      if (event?.type === 'scroll' && event.target && menuRef.current?.contains(event.target as Node)) {
+        return;
+      }
+      updateMenuPosition();
+    };
+    const handleDialogOpened = (event: Event) => {
+      const nextDialogId = (event as CustomEvent<{ dialogId?: string }>).detail?.dialogId || '';
+      if (nextDialogId !== ownerDialogId) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', handlePointerDown, true);
+    document.addEventListener('mousedown', handlePointerDown, true);
+    document.addEventListener('keydown', handleEscape, true);
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('resize', handleViewportChange);
       window.addEventListener('scroll', handleViewportChange, true);
+      window.addEventListener(PG_DIALOG_OPENED_EVENT, handleDialogOpened);
     }
     return () => {
-      document.removeEventListener('pointerdown', handlePointerDown);
-      document.removeEventListener('mousedown', handlePointerDown);
-      document.removeEventListener('keydown', handleEscape);
+      document.removeEventListener('pointerdown', handlePointerDown, true);
+      document.removeEventListener('mousedown', handlePointerDown, true);
+      document.removeEventListener('keydown', handleEscape, true);
       if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
         window.removeEventListener('resize', handleViewportChange);
         window.removeEventListener('scroll', handleViewportChange, true);
+        window.removeEventListener(PG_DIALOG_OPENED_EVENT, handleDialogOpened);
       }
     };
-  }, [open, updateMenuPosition]);
+  }, [open, ownerDialogId, updateMenuPosition]);
 
   useEffect(() => {
-    if (open) optionRefs.current[activeIndex]?.focus();
+    if (open) optionRefs.current[activeIndex]?.focus({ preventScroll: true });
   }, [activeIndex, open]);
 
   const openMenu = () => {
+    if (disabled) return;
+    if (typeof triggerRef.current?.closest === 'function' && triggerRef.current.closest('[inert]')) {
+      return;
+    }
+    const closestDialog =
+      typeof triggerRef.current?.closest === 'function'
+        ? triggerRef.current.closest('[role="dialog"]')
+        : null;
+    setOwnerDialogId(closestDialog?.getAttribute('data-pg-dialog-id') || '');
     const selectedIndex = options.findIndex((option) => option.value === selectedValue && !option.disabled);
     setActiveIndex(selectedIndex >= 0 ? selectedIndex : enabledIndexes[0] ?? 0);
     setOpen(true);
@@ -203,7 +233,7 @@ export function Select({
     });
     if (!multiple) {
       setOpen(false);
-      triggerRef.current?.focus();
+      triggerRef.current?.focus({ preventScroll: true });
     }
   };
 
@@ -247,42 +277,53 @@ export function Select({
       ref={menuRef}
       role="listbox"
       id={listboxId}
+      data-pg-popover-layer={open ? 'true' : undefined}
+      data-pg-popover-open={open ? 'true' : undefined}
+      data-pg-popover-owner={open && ownerDialogId ? ownerDialogId : undefined}
       aria-label={ariaProps['aria-label'] ?? ariaProps['aria-labelledby']}
       aria-labelledby={ariaProps['aria-labelledby']}
-      aria-hidden={!open}
+      aria-hidden={!open || undefined}
       aria-multiselectable={multiple || undefined}
       style={open ? menuStyle : undefined}
+      onClick={(event) => event.stopPropagation()}
       className={`${
-        open ? 'pg-modal-panel fixed z-50' : 'hidden'
-      } max-h-64 w-max min-w-[11rem] max-w-[calc(100vw-2rem)] overflow-y-auto rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700/80 dark:bg-[#0B1220]`}
+        open ? 'pg-modal-panel pointer-events-auto fixed z-[120]' : 'hidden'
+      } max-h-64 w-max min-w-[11rem] max-w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain rounded-xl border border-slate-200 bg-white p-1.5 shadow-2xl dark:border-slate-700/80 dark:bg-[#0B1220]`}
     >
-      {options.map((option, index) => (
-        <button
-          key={`${option.value}-${index}`}
-          ref={(element) => {
-            optionRefs.current[index] = element;
-          }}
-          type="button"
-          role="option"
-          aria-selected={selectedValues.includes(option.value)}
-          disabled={option.disabled}
-          tabIndex={open && activeIndex === index ? 0 : -1}
-          onFocus={() => setActiveIndex(index)}
-          onClick={() => chooseOption(option)}
-          onKeyDown={handleOptionKeyDown}
-          className="flex min-h-11 w-full items-center justify-between gap-3 rounded-lg px-3 py-2.5 text-left text-sm text-slate-700 active:bg-slate-100 hover:bg-slate-100 focus-visible:bg-slate-100 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 md:min-h-10 md:py-2 dark:text-slate-200 dark:active:bg-slate-800/80 dark:hover:bg-slate-800/80 dark:hover:text-slate-100 dark:focus-visible:bg-slate-800/80 dark:focus-visible:text-slate-100 dark:active:text-slate-100"
-        >
-          <span className="min-w-0 flex-1 truncate whitespace-nowrap">{option.label}</span>
-          {selectedValues.includes(option.value) && (
-            <Check aria-hidden="true" className="h-4 w-4 shrink-0 text-[#065F46] dark:text-emerald-400" />
-          )}
-        </button>
-      ))}
+      {options.length === 0 ? (
+        <div className="px-3 py-2 text-xs text-slate-500 dark:text-slate-400">No options available</div>
+      ) : (
+        options.map((option, index) => (
+          <button
+            key={`${option.value}-${index}`}
+            ref={(element) => {
+              optionRefs.current[index] = element;
+            }}
+            type="button"
+            role="option"
+            aria-selected={selectedValues.includes(option.value)}
+            disabled={option.disabled}
+            tabIndex={open && activeIndex === index ? 0 : -1}
+            onFocus={() => setActiveIndex(index)}
+            onClick={(event) => {
+              event.stopPropagation();
+              chooseOption(option);
+            }}
+            onKeyDown={handleOptionKeyDown}
+            className="flex min-h-11 w-full items-center justify-between gap-3 rounded-lg px-3 py-2.5 text-left text-sm text-slate-700 active:bg-slate-100 hover:bg-slate-100 focus-visible:bg-slate-100 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 md:min-h-10 md:py-2 dark:text-slate-200 dark:active:bg-slate-800/80 dark:hover:bg-slate-800/80 dark:hover:text-slate-100 dark:focus-visible:bg-slate-800/80 dark:focus-visible:text-slate-100 dark:active:text-slate-100"
+          >
+            <span className="min-w-0 flex-1 truncate whitespace-nowrap">{option.label}</span>
+            {selectedValues.includes(option.value) && (
+              <Check aria-hidden="true" className="h-4 w-4 shrink-0 text-[#065F46] dark:text-emerald-400" />
+            )}
+          </button>
+        ))
+      )}
     </div>
   );
 
   return (
-    <div ref={containerRef} className="relative min-w-0">
+    <div ref={containerRef} className="pointer-events-auto relative min-w-0">
       {name &&
         (multiple ? (
           selectedValues.map((selected) => <input key={selected} type="hidden" name={name} value={selected} />)
@@ -300,9 +341,13 @@ export function Select({
         aria-controls={listboxId}
         aria-required={required || undefined}
         disabled={disabled}
-        onClick={() => (open ? setOpen(false) : openMenu())}
+        onClick={(event) => {
+          event.stopPropagation();
+          if (open) setOpen(false);
+          else openMenu();
+        }}
         onKeyDown={handleTriggerKeyDown}
-        className={`flex min-h-11 w-full items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-3 py-2 text-left text-base text-slate-900 shadow-2xs transition-colors hover:border-emerald-500/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:cursor-not-allowed disabled:opacity-60 md:text-sm dark:border-slate-700/80 dark:bg-[#0B1220] dark:text-slate-100 dark:hover:border-emerald-400/45 dark:focus-visible:text-slate-100 dark:active:text-slate-100 ${className}`}
+        className={`pointer-events-auto flex min-h-11 w-full items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-3 py-2 text-left text-base text-slate-900 shadow-2xs transition-colors hover:border-emerald-500/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:cursor-not-allowed disabled:opacity-60 md:text-sm dark:border-slate-700/80 dark:bg-[#0B1220] dark:text-slate-100 dark:hover:border-emerald-400/45 dark:focus-visible:text-slate-100 dark:active:text-slate-100 ${className}`}
       >
         <span className="min-w-0 truncate">
           {multiple ? (
@@ -325,7 +370,7 @@ export function Select({
           className={`h-4 w-4 shrink-0 text-slate-500 transition-transform duration-150 dark:text-slate-300 ${open ? 'rotate-180' : ''}`}
         />
       </button>
-      {typeof document !== 'undefined' && document.body
+      {open && typeof document !== 'undefined' && document.body
         ? createPortal(listboxNode, document.body)
         : listboxNode}
     </div>

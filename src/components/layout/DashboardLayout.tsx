@@ -691,17 +691,17 @@ export function DashboardLayout({
             <div
               ref={moreDialogRef}
               tabIndex={-1}
-              className="fixed inset-0 z-50 flex items-end justify-center md:hidden"
+              className="pointer-events-auto fixed inset-0 z-[70] flex items-end justify-center md:hidden"
               role="dialog"
               aria-modal="true"
               aria-label="More hostel options"
             >
               <div
-                className="fixed inset-0 bg-slate-950/55"
+                className="fixed inset-0 z-0 bg-slate-950/55"
                 onClick={() => setMoreOpen(false)}
                 aria-hidden="true"
               />
-              <div className="pg-modal-panel relative z-50 w-full max-w-lg rounded-t-3xl border-t border-slate-200 bg-white pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl dark:border-white/15 dark:bg-[#0B1220]">
+              <div className="pg-modal-panel pointer-events-auto relative z-10 w-full max-w-lg rounded-t-3xl border-t border-slate-200 bg-white pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl dark:border-white/15 dark:bg-[#0B1220]">
                 <div className="flex justify-center pt-2.5">
                   <span className="h-1 w-10 rounded-full bg-slate-300 dark:bg-white/20" aria-hidden="true" />
                 </div>

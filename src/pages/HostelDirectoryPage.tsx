@@ -211,10 +211,21 @@ export function HostelDirectoryPage() {
   const [dbHubs, setDbHubs] = useState<AutoExtractedLocationHub[]>([]);
   const [showAllHubs, setShowAllHubs] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const [isMobileViewport, setIsMobileViewport] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 768 : false
+  );
   const filterPopoverRef = useRef<HTMLDivElement | null>(null);
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState<DirectoryFetchErrorState | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const syncViewport = () => setIsMobileViewport(window.innerWidth < 768);
+    syncViewport();
+    window.addEventListener('resize', syncViewport);
+    return () => window.removeEventListener('resize', syncViewport);
+  }, []);
 
   useEffect(() => {
     if (!filtersOpen) return;
@@ -222,6 +233,10 @@ export function HostelDirectoryPage() {
       if (e.key === 'Escape') setFiltersOpen(false);
     };
     const handleMouseDown = (e: Event) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest?.('[data-pg-popover-layer="true"]')) {
+        return;
+      }
       if (
         filterPopoverRef.current &&
         !filterPopoverRef.current.contains(e.target as Node) &&
@@ -764,7 +779,7 @@ export function HostelDirectoryPage() {
               <div
                 role="dialog"
                 aria-label="Hostel search filters"
-                className="hidden md:block absolute right-0 top-[calc(100%+10px)] z-50 w-[390px] rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-white/10 dark:bg-[#0B1220]"
+                className="pointer-events-auto hidden md:block absolute right-0 top-[calc(100%+10px)] z-[60] w-[390px] rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-white/10 dark:bg-[#0B1220]"
               >
                 <div className="mb-3 flex items-center justify-between">
                   <span className="font-display text-sm font-semibold text-slate-900 dark:text-white">
@@ -788,10 +803,10 @@ export function HostelDirectoryPage() {
 
       {/* Mobile Bottom Sheet for Filters */}
       <AccessibleModal
-        open={filtersOpen}
+        open={filtersOpen && isMobileViewport}
         onClose={() => setFiltersOpen(false)}
         ariaLabel="Hostel search filters"
-        className="md:hidden fixed inset-0 z-50 flex items-end justify-center bg-slate-950/65 p-0 backdrop-blur-md"
+        className="md:hidden fixed inset-0 z-[70] flex items-end justify-center bg-slate-950/65 p-0 backdrop-blur-md"
       >
         <div className="pg-modal-panel relative w-full max-h-[85vh] overflow-y-auto rounded-t-3xl border-t border-slate-200 bg-white px-5 pt-3 pb-[max(1.5rem,env(safe-area-inset-bottom))] shadow-2xl dark:border-white/10 dark:bg-[#0B1220]">
           <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-slate-300 dark:bg-slate-700" />

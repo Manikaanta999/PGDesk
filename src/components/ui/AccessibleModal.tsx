@@ -21,7 +21,7 @@ export function AccessibleModal({
   ariaLabel,
   ariaLabelledBy,
   ariaDescribedBy,
-  className = 'fixed inset-0 z-50 flex items-end justify-center bg-slate-950/65 p-0 backdrop-blur-sm focus:outline-none sm:items-center sm:p-4',
+  className = 'fixed inset-0 z-[70] flex items-end justify-center bg-slate-950/65 p-0 backdrop-blur-sm focus:outline-none sm:items-center sm:p-4',
   closeOnBackdropClick = false,
   children,
 }: AccessibleModalProps) {
@@ -37,7 +37,7 @@ export function AccessibleModal({
       aria-label={ariaLabel}
       aria-labelledby={ariaLabelledBy}
       aria-describedby={ariaDescribedBy}
-      className={className}
+      className={`pointer-events-auto ${className}`}
       onClick={
         closeOnBackdropClick
           ? (e) => {

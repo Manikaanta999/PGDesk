@@ -332,7 +332,10 @@ export function PropertiesPage() {
       const res = await apiFetch<{ floors: BedMapFloor[] }>(`/api/properties/${propId}/bed-map`);
       setFloors(res.floors);
       if (res.floors.length > 0) {
-        setRoomForm((rf) => ({ ...rf, floorId: rf.floorId || res.floors[0].id }));
+        setRoomForm((rf) => ({
+          ...rf,
+          floorId: res.floors.some((f) => f.id === rf.floorId) ? rf.floorId : res.floors[0].id,
+        }));
       }
     } catch (err: any) {
       const msg = err.message || 'Failed to load rooms and beds';
@@ -354,7 +357,7 @@ export function PropertiesPage() {
   useEffect(() => {
     if (searchParams.get('tab') === 'rooms' && !loading) {
       const el = document.getElementById('bed-map');
-      if (el) {
+      if (el && typeof el.scrollIntoView === 'function') {
         el.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }
     }
@@ -634,6 +637,13 @@ export function PropertiesPage() {
   const handleAddRoom = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activePropId) return;
+    const effectiveFloorId = floors.some((f) => f.id === roomForm.floorId)
+      ? roomForm.floorId
+      : floors[0]?.id;
+    if (!effectiveFloorId) {
+      showToast('Please add a floor before adding a room.', 'error');
+      return;
+    }
     setRoomConflict(null);
     const localDupRoom = floors
       .flatMap((f) => f.rooms)
@@ -652,7 +662,7 @@ export function PropertiesPage() {
         await apiFetch(`/api/properties/${activePropId}/rooms`, {
           method: 'POST',
           headers: { 'Idempotency-Key': idempotencyKey },
-          body: JSON.stringify({ ...roomForm, idempotencyKey }),
+          body: JSON.stringify({ ...roomForm, floorId: effectiveFloorId, idempotencyKey }),
         });
         showToast(`Room ${roomForm.roomNumber} and beds added`);
         setShowAddRoom(false);
@@ -1810,8 +1820,10 @@ export function PropertiesPage() {
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium">Sharing Type</label>
+                <label htmlFor="edit-room-sharing-type" className="block text-xs font-medium">Sharing Type</label>
                 <Select
+                  id="edit-room-sharing-type"
+                  aria-label="Sharing Type"
                   value={editRoomForm.roomType}
                   onChange={(e) => setEditRoomForm({ ...editRoomForm, roomType: e.target.value as any })}
                   className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
@@ -2335,7 +2347,7 @@ export function PropertiesPage() {
           >
             <form
               onSubmit={handleAddRoom}
-              className="pg-modal-panel max-h-[90dvh] w-full max-w-md overflow-y-auto overscroll-contain rounded-t-3xl border border-slate-200 bg-white p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-xl sm:rounded-2xl sm:p-6 dark:border-white/10 dark:bg-[#0B1220]"
+              className="pg-modal-panel pointer-events-auto max-h-[90dvh] w-full max-w-md overflow-y-auto overscroll-contain rounded-t-3xl border border-slate-200 bg-white p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-xl sm:rounded-2xl sm:p-6 dark:border-white/10 dark:bg-[#0B1220]"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
@@ -2364,23 +2376,32 @@ export function PropertiesPage() {
               </div>
 
               <div className="mt-4 grid gap-3 sm:grid-cols-2">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Floor</label>
+                <div className="pointer-events-auto">
+                  <label htmlFor="add-room-floor" className="block text-xs font-medium text-slate-700 dark:text-slate-300">Floor</label>
                   <Select
-                    value={roomForm.floorId}
+                    id="add-room-floor"
+                    aria-label="Floor"
+                    value={floors.some((f) => f.id === roomForm.floorId) ? roomForm.floorId : floors[0]?.id ?? ''}
                     onChange={(e) => setRoomForm({ ...roomForm, floorId: Number(e.target.value) })}
                     className="mt-1 min-h-10 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-white/15 dark:bg-slate-950"
                   >
-                    {floors.map((f) => (
-                      <option key={f.id} value={f.id}>
-                        {f.name}
+                    {floors.length === 0 ? (
+                      <option value="" disabled>
+                        Add a floor first
                       </option>
-                    ))}
+                    ) : (
+                      floors.map((f) => (
+                        <option key={f.id} value={f.id}>
+                          {f.name}
+                        </option>
+                      ))
+                    )}
                   </Select>
                 </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Room Number</label>
+                <div className="pointer-events-auto">
+                  <label htmlFor="add-room-number" className="block text-xs font-medium text-slate-700 dark:text-slate-300">Room Number</label>
                   <input
+                    id="add-room-number"
                     required
                     placeholder="e.g., 101"
                     value={roomForm.roomNumber}
@@ -2388,9 +2409,11 @@ export function PropertiesPage() {
                     className="mt-1 min-h-10 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-white/15 dark:bg-slate-950"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Sharing Type</label>
+                <div className="pointer-events-auto">
+                  <label htmlFor="add-room-sharing-type" className="block text-xs font-medium text-slate-700 dark:text-slate-300">Sharing Type</label>
                   <Select
+                    id="add-room-sharing-type"
+                    aria-label="Sharing Type"
                     value={roomForm.roomType}
                     onChange={(e) => {
                       const rt = e.target.value as any;
@@ -2405,11 +2428,12 @@ export function PropertiesPage() {
                     <option value="DORM">Dorm</option>
                   </Select>
                 </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                <div className="pointer-events-auto">
+                  <label htmlFor="add-room-rent" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                     Monthly Rent / Bed (₹)
                   </label>
                   <input
+                    id="add-room-rent"
                     type="number"
                     min={1000}
                     required

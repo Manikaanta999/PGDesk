@@ -352,23 +352,41 @@ class ShimElement extends ShimNode {
     return this.querySelectorAll(selector)[0] ?? null;
   }
 
+  closest(selector: string): ShimElement | null {
+    let curr: ShimNode | null = this;
+    while (curr && curr instanceof ShimElement) {
+      if (matchesSelector(curr, selector)) return curr;
+      curr = curr.parentNode;
+    }
+    return null;
+  }
+
   focus() {
+    let curr: ShimNode | null = this;
+    while (curr && curr instanceof ShimElement) {
+      if (curr.inert) return;
+      curr = curr.parentNode;
+    }
     this.ownerDocument.activeElement = this;
   }
   blur() {
     if (this.ownerDocument.activeElement === this) this.ownerDocument.activeElement = null;
   }
+  scrollIntoView() {}
 }
 
 function matchesSelector(el: ShimElement, selector: string): boolean {
   if (selector === '*') return true;
   if (selector.startsWith('#')) return el.id === selector.slice(1);
-  const attrMatch = /^\[([^=\]]+)(?:="([^"]*)")?\]$/.exec(selector);
-  if (attrMatch) {
-    const attrName = attrMatch[1];
-    const attrVal = attrMatch[2];
-    if (attrVal === undefined) return el.hasAttribute(attrName);
-    return el.getAttribute(attrName) === attrVal;
+  if (selector.includes('[')) {
+    const rest = selector.replace(/\[([^=\]]+)(?:="([^"]*)")?\]/g, '');
+    if (rest && el.tagName !== rest.toUpperCase()) return false;
+    const attrs = [...selector.matchAll(/\[([^=\]]+)(?:="([^"]*)")?\]/g)];
+    if (attrs.length > 0) {
+      return attrs.every(([, attrName, attrVal]) =>
+        attrVal === undefined ? el.hasAttribute(attrName) : el.getAttribute(attrName) === attrVal
+      );
+    }
   }
   return el.tagName === selector.toUpperCase();
 }
@@ -519,6 +537,11 @@ async function withMountedDom(
     return root;
   };
   const clickEl = async (el: ShimElement) => {
+    let curr: ShimNode | null = el;
+    while (curr && curr instanceof ShimElement) {
+      if (curr.inert) return;
+      curr = curr.parentNode;
+    }
     await act(async () => {
       el.dispatchEvent(new ShimEvent('click', { bubbles: true, cancelable: true }));
       await Promise.resolve();
@@ -961,7 +984,8 @@ test('custom Select exposes accessible options and updates its selected value', 
     assert.ok(listbox, 'Dropdown menu renders via portal into document.body');
     assert.equal(container.querySelector('[role="listbox"]'), null, 'Portaled listbox sits outside container');
     const lbClass = listbox.getAttribute('class') || '';
-    assert.ok(lbClass.includes('fixed') && lbClass.includes('z-50'), 'Menu uses fixed z-50 positioning');
+    assert.ok(lbClass.includes('fixed') && lbClass.includes('z-[120]'), 'Menu uses fixed z-[120] positioning above modals');
+    assert.ok(lbClass.includes('pointer-events-auto'), 'Menu explicitly sets pointer-events-auto');
     assert.ok(
       lbClass.includes('min-w-[11rem]') && lbClass.includes('max-w-[calc(100vw-2rem)]'),
       'Menu clamps width to min-w-[11rem] max-w-[calc(100vw-2rem)]'
@@ -2067,6 +2091,11 @@ test('OverviewPage renders Header Bell + Badge, 1-line alert strip (<=2 pills), 
         'Header bell badge must hide when unread count reaches 0'
       );
 
+      // Close Notifications sheet so underlying overview controls are no longer inert
+      await act(async () => {
+        doc.dispatchEvent(new ShimEvent('keydown', { key: 'Escape', cancelable: true }));
+      });
+
       // Verify Overview mobile layout structure:
       // 1. Hostel selector moved out of <header> and placed right-aligned above summary cards
       const headerEl = container.querySelector('header');
@@ -2987,6 +3016,244 @@ test('HostelDirectoryPage renders loading skeleton, error/retry card with endpoi
 
       assert.ok(container.textContent.includes('Directory Crash Fallback'));
       assert.ok(container.textContent.includes('Try Again'));
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('Select inside AccessibleModal stays non-inert, layers above backdrop, handles Escape cleanly, and commits Add Room Floor & Sharing Type', async () => {
+  const originalFetch = globalThis.fetch;
+  let capturedCreateRoomBody: Record<string, unknown> | null = null;
+  try {
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/properties/1/bed-map')) {
+        return new Response(
+          JSON.stringify({
+            floors: [
+              { id: 101, floorNumber: 1, name: '1st Floor', rooms: [] },
+              { id: 102, floorNumber: 2, name: '2nd Floor', rooms: [] },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url.includes('/api/properties/1/rooms') && init?.method === 'POST') {
+        capturedCreateRoomBody = JSON.parse(String(init.body || '{}'));
+        return new Response(JSON.stringify({ room: { id: 501, roomNumber: '204' } }), {
+          status: 201,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/properties')) {
+        return new Response(
+          JSON.stringify({
+            properties: [
+              {
+                id: 1,
+                name: 'Sri Sai Boys Hostel',
+                address: 'Vadlamudi',
+                locality: 'Vadlamudi',
+                city: 'Guntur',
+                genderType: 'BOYS',
+                contactName: 'Ramesh',
+                contactPhone: '9876543210',
+                billingMode: 'FIXED_1ST',
+                billingDay: 1,
+                isPublic: true,
+                amenities: [],
+                rules: [],
+                photos: [],
+                videos: [],
+              },
+            ],
+            archivedProperties: [],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200, headers: { 'content-type': 'application/json' } });
+    }) as typeof fetch;
+
+    await withMountedDom(async ({ doc, container, clickEl, createTrackedRoot }) => {
+      const root = createTrackedRoot(container);
+      const authValue = {
+        user: { id: 1, name: 'Ramesh Owner', email: 'ramesh@pgmantra.in', role: 'OWNER', organizationId: 1 },
+        organization: { id: 1, name: 'Sri Sai Hostels', accountTier: 'LISTING_AND_SOFTWARE' },
+        token: 'test-token',
+        loading: false,
+        darkMode: true,
+        toggleDarkMode: () => {},
+        login: async () => {},
+        logout: async () => {},
+        refreshAuth: async () => {},
+        setSession: () => {},
+      } as unknown as AuthContextValue;
+
+      await act(async () => {
+        root.render(
+          <AuthContext.Provider value={authValue}>
+            <LanguageProvider>
+              <ToastProvider>
+                <MemoryRouter initialEntries={['/dashboard/properties?tab=rooms']}>
+                  <Routes>
+                    <Route path="/dashboard/properties" element={<PropertiesPage />} />
+                  </Routes>
+                </MemoryRouter>
+              </ToastProvider>
+            </LanguageProvider>
+          </AuthContext.Provider>
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const addRoomBtn = container
+        .getElementsByTagName('button')
+        .find((b) => b.textContent.includes('Add Room'));
+      assert.ok(addRoomBtn, 'Add Room button should render');
+      await clickEl(addRoomBtn);
+
+      const modalDialog = doc.body.querySelector('[aria-label="Add Room and Auto-Create Beds"]');
+      assert.ok(modalDialog, 'Add Room & Beds modal opens');
+      assert.equal(container.inert, true, 'Background page becomes inert while modal is open');
+
+      // 1. Open Floor Select and ensure portaled listbox is NOT inert and sits above modal
+      const floorTrigger = modalDialog.querySelector('#add-room-floor');
+      assert.ok(floorTrigger, 'Floor Select trigger renders with id add-room-floor');
+      await clickEl(floorTrigger);
+
+      const floorListbox = doc.body.querySelector('[role="listbox"][data-pg-popover-open="true"]');
+      assert.ok(floorListbox, 'Floor listbox portals into document.body');
+      assert.equal(floorListbox.parentNode, doc.body, 'Open Floor listbox is directly portaled into document.body');
+      assert.equal(floorListbox.inert, false, 'Portaled listbox inside modal MUST NOT be marked inert');
+      assert.ok(
+        (floorListbox.getAttribute('class') || '').includes('z-[120]'),
+        'Portaled listbox renders above modal backdrop with z-[120]'
+      );
+
+      // Escape while dropdown is open closes ONLY the dropdown, keeping Add Room modal open
+      await act(async () => {
+        doc.dispatchEvent(new ShimEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      });
+      assert.equal(
+        doc.body.querySelector('[role="listbox"][data-pg-popover-open="true"]'),
+        null,
+        'Escape closes only the open dropdown'
+      );
+      assert.ok(
+        doc.body.querySelector('[aria-label="Add Room and Auto-Create Beds"]'),
+        'Modal stays open after Escape dismissed the dropdown'
+      );
+
+      // Re-open Floor Select and select "2nd Floor"
+      await clickEl(floorTrigger);
+      const secondFloorOpt = doc.body
+        .querySelector('[role="listbox"][data-pg-popover-open="true"]')
+        ?.getElementsByTagName('button')
+        .find((b) => b.textContent.includes('2nd Floor'));
+      assert.ok(secondFloorOpt, '2nd Floor option exists');
+      await clickEl(secondFloorOpt);
+      assert.ok(floorTrigger.textContent.includes('2nd Floor'), 'Floor trigger updates to 2nd Floor');
+
+      // 2. Open Sharing Type Select and select "Triple"
+      const sharingTrigger = modalDialog.querySelector('#add-room-sharing-type');
+      assert.ok(sharingTrigger, 'Sharing Type Select trigger renders with id add-room-sharing-type');
+      await clickEl(sharingTrigger);
+      const tripleOpt = doc.body
+        .querySelector('[role="listbox"][data-pg-popover-open="true"]')
+        ?.getElementsByTagName('button')
+        .find((b) => b.textContent.includes('Triple'));
+      assert.ok(tripleOpt, 'Triple option exists');
+      await clickEl(tripleOpt);
+      assert.ok(sharingTrigger.textContent.includes('Triple'), 'Sharing Type trigger updates to Triple');
+
+      // 3. Enter Room Number and submit form
+      const roomInput = modalDialog.querySelector('#add-room-number');
+      assert.ok(roomInput);
+      await act(async () => {
+        roomInput.value = '204';
+        roomInput.dispatchEvent(new ShimEvent('input', { bubbles: true }));
+        roomInput.dispatchEvent(new ShimEvent('change', { bubbles: true }));
+      });
+
+      const form = modalDialog.getElementsByTagName('form')[0];
+      assert.ok(form);
+      await act(async () => {
+        form.dispatchEvent(new ShimEvent('submit', { bubbles: true, cancelable: true }));
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      assert.ok(capturedCreateRoomBody, 'Room creation request should be submitted');
+      assert.equal(capturedCreateRoomBody?.floorId, 102, 'Submitted floorId matches selected 2nd Floor');
+      assert.equal(capturedCreateRoomBody?.roomType, 'TRIPLE', 'Submitted roomType matches selected Triple');
+      assert.equal(capturedCreateRoomBody?.bedCount, 3, 'Submitted bedCount auto-updates to 3');
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('HostelDirectoryPage desktop Filters popover stays interactive and allows Select selection without inertness or outside-click close', async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ properties: [], locationHubs: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })) as typeof fetch;
+
+    await withMountedDom(async ({ doc, container, clickEl, createTrackedRoot }) => {
+      window.innerWidth = 1280;
+      const root = createTrackedRoot(container);
+      await act(async () => {
+        root.render(
+          <MemoryRouter initialEntries={['/hostels']}>
+            <HostelDirectoryPage />
+          </MemoryRouter>
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const filtersBtn = container
+        .getElementsByTagName('button')
+        .find((b) => b.getAttribute('aria-haspopup') === 'dialog' && b.textContent.includes('Filters'));
+      assert.ok(filtersBtn);
+      await clickEl(filtersBtn);
+
+      assert.equal(container.inert, false, 'Desktop page MUST NOT become inert when Filters popover opens');
+      const desktopPopover = container.querySelector('[aria-label="Hostel search filters"]');
+      assert.ok(desktopPopover, 'Desktop Filters popover renders');
+
+      const sortTrigger = desktopPopover.querySelector('[aria-label="Sort hostel listings"]');
+      assert.ok(sortTrigger);
+      await clickEl(sortTrigger);
+
+      const listbox = doc.body.querySelector('[role="listbox"][data-pg-popover-open="true"]');
+      assert.ok(listbox, 'Sort By listbox portals into document.body');
+      assert.equal(listbox.parentNode, doc.body);
+      assert.equal(listbox.inert, false);
+
+      // Simulate pointerdown on option inside portaled listbox (must not trigger outside-click close of desktop popover)
+      const lowestOpt = listbox
+        .getElementsByTagName('button')
+        .find((b) => b.textContent.includes('Lowest Monthly Rent'));
+      assert.ok(lowestOpt);
+      await act(async () => {
+        lowestOpt.dispatchEvent(new ShimEvent('pointerdown', { bubbles: true, cancelable: true }));
+      });
+      assert.ok(
+        container.querySelector('[aria-label="Hostel search filters"]'),
+        'Desktop Filters popover stays open on pointerdown inside portaled Select listbox'
+      );
+      await clickEl(lowestOpt);
+      assert.ok(sortTrigger.textContent.includes('Lowest Monthly Rent'));
     });
   } finally {
     globalThis.fetch = originalFetch;
