@@ -61,6 +61,7 @@ export function createWhatsAppOptOutHandler(
         .where(
           and(
             isNull(schema.tenants.deletedAt),
+            eq(schema.tenants.whatsappNotificationConsent, true),
             inArray(schema.tenants.phone, candidates),
             ...(typeof event.organizationId === 'number'
               ? [eq(schema.tenants.organizationId, event.organizationId)]

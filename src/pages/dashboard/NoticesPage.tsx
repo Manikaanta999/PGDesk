@@ -1,13 +1,19 @@
 import { Select } from '../../components/ui/Select';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Pencil, Pin, Plus, Trash2, X } from 'lucide-react';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { AccessibleModal } from '../../components/ui/AccessibleModal';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
+import { DuplicateConflictBanner } from '../../components/ui/DuplicateConflictBanner';
 import { ErrorRetryCard } from '../../components/ui/ErrorRetryCard';
 import { useLanguage } from '../../context/LanguageContext';
 import { useToast } from '../../context/ToastContext';
 import { apiFetch } from '../../lib/api';
+import {
+  parseDuplicateConflict,
+  useSubmissionLock,
+  type DuplicateConflictInfo,
+} from '../../lib/duplicateProtection';
 import { detectPotentiallyOutdatedNoticeDate } from '../../lib/dashboardHelpers';
 import { formatDateIN } from '../../lib/format';
 
@@ -32,7 +38,12 @@ export function NoticesPage() {
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState({ title: '', body: '', propertyId: '', pinned: false });
   const [deleteId, setDeleteId] = useState<number | null>(null);
+  const [deletingNotice, setDeletingNotice] = useState(false);
+  const [togglingPinId, setTogglingPinId] = useState<number | null>(null);
+  const [noticeConflict, setNoticeConflict] = useState<DuplicateConflictInfo | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const noticeLock = useSubmissionLock('notice');
+  const pinLockRef = useRef(false);
 
   const loadData = useCallback(async () => {
     setLoadError(null);
@@ -73,40 +84,52 @@ export function NoticesPage() {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (saving) return;
+    if (saving || noticeLock.submitting) return;
+    setNoticeConflict(null);
     setSaving(true);
     try {
-      const payload = {
-        title: form.title,
-        body: form.body,
-        propertyId: form.propertyId ? Number(form.propertyId) : null,
-        pinned: form.pinned,
-      };
-      if (editingNotice) {
-        await apiFetch(`/api/notices/${editingNotice.id}`, {
-          method: 'PATCH',
-          body: JSON.stringify(payload),
-        });
-        showToast('Notice updated');
-      } else {
-        await apiFetch('/api/notices', {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        });
-        showToast('Notice published to students');
-      }
-      setModalOpen(false);
-      setEditingNotice(null);
-      setForm({ title: '', body: '', propertyId: '', pinned: false });
-      await loadData();
+      await noticeLock.runLocked(async (idempotencyKey) => {
+        const payload = {
+          title: form.title,
+          body: form.body,
+          propertyId: form.propertyId ? Number(form.propertyId) : null,
+          pinned: form.pinned,
+        };
+        if (editingNotice) {
+          await apiFetch(`/api/notices/${editingNotice.id}`, {
+            method: 'PATCH',
+            body: JSON.stringify(payload),
+          });
+          showToast('Notice updated');
+        } else {
+          await apiFetch('/api/notices', {
+            method: 'POST',
+            headers: { 'Idempotency-Key': idempotencyKey },
+            body: JSON.stringify({ ...payload, idempotencyKey }),
+          });
+          showToast('Notice published to students');
+        }
+        setModalOpen(false);
+        setEditingNotice(null);
+        setForm({ title: '', body: '', propertyId: '', pinned: false });
+        await loadData();
+      });
     } catch (err: any) {
-      showToast(err.message || 'Failed to save notice', 'error');
+      const conflict = parseDuplicateConflict(err);
+      if (conflict) {
+        setNoticeConflict(conflict);
+      } else {
+        showToast(err.message || 'Failed to save notice', 'error');
+      }
     } finally {
       setSaving(false);
     }
   };
 
   const togglePin = async (n: NoticeItem) => {
+    if (pinLockRef.current || togglingPinId === n.id) return;
+    pinLockRef.current = true;
+    setTogglingPinId(n.id);
     try {
       await apiFetch(`/api/notices/${n.id}`, {
         method: 'PATCH',
@@ -116,11 +139,15 @@ export function NoticesPage() {
       await loadData();
     } catch (err: any) {
       showToast(err.message || 'Could not update pin state', 'error');
+    } finally {
+      pinLockRef.current = false;
+      setTogglingPinId(null);
     }
   };
 
   const confirmDelete = async () => {
-    if (!deleteId) return;
+    if (!deleteId || deletingNotice) return;
+    setDeletingNotice(true);
     try {
       await apiFetch(`/api/notices/${deleteId}`, { method: 'DELETE' });
       showToast('Notice removed');
@@ -128,6 +155,8 @@ export function NoticesPage() {
       await loadData();
     } catch (err: any) {
       showToast(err.message || 'Failed to delete notice', 'error');
+    } finally {
+      setDeletingNotice(false);
     }
   };
 
@@ -191,10 +220,11 @@ export function NoticesPage() {
                       </button>
                       <button
                         type="button"
+                        disabled={togglingPinId === n.id}
                         onClick={() => togglePin(n)}
                         aria-label={n.pinned ? `Unpin ${n.title}` : `Pin ${n.title}`}
                         title={n.pinned ? 'Unpin Notice' : 'Pin Notice'}
-                        className={`rounded p-1.5 ${
+                        className={`rounded p-1.5 disabled:opacity-50 ${
                           n.pinned
                             ? 'bg-emerald-50 text-[#065F46] dark:bg-teal-950 dark:text-emerald-400'
                             : 'text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -314,10 +344,23 @@ export function NoticesPage() {
                 <span>Pin notice to top of Student Portal</span>
               </label>
             </div>
+            {noticeConflict && (
+              <DuplicateConflictBanner
+                conflict={noticeConflict}
+                className="mt-4"
+                onDismiss={() => setNoticeConflict(null)}
+                onCancel={() => {
+                  setNoticeConflict(null);
+                  setModalOpen(false);
+                }}
+              />
+            )}
             <div className="mt-6 flex justify-end gap-2">
               <button
                 type="button"
+                disabled={saving}
                 onClick={() => {
+                  setNoticeConflict(null);
                   setModalOpen(false);
                   setEditingNotice(null);
                 }}
@@ -339,6 +382,7 @@ export function NoticesPage() {
 
       <ConfirmDialog
         open={Boolean(deleteId)}
+        loading={deletingNotice}
         title="Delete Notice?"
         description="This announcement will be removed from both the dashboard and student portals."
         confirmLabel="Delete Notice"

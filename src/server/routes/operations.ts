@@ -43,6 +43,13 @@ import {
   isActiveHostelProperty,
   isHistoricalTenantRecord,
 } from '../historicalLogbookPolicy.ts';
+import {
+  acquireAdvisoryLockIfSupported,
+  buildConflictPayload,
+  extractRequestIdempotencyKey,
+  isPgUniqueViolation,
+  normalizeComparableText,
+} from '../utils/duplicatePrevention.ts';
 import { applyEnquiryMasking, DEFAULT_LEAD_MONETIZATION_CONFIG, type LeadMonetizationConfig } from '../../lib/leadMonetization.ts';
 import {
   buildOrgLeadAccessContext,
@@ -195,6 +202,13 @@ export function createPostComplaintHandler(deps: OperationsComplaintDeps = {}) {
       if (!parsed.success || !parsed.data.tenantId) {
         return res.status(400).json({ error: 'Valid tenant and complaint details are required' });
       }
+      const { key: idempotencyKey, invalid: invalidIdempotencyKey } = extractRequestIdempotencyKey(
+        req,
+        parsed.data.idempotencyKey
+      );
+      if (invalidIdempotencyKey) {
+        return res.status(400).json({ error: 'Idempotency-Key must be between 8 and 128 characters.' });
+      }
 
       const [tenant] = await database
         .select()
@@ -226,6 +240,45 @@ export function createPostComplaintHandler(deps: OperationsComplaintDeps = {}) {
       }
 
       const txResult = await database.transaction(async (tx) => {
+        await acquireAdvisoryLockIfSupported(tx, 'complaint-tenant', tenant.id);
+
+        if (idempotencyKey) {
+          const [replayComplaint] = await tx
+            .select()
+            .from(schema.complaints)
+            .where(
+              and(
+                eq(schema.complaints.organizationId, user.organizationId),
+                eq(schema.complaints.idempotencyKey, idempotencyKey)
+              )
+            )
+            .limit(1);
+          if (replayComplaint) {
+            return { created: replayComplaint, idempotentReplay: true as const };
+          }
+        }
+
+        if (!parsed.data.confirmDuplicate && typeof (tx as { execute?: unknown }).execute === 'function') {
+          const openRows = await tx
+            .select()
+            .from(schema.complaints)
+            .where(
+              and(
+                eq(schema.complaints.organizationId, user.organizationId),
+                eq(schema.complaints.tenantId, tenant.id),
+                inArray(schema.complaints.status, ['OPEN', 'IN_PROGRESS'])
+              )
+            );
+          const dupOpen = openRows.find(
+            (c) =>
+              c.category === parsed.data.category &&
+              normalizeComparableText(c.title) === normalizeComparableText(parsed.data.title)
+          );
+          if (dupOpen) {
+            return { duplicateOpen: dupOpen };
+          }
+        }
+
         if (photoFileId !== null) {
           const [photoFile] = await tx
             .select()
@@ -268,6 +321,7 @@ export function createPostComplaintHandler(deps: OperationsComplaintDeps = {}) {
             priority: parsed.data.priority,
             description: parsed.data.description,
             photoUrl: parsed.data.photoUrl || null,
+            idempotencyKey,
             status: 'OPEN',
           })
           .returning();
@@ -283,7 +337,7 @@ export function createPostComplaintHandler(deps: OperationsComplaintDeps = {}) {
           metadata: { propertyId: tenant.propertyId, category: created.category, priority: created.priority },
         });
 
-        return { created };
+        return { created, idempotentReplay: false as const };
       });
 
       if ('denied' in txResult && txResult.denied) {
@@ -291,6 +345,21 @@ export function createPostComplaintHandler(deps: OperationsComplaintDeps = {}) {
       }
       if ('conflict' in txResult && txResult.conflict) {
         return res.status(409).json({ error: 'Complaint photo is no longer available. Please upload again.' });
+      }
+      if ('duplicateOpen' in txResult && txResult.duplicateOpen) {
+        return res.status(409).json(
+          buildConflictPayload({
+            error: `An open complaint "${txResult.duplicateOpen.title}" (#${txResult.duplicateOpen.id}) already exists for this resident.`,
+            code: 'DUPLICATE_COMPLAINT',
+            conflictRecord: {
+              entityType: 'COMPLAINT',
+              id: txResult.duplicateOpen.id,
+              label: txResult.duplicateOpen.title,
+              viewUrl: '/dashboard/complaints',
+              status: txResult.duplicateOpen.status,
+            },
+          })
+        );
       }
 
       if (!deps.database) {
@@ -330,8 +399,16 @@ export function createPostComplaintHandler(deps: OperationsComplaintDeps = {}) {
         }
       }
 
-      return res.status(201).json({ complaint: txResult.created });
+      return res.status(txResult.idempotentReplay ? 200 : 201).json({
+        complaint: txResult.created,
+        idempotentReplay: txResult.idempotentReplay,
+      });
     } catch (err) {
+      if (isPgUniqueViolation(err)) {
+        return res.status(409).json(
+          buildConflictPayload({ error: 'Duplicate complaint submission prevented.', code: 'DUPLICATE_COMPLAINT' })
+        );
+      }
       logServerError('operations.complaint_create_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
       return res.status(500).json({ error: 'Failed to log complaint' });
     }
@@ -465,27 +542,64 @@ operationsRouter.post('/complaints/:id/comments', requireAuth, requireRole('OWNE
     if (!existing) return res.status(404).json({ error: 'Complaint not found' });
     if (!canAccessProperty(user, existing.propertyId)) return res.status(403).json({ error: 'Access denied' });
 
-    const [comment] = await db
-      .insert(schema.complaintComments)
-      .values({
-        organizationId: user.organizationId,
-        complaintId,
-        authorUserId: user.id,
-        authorName: user.name,
-        authorRole: user.role,
-        body,
-      })
-      .returning();
+    const { key: idempotencyKey, invalid: invalidIdempotencyKey } = extractRequestIdempotencyKey(
+      req,
+      req.body?.idempotencyKey
+    );
+    if (invalidIdempotencyKey) {
+      return res.status(400).json({ error: 'Idempotency-Key must be between 8 and 128 characters.' });
+    }
 
-    await logAudit({
-      user,
-      action: 'COMPLAINT_COMMENT_ADDED',
-      entityType: 'COMPLAINT',
-      entityId: complaintId,
+    const commentResult = await db.transaction(async (tx) => {
+      await acquireAdvisoryLockIfSupported(tx, 'complaint-comment', complaintId);
+      if (idempotencyKey) {
+        const [replay] = await tx
+          .select()
+          .from(schema.complaintComments)
+          .where(
+            and(
+              eq(schema.complaintComments.organizationId, user.organizationId),
+              eq(schema.complaintComments.idempotencyKey, idempotencyKey)
+            )
+          )
+          .limit(1);
+        if (replay) return { comment: replay, idempotentReplay: true };
+      }
+
+      const [createdComment] = await tx
+        .insert(schema.complaintComments)
+        .values({
+          organizationId: user.organizationId,
+          complaintId,
+          authorUserId: user.id,
+          authorName: user.name,
+          authorRole: user.role,
+          body,
+          idempotencyKey,
+        })
+        .returning();
+      return { comment: createdComment, idempotentReplay: false };
     });
 
-    return res.status(201).json({ comment });
+    if (!commentResult.idempotentReplay) {
+      await logAudit({
+        user,
+        action: 'COMPLAINT_COMMENT_ADDED',
+        entityType: 'COMPLAINT',
+        entityId: complaintId,
+      });
+    }
+
+    return res.status(commentResult.idempotentReplay ? 200 : 201).json({
+      comment: commentResult.comment,
+      idempotentReplay: commentResult.idempotentReplay,
+    });
   } catch (err) {
+    if (isPgUniqueViolation(err)) {
+      return res.status(409).json(
+        buildConflictPayload({ error: 'Duplicate comment prevented.', code: 'DUPLICATE_COMMENT' })
+      );
+    }
     logServerError('operations.complaint_comment_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
     return res.status(500).json({ error: 'Failed to post comment' });
   }
@@ -531,22 +645,89 @@ operationsRouter.post('/notices', requireAuth, requireRole('OWNER', 'MANAGER'), 
     if (!parsed.success) {
       return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid notice' });
     }
+    const { key: idempotencyKey, invalid: invalidIdempotencyKey } = extractRequestIdempotencyKey(
+      req,
+      parsed.data.idempotencyKey
+    );
+    if (invalidIdempotencyKey) {
+      return res.status(400).json({ error: 'Idempotency-Key must be between 8 and 128 characters.' });
+    }
     if (!canAccessNoticeScope(user, parsed.data.propertyId ?? null)) {
       return res.status(403).json({ error: 'Access denied to target property' });
     }
 
-    const [created] = await db
-      .insert(schema.notices)
-      .values({
-        organizationId: user.organizationId,
-        propertyId: parsed.data.propertyId ?? null,
-        title: parsed.data.title,
-        body: parsed.data.body,
-        pinned: parsed.data.pinned,
-        createdByUserId: user.id,
-        createdByName: user.name,
-      })
-      .returning();
+    const noticeTxResult = await db.transaction(async (tx) => {
+      await acquireAdvisoryLockIfSupported(tx, 'org-notice', user.organizationId);
+      if (idempotencyKey) {
+        const [replayNotice] = await tx
+          .select()
+          .from(schema.notices)
+          .where(
+            and(
+              eq(schema.notices.organizationId, user.organizationId),
+              eq(schema.notices.idempotencyKey, idempotencyKey)
+            )
+          )
+          .limit(1);
+        if (replayNotice) return { notice: replayNotice, idempotentReplay: true as const };
+      }
+
+      const recentNotices = await tx
+        .select()
+        .from(schema.notices)
+        .where(
+          and(
+            eq(schema.notices.organizationId, user.organizationId),
+            isNull(schema.notices.archivedAt)
+          )
+        );
+      const cutoffMs = Date.now() - 30_000;
+      const recentDup = recentNotices.find(
+        (n) =>
+          (n.propertyId ?? null) === (parsed.data.propertyId ?? null) &&
+          normalizeComparableText(n.title) === normalizeComparableText(parsed.data.title) &&
+          normalizeComparableText(n.body) === normalizeComparableText(parsed.data.body) &&
+          new Date(n.createdAt).getTime() >= cutoffMs
+      );
+      if (recentDup) {
+        return { duplicateNotice: recentDup };
+      }
+
+      const [inserted] = await tx
+        .insert(schema.notices)
+        .values({
+          organizationId: user.organizationId,
+          propertyId: parsed.data.propertyId ?? null,
+          title: parsed.data.title,
+          body: parsed.data.body,
+          pinned: parsed.data.pinned,
+          createdByUserId: user.id,
+          createdByName: user.name,
+          idempotencyKey,
+        })
+        .returning();
+      return { notice: inserted, idempotentReplay: false as const };
+    });
+
+    if ('duplicateNotice' in noticeTxResult && noticeTxResult.duplicateNotice) {
+      return res.status(409).json(
+        buildConflictPayload({
+          error: `Notice "${noticeTxResult.duplicateNotice.title}" was just published moments ago.`,
+          code: 'DUPLICATE_NOTICE',
+          conflictRecord: {
+            entityType: 'NOTICE',
+            id: noticeTxResult.duplicateNotice.id,
+            label: noticeTxResult.duplicateNotice.title,
+            viewUrl: '/dashboard/notices',
+          },
+        })
+      );
+    }
+
+    const created = noticeTxResult.notice;
+    if (noticeTxResult.idempotentReplay) {
+      return res.status(200).json({ notice: created, idempotentReplay: true });
+    }
 
     await logAudit({
       user,
@@ -592,6 +773,11 @@ operationsRouter.post('/notices', requireAuth, requireRole('OWNER', 'MANAGER'), 
 
     return res.status(201).json({ notice: created });
   } catch (err) {
+    if (isPgUniqueViolation(err)) {
+      return res.status(409).json(
+        buildConflictPayload({ error: 'Duplicate notice submission prevented.', code: 'DUPLICATE_NOTICE' })
+      );
+    }
     logServerError('operations.notice_create_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
     return res.status(500).json({ error: 'Failed to publish notice' });
   }
@@ -1098,11 +1284,13 @@ export function createPostExpenseHandler(deps: OperationsPostExpenseDeps = {}) {
         return res.status(403).json({ error: 'Access denied to this property' });
       }
 
+      const { key: expenseIdempotencyKey } = extractRequestIdempotencyKey(req, parsed.data.idempotencyKey);
       const result = await createExpense(
         {
           actor: user,
           expense: parsed.data,
-          idempotencyKey: parsed.data.idempotencyKey,
+          idempotencyKey: expenseIdempotencyKey ?? parsed.data.idempotencyKey,
+          confirmDuplicate: parsed.data.confirmDuplicate,
         },
         database
       );
@@ -1117,6 +1305,34 @@ export function createPostExpenseHandler(deps: OperationsPostExpenseDeps = {}) {
       if (result.kind === 'idempotency-conflict') {
         return res.status(409).json({ error: 'This expense request key was already used with different details.' });
       }
+      if (result.kind === 'reference-duplicate') {
+        return res.status(409).json(
+          buildConflictPayload({
+            error: `An expense with bill/transaction reference "${result.existingExpense.reference}" (₹${result.existingExpense.amount}) already exists.`,
+            code: 'DUPLICATE_EXPENSE_REFERENCE',
+            conflictRecord: {
+              entityType: 'EXPENSE',
+              id: result.existingExpense.id,
+              label: `${result.existingExpense.category} · ₹${result.existingExpense.amount} (${result.existingExpense.expenseDate})`,
+              viewUrl: '/dashboard/expenses',
+            },
+          })
+        );
+      }
+      if (result.kind === 'recent-duplicate') {
+        return res.status(409).json(
+          buildConflictPayload({
+            error: `An identical expense of ₹${result.existingExpense.amount} on ${result.existingExpense.expenseDate} was recorded moments ago.`,
+            code: 'DUPLICATE_EXPENSE_RECENT',
+            conflictRecord: {
+              entityType: 'EXPENSE',
+              id: result.existingExpense.id,
+              label: `${result.existingExpense.category} · ₹${result.existingExpense.amount}`,
+              viewUrl: '/dashboard/expenses',
+            },
+          })
+        );
+      }
 
       const expense = result.expense;
       return res.status(result.kind === 'created' ? 201 : 200).json({
@@ -1129,6 +1345,7 @@ export function createPostExpenseHandler(deps: OperationsPostExpenseDeps = {}) {
           expenseDate: expense.expenseDate,
           vendor: expense.vendor,
           note: expense.note,
+          reference: expense.reference ?? '',
           recordedByUserId: expense.recordedByUserId,
           createdAt: expense.createdAt,
           updatedAt: expense.updatedAt,
@@ -1673,6 +1890,7 @@ operationsRouter.post('/staff', requireAuth, requireRole('OWNER'),  async (req: 
       }
     }
 
+    const { key: inviteIdempotencyKey } = extractRequestIdempotencyKey(req, (req.body as { idempotencyKey?: string } | undefined)?.idempotencyKey);
     const created = await createInvitation({
       organizationId: user.organizationId,
       createdByUserId: user.id,
@@ -1683,6 +1901,7 @@ operationsRouter.post('/staff', requireAuth, requireRole('OWNER'),  async (req: 
       phone: parsed.data.phone?.replace(/\D/g, '').slice(-10) || null,
       role: 'MANAGER',
       assignedPropertyIds,
+      idempotencyKey: inviteIdempotencyKey,
     });
 
     try {

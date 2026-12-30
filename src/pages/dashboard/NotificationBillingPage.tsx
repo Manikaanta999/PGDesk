@@ -151,8 +151,14 @@ export function NotificationBillingPage() {
   const [campaignAvailableBalance,setCampaignAvailableBalance]=useState('0');
   const [rechargeAmount, setRechargeAmount] = useState('500.00');
   const [recharging, setRecharging] = useState(false);
+  const [reconcilingOrderId, setReconcilingOrderId] = useState<number | null>(null);
   const [rechargeError, setRechargeError] = useState<string|null>(null);
   const rechargeKey = useRef<string|null>(null);
+  const rechargeInFlightRef = useRef(false);
+  const reconcileInFlightRef = useRef<number | null>(null);
+  const previewInFlightRef = useRef(false);
+  const previewKeyRef = useRef<string | null>(null);
+  const confirmInFlightRef = useRef(false);
   const [campaignPreview,setCampaignPreview]=useState<CampaignPreview|null>(null);
   const [campaignBusy,setCampaignBusy]=useState(false);
   const [campaignConfirmed,setCampaignConfirmed]=useState(false);
@@ -198,8 +204,10 @@ export function NotificationBillingPage() {
   }, [reload]);
 
   const startRecharge = async () => {
+    if (recharging || rechargeInFlightRef.current) return;
     const normalized=rechargeAmount.trim();
     if(!/^\d+(?:\.\d{1,2})?$/.test(normalized)||Number(normalized)<=0||!Number.isSafeInteger(Math.round(Number(normalized)*100))){setRechargeError('Enter a positive recharge amount with up to two decimal places.');return;}
+    rechargeInFlightRef.current = true;
     setRecharging(true);setRechargeError(null);
     try {
       const [whole,fraction='']=normalized.split('.');const amountPaise=(BigInt(whole)*100n+BigInt(fraction.padEnd(2,'0'))).toString();
@@ -218,13 +226,13 @@ export function NotificationBillingPage() {
       registerRazorpayPaymentFailure(checkoutInstance,()=>{checkoutFinished=true;setRechargeError('Razorpay reported that this payment did not complete. If you were charged, check recharge status before retrying.');setReload(value=>value+1);});
       rechargeKey.current=null;checkoutInstance.open();
     }catch(caught){setRechargeError(caught instanceof Error?caught.message:'Recharge checkout could not be started.');}
-    finally{setRecharging(false);}
+    finally{rechargeInFlightRef.current=false;setRecharging(false);}
   };
 
-  const reconcileRecharge=async(id:number)=>{setRechargeError(null);try{await apiFetch(`/api/notification-wallet/recharges/${id}/reconcile`,{method:'POST'});setReload(value=>value+1);}catch(caught){setRechargeError(caught instanceof Error?caught.message:'Recharge status remains unresolved.');}};
+  const reconcileRecharge=async(id:number)=>{if(reconcileInFlightRef.current===id||reconcilingOrderId===id)return;reconcileInFlightRef.current=id;setReconcilingOrderId(id);setRechargeError(null);try{await apiFetch(`/api/notification-wallet/recharges/${id}/reconcile`,{method:'POST'});setReload(value=>value+1);}catch(caught){setRechargeError(caught instanceof Error?caught.message:'Recharge status remains unresolved.');}finally{reconcileInFlightRef.current=null;setReconcilingOrderId(null);}};
 
-  const previewCampaign=async()=>{setCampaignBusy(true);setCampaignPreview(null);setCampaignConfirmed(false);setCampaignDispatchNote(null);setError(null);try{const result=await apiFetch<CampaignPreview>('/api/notification-campaigns/rent-reminders/preview',{method:'POST',headers:{'Idempotency-Key':crypto.randomUUID()},body:JSON.stringify({channel:'WHATSAPP'})});setCampaignPreview(result);}catch(caught){setError(caught instanceof Error?caught.message:'Campaign preview is unavailable.');}finally{setCampaignBusy(false);}};
-  const confirmCampaign=async()=>{if(!campaignPreview)return;setCampaignBusy(true);setError(null);try{const result=await apiFetch<{dispatchSummary?:{processedCount?:number;sentCount?:number;failedCount?:number;skippedCount?:number}}>(`/api/notification-campaigns/rent-reminders/${campaignPreview.campaign.id}/confirm`,{method:'POST',body:JSON.stringify({recipientSnapshotHash:campaignPreview.campaign.recipientSnapshotHash})});setCampaignConfirmed(true);const s=result?.dispatchSummary;setCampaignDispatchNote(s?`Dispatched: ${s.sentCount??0} sent, ${s.failedCount??0} failed, ${s.skippedCount??0} skipped.`:null);setReload(value=>value+1);}catch(caught){setError(caught instanceof Error?caught.message:'Campaign could not be confirmed. Refresh the preview before trying again.');}finally{setCampaignBusy(false);}};
+  const previewCampaign=async()=>{if(campaignBusy||previewInFlightRef.current)return;previewInFlightRef.current=true;const key=previewKeyRef.current??crypto.randomUUID();previewKeyRef.current=key;setCampaignBusy(true);setCampaignPreview(null);setCampaignConfirmed(false);setCampaignDispatchNote(null);setError(null);try{const result=await apiFetch<CampaignPreview>('/api/notification-campaigns/rent-reminders/preview',{method:'POST',headers:{'Idempotency-Key':key},body:JSON.stringify({channel:'WHATSAPP'})});previewKeyRef.current=null;setCampaignPreview(result);}catch(caught){setError(caught instanceof Error?caught.message:'Campaign preview is unavailable.');}finally{previewInFlightRef.current=false;setCampaignBusy(false);}};
+  const confirmCampaign=async()=>{if(!campaignPreview||campaignBusy||confirmInFlightRef.current)return;confirmInFlightRef.current=true;setCampaignBusy(true);setError(null);try{const result=await apiFetch<{dispatchSummary?:{processedCount?:number;sentCount?:number;failedCount?:number;skippedCount?:number}}>(`/api/notification-campaigns/rent-reminders/${campaignPreview.campaign.id}/confirm`,{method:'POST',body:JSON.stringify({recipientSnapshotHash:campaignPreview.campaign.recipientSnapshotHash})});setCampaignConfirmed(true);const s=result?.dispatchSummary;setCampaignDispatchNote(s?`Dispatched: ${s.sentCount??0} sent, ${s.failedCount??0} failed, ${s.skippedCount??0} skipped.`:null);setReload(value=>value+1);}catch(caught){setError(caught instanceof Error?caught.message:'Campaign could not be confirmed. Refresh the preview before trying again.');}finally{confirmInFlightRef.current=false;setCampaignBusy(false);}};
 
   const requestEstimate = async () => {
     setEstimating(true);
@@ -636,8 +644,8 @@ export function NotificationBillingPage() {
                   <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300">
                     <span>{row.status.replaceAll('_', ' ')} · {row.walletTransactionId ? `Transaction #${row.walletTransactionId}` : '—'}</span>
                     {['INITIATION_UNKNOWN', 'PENDING', 'REFUND_UNKNOWN'].includes(row.status) && (
-                      <button type="button" onClick={() => void reconcileRecharge(row.id)} className="pg-btn-secondary px-2.5 py-1 text-xs">
-                        Check status
+                      <button type="button" disabled={reconcilingOrderId === row.id} onClick={() => void reconcileRecharge(row.id)} className="pg-btn-secondary px-2.5 py-1 text-xs disabled:opacity-60">
+                        {reconcilingOrderId === row.id ? 'Checking...' : 'Check status'}
                       </button>
                     )}
                   </div>
@@ -667,8 +675,8 @@ export function NotificationBillingPage() {
                     <td className="p-2.5 text-slate-600 dark:text-slate-300">{row.walletTransactionId ? `Transaction #${row.walletTransactionId}` : '—'}</td>
                     <td className="p-2.5">
                       {['INITIATION_UNKNOWN', 'PENDING', 'REFUND_UNKNOWN'].includes(row.status) && (
-                        <button type="button" onClick={() => void reconcileRecharge(row.id)} className="pg-btn-secondary px-3 py-1.5 text-xs">
-                          Check status
+                        <button type="button" disabled={reconcilingOrderId === row.id} onClick={() => void reconcileRecharge(row.id)} className="pg-btn-secondary px-3 py-1.5 text-xs disabled:opacity-60">
+                          {reconcilingOrderId === row.id ? 'Checking...' : 'Check status'}
                         </button>
                       )}
                     </td>

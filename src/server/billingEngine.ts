@@ -187,18 +187,66 @@ export async function runBillingCycleForOrg(
   if (overdueUpdates.length > 0) {
     await db.transaction(async (tx) => {
       const now = new Date();
-      for (const patch of overdueUpdates) {
-        await tx
-          .update(schema.invoices)
-          .set({
-            status: patch.status,
-            paidAmount: patch.paidAmount,
-            items: patch.items,
-            amount: patch.amount,
-            updatedAt: now,
-          })
-          .where(eq(schema.invoices.id, patch.id));
-        updatedOverdueCount += 1;
+      for (const candidate of overdueUpdates) {
+        const [lockedInv] = await tx
+          .select()
+          .from(schema.invoices)
+          .where(eq(schema.invoices.id, candidate.id))
+          .for('update')
+          .limit(1);
+        if (!lockedInv) continue;
+
+        const property = propMap.get(lockedInv.propertyId);
+        if (!property?.logbookActivatedAt || lockedInv.createdAt < property.logbookActivatedAt) continue;
+
+        const lockedPayments = await tx
+          .select()
+          .from(schema.payments)
+          .where(
+            and(
+              eq(schema.payments.invoiceId, lockedInv.id),
+              eq(schema.payments.organizationId, org.id),
+              eq(schema.payments.approvalStatus, 'APPROVED')
+            )
+          );
+        const currentRec = reconcileInvoiceWithPayments(lockedInv, lockedPayments, asOfDate);
+        const liveItems = [...lockedInv.items];
+        let liveAmount = lockedInv.amount;
+        if (applyLateFees && currentRec.status === 'OVERDUE' && !liveItems.some((it) => it.type === 'LATE_FEE')) {
+          const fee = computeLateFee({
+            dueDate: lockedInv.dueDate,
+            asOfDate,
+            graceDays: org.graceDays,
+            lateFeePerDay: org.lateFeePerDay,
+            balanceDue: currentRec.balanceDue,
+          });
+          if (fee > 0) {
+            liveItems.push({ label: 'Late Payment Fee', type: 'LATE_FEE', amount: fee });
+            liveAmount += fee;
+          }
+        }
+        const liveFinal =
+          liveAmount !== lockedInv.amount
+            ? reconcileInvoiceWithPayments({ amount: liveAmount, dueDate: lockedInv.dueDate }, lockedPayments, asOfDate)
+            : currentRec;
+
+        if (
+          liveFinal.status !== lockedInv.status ||
+          liveFinal.paidAmount !== lockedInv.paidAmount ||
+          liveAmount !== lockedInv.amount
+        ) {
+          await tx
+            .update(schema.invoices)
+            .set({
+              status: liveFinal.status,
+              paidAmount: liveFinal.paidAmount,
+              items: liveItems,
+              amount: liveAmount,
+              updatedAt: now,
+            })
+            .where(eq(schema.invoices.id, lockedInv.id));
+          updatedOverdueCount += 1;
+        }
       }
     });
   }

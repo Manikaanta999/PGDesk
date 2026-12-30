@@ -36,6 +36,7 @@ import { AboutPgMantraContent } from '../../components/about/AboutPgMantraConten
 import { PgMantraaLogo } from '../../components/brand/PgMantraaLogo';
 import { AccessibleModal } from '../../components/ui/AccessibleModal';
 import { AuthorizedImage } from '../../components/ui/AuthorizedImage';
+import { DuplicateConflictBanner } from '../../components/ui/DuplicateConflictBanner';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { ErrorRetryCard } from '../../components/ui/ErrorRetryCard';
 import { LanguageSwitcher } from '../../components/ui/LanguageSwitcher';
@@ -45,6 +46,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { useToast } from '../../context/ToastContext';
 import { ApiError, apiFetch, downloadAuthorizedFile } from '../../lib/api';
+import { type DuplicateConflictInfo, parseDuplicateConflict, useSubmissionLock } from '../../lib/duplicateProtection';
 import {
   formatDateIN,
   formatIndianPhone,
@@ -135,10 +137,11 @@ export function TenantPortalPage() {
   const [plannedLeaveDate, setPlannedLeaveDate] = useState('');
   const [moveOutReason, setMoveOutReason] = useState('Course / Job relocation');
   const [moveOutNotes, setMoveOutNotes] = useState('');
-  const [submittingMoveOut, setSubmittingMoveOut] = useState(false);
+  const [moveOutConflict, setMoveOutConflict] = useState<DuplicateConflictInfo | null>(null);
+  const moveOutLock = useSubmissionLock('moveout');
+  const contactLock = useSubmissionLock('tenant-contact');
 
   const [contactForm, setContactForm] = useState({ name: '', phone: '' });
-  const [savingContact, setSavingContact] = useState(false);
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
@@ -191,45 +194,53 @@ export function TenantPortalPage() {
     loadOverview();
   }, [loadOverview]);
 
+  const submittingMoveOut = moveOutLock.submitting;
+  const savingContact = contactLock.submitting;
+
   const handleSaveUnassignedContact = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSavingContact(true);
-    try {
-      await apiFetch('/api/tenant/profile', {
-        method: 'PATCH',
-        body: JSON.stringify({ name: contactForm.name, phone: contactForm.phone }),
-      });
-      showToast('Contact details updated');
-      await loadOverview();
-    } catch (err: any) {
-      showToast(err.message || 'Could not update contact details', 'error');
-    } finally {
-      setSavingContact(false);
-    }
+    await contactLock.runLocked(async () => {
+      try {
+        await apiFetch('/api/tenant/profile', {
+          method: 'PATCH',
+          body: JSON.stringify({ name: contactForm.name, phone: contactForm.phone }),
+        });
+        showToast('Contact details updated');
+        await loadOverview();
+      } catch (err: any) {
+        showToast(err.message || 'Could not update contact details', 'error');
+      }
+    });
   };
 
   const handleRequestMoveOut = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSubmittingMoveOut(true);
-    try {
-      const res = await apiFetch<{ message?: string }>('/api/tenant/move-out-request', {
-        method: 'POST',
-        body: JSON.stringify({
-          requestedLeaveDate: plannedLeaveDate,
-          reason: moveOutReason,
-          notes: moveOutNotes,
-        }),
-      });
-      showToast(res.message || 'Move-out request submitted for owner review');
-      setShowMoveOutModal(false);
-      setPlannedLeaveDate('');
-      setMoveOutNotes('');
-      await loadOverview();
-    } catch (err: any) {
-      showToast(err.message || 'Could not submit move-out request', 'error');
-    } finally {
-      setSubmittingMoveOut(false);
-    }
+    await moveOutLock.runLocked(async (idempotencyKey) => {
+      setMoveOutConflict(null);
+      try {
+        const res = await apiFetch<{ message?: string }>('/api/tenant/move-out-request', {
+          method: 'POST',
+          body: JSON.stringify({
+            requestedLeaveDate: plannedLeaveDate,
+            reason: moveOutReason,
+            notes: moveOutNotes,
+            idempotencyKey,
+          }),
+        });
+        showToast(res.message || 'Move-out request submitted for owner review');
+        setShowMoveOutModal(false);
+        setPlannedLeaveDate('');
+        setMoveOutNotes('');
+        await loadOverview();
+      } catch (err: any) {
+        const parsed = parseDuplicateConflict(err);
+        if (parsed) {
+          setMoveOutConflict(parsed);
+        } else {
+          showToast(err.message || 'Could not submit move-out request', 'error');
+        }
+      }
+    });
   };
 
   const handleSignOut = async () => {
@@ -1745,6 +1756,18 @@ export function TenantPortalPage() {
                 />
               </div>
             </div>
+            {moveOutConflict && (
+              <div className="mt-4">
+                <DuplicateConflictBanner
+                  conflict={moveOutConflict}
+                  onViewExisting={() => setShowMoveOutModal(false)}
+                  onCancel={() => {
+                    setMoveOutConflict(null);
+                    setShowMoveOutModal(false);
+                  }}
+                />
+              </div>
+            )}
             <div className="mt-6 flex justify-end gap-2">
               <button
                 type="button"

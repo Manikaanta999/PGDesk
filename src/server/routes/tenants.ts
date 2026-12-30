@@ -45,12 +45,26 @@ import {
 import { enqueueOutboxNotificationSafe } from '../transactionalOutbox.ts';
 import { processNotificationOutbox } from '../notifications.ts';
 import { logServerError } from '../safeLogger.ts';
+import { findOrgPaymentConflict } from '../paymentDeduplication.ts';
+import {
+  acquireAdvisoryLockIfSupported,
+  buildConflictPayload,
+  extractRequestIdempotencyKey,
+  isPgUniqueViolation,
+  normalizeComparableText,
+  normalizePhone10,
+  type DuplicateConflictRecord,
+} from '../utils/duplicatePrevention.ts';
 
 class AdmissionHttpError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  code?: string;
+  conflictRecord?: DuplicateConflictRecord;
+  constructor(status: number, message: string, code?: string, conflictRecord?: DuplicateConflictRecord) {
     super(message);
     this.status = status;
+    this.code = code;
+    this.conflictRecord = conflictRecord;
   }
 }
 
@@ -459,8 +473,41 @@ export function createAdmitTenantHandler(deps: HistoricalStayHandlersDeps = {}) 
       if (bed.status === 'OCCUPIED' || bed.status === 'MAINTENANCE') {
         throw new AdmissionHttpError(
           409,
-          `Bed ${bed.bedLabel} is currently ${bed.status} and cannot be assigned.`
+          `Bed ${bed.bedLabel} is currently ${bed.status} and cannot be assigned.`,
+          'BED_UNAVAILABLE',
+          { entityType: 'BED', id: bed.id, label: bed.bedLabel, viewUrl: `/dashboard/properties?propertyId=${data.propertyId}` }
         );
+      }
+
+      if (cleanPhone.length >= 10 && typeof (tx as { execute?: unknown }).execute === 'function') {
+        await acquireAdvisoryLockIfSupported(tx, `tenant-phone:${data.propertyId}`, cleanPhone);
+        const dupPhoneRows = await tx
+          .select({ id: schema.tenants.id, name: schema.tenants.name, status: schema.tenants.status, phone: schema.tenants.phone })
+          .from(schema.tenants)
+          .where(
+            and(
+              eq(schema.tenants.propertyId, data.propertyId),
+              eq(schema.tenants.organizationId, user.organizationId),
+              isNull(schema.tenants.deletedAt),
+              inArray(schema.tenants.status, ['ACTIVE', 'NOTICE'])
+            )
+          );
+        const dupPhoneTenant = dupPhoneRows.find((t) => normalizePhone10(t.phone) === cleanPhone);
+        if (dupPhoneTenant) {
+          throw new AdmissionHttpError(
+            409,
+            `An existing student (${dupPhoneTenant.name}) with this mobile number was found in this hostel. Review the existing record before creating another.`,
+            'DUPLICATE_STUDENT_PHONE',
+            {
+              entityType: 'TENANT',
+              id: dupPhoneTenant.id,
+              label: `${dupPhoneTenant.name} (${cleanPhone})`,
+              viewUrl: `/dashboard/tenants/${dupPhoneTenant.id}`,
+              editUrl: `/dashboard/tenants/${dupPhoneTenant.id}`,
+              status: dupPhoneTenant.status,
+            }
+          );
+        }
       }
 
       const now = new Date();
@@ -488,6 +535,7 @@ export function createAdmitTenantHandler(deps: HistoricalStayHandlersDeps = {}) 
           monthlyRent: data.monthlyRent,
           securityDeposit: data.securityDeposit,
           depositStatus: 'HELD',
+          idempotencyKey: data.idempotencyKey,
           whatsappNotificationConsent: enableWhatsapp,
           whatsappNotificationConsentAt: enableWhatsapp ? now : null,
           whatsappNotificationOptOutAt: null,
@@ -725,10 +773,32 @@ export function createAdmitTenantHandler(deps: HistoricalStayHandlersDeps = {}) 
     });
   } catch (err: any) {
     if (err instanceof AdmissionHttpError) {
-      return res.status(err.status).json({ error: err.message });
+      return res.status(err.status).json(
+        buildConflictPayload({
+          error: err.message,
+          code: err.code || 'ADMISSION_CONFLICT',
+          conflictRecord: err.conflictRecord,
+        })
+      );
     }
-    if (err?.code === '23505' || err?.cause?.code === '23505') {
-      return res.status(409).json({ error: 'Duplicate submission detected.' });
+    if (isPgUniqueViolation(err, 'tenants_active_property_phone_unique_idx')) {
+      return res.status(409).json(
+        buildConflictPayload({
+          error: 'An existing active student with this mobile number was found in this hostel.',
+          code: 'DUPLICATE_STUDENT_PHONE',
+        })
+      );
+    }
+    if (isPgUniqueViolation(err, 'tenants_active_bed_idx')) {
+      return res.status(409).json(
+        buildConflictPayload({
+          error: 'This bed is already assigned to an active student.',
+          code: 'BED_ALREADY_OCCUPIED',
+        })
+      );
+    }
+    if (isPgUniqueViolation(err)) {
+      return res.status(409).json(buildConflictPayload({ error: 'Duplicate submission detected.', code: 'DUPLICATE_SUBMISSION' }));
     }
     logServerError('tenants.create_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
     return res.status(500).json({ error: 'Failed to onboard tenant' });
@@ -764,8 +834,32 @@ export function createHistoricalStayHandlers(deps: HistoricalStayHandlersDeps = 
       if (!canAccessProperty(user, d.propertyId)) {
         return res.status(403).json({ error: 'Access denied to this property' });
       }
+      const { key: idempotencyKey, invalid: invalidIdempotencyKey } = extractRequestIdempotencyKey(
+        req,
+        req.body?.idempotencyKey
+      );
+      if (invalidIdempotencyKey) {
+        return res.status(400).json({ error: 'Idempotency-Key must be between 8 and 128 characters.' });
+      }
 
       const result = await database.transaction(async (tx) => {
+        await acquireAdvisoryLockIfSupported(tx, 'org-historical-stay', user.organizationId);
+        if (idempotencyKey) {
+          const [replayTenant] = await tx
+            .select()
+            .from(schema.tenants)
+            .where(
+              and(
+                eq(schema.tenants.organizationId, user.organizationId),
+                eq(schema.tenants.idempotencyKey, idempotencyKey)
+              )
+            )
+            .limit(1);
+          if (replayTenant) {
+            return { tenant: replayTenant, invoice: null, payments: [], idempotentReplay: true };
+          }
+        }
+
         const [property] = await tx
           .select()
           .from(schema.properties)
@@ -779,6 +873,71 @@ export function createHistoricalStayHandlers(deps: HistoricalStayHandlersDeps = 
           .limit(1);
         if (!property) {
           throw new AdmissionHttpError(404, 'Hostel property not found.');
+        }
+
+        if (typeof (tx as { execute?: unknown }).execute === 'function') {
+          const cleanHistPhone = normalizePhone10(d.phone);
+          const existingHist = await tx
+            .select({
+              id: schema.tenants.id,
+              name: schema.tenants.name,
+              phone: schema.tenants.phone,
+              joinDate: schema.tenants.joinDate,
+              leaveDate: schema.tenants.leaveDate,
+            })
+            .from(schema.tenants)
+            .where(
+              and(
+                eq(schema.tenants.organizationId, user.organizationId),
+                eq(schema.tenants.propertyId, d.propertyId),
+                eq(schema.tenants.recordSource, 'HISTORICAL_IMPORT'),
+                isNull(schema.tenants.deletedAt)
+              )
+            );
+          const dupHist = existingHist.find(
+            (h) =>
+              normalizeComparableText(h.name) === normalizeComparableText(d.name) &&
+              h.joinDate === d.joinDate &&
+              (h.leaveDate ?? '') === d.leaveDate &&
+              (!cleanHistPhone || normalizePhone10(h.phone) === cleanHistPhone)
+          );
+          if (dupHist) {
+            throw new AdmissionHttpError(
+              409,
+              `Previous stay for "${dupHist.name}" (${dupHist.joinDate} to ${dupHist.leaveDate}) has already been recorded.`,
+              'DUPLICATE_HISTORICAL_STAY',
+              {
+                entityType: 'TENANT',
+                id: dupHist.id,
+                label: dupHist.name,
+                viewUrl: `/dashboard/tenants/${dupHist.id}`,
+                editUrl: `/dashboard/tenants/${dupHist.id}`,
+              }
+            );
+          }
+
+          for (const paymentEntry of d.historicalPayments) {
+            if (paymentEntry.method !== 'CASH' && paymentEntry.reference?.trim()) {
+              await acquireAdvisoryLockIfSupported(
+                tx,
+                `payref:${user.organizationId}`,
+                paymentEntry.reference.trim().toLowerCase()
+              );
+              const payConflict = await findOrgPaymentConflict(tx, {
+                organizationId: user.organizationId,
+                method: paymentEntry.method,
+                reference: paymentEntry.reference,
+                approvalStatuses: ['PENDING_APPROVAL', 'APPROVED'],
+              });
+              if (payConflict?.conflict === 'reference') {
+                throw new AdmissionHttpError(
+                  409,
+                  `Payment reference "${paymentEntry.reference}" is already recorded on an active payment in your organization.`,
+                  'DUPLICATE_PAYMENT_REFERENCE'
+                );
+              }
+            }
+          }
         }
 
         const tenantValues = buildHistoricalTenantValues({
@@ -796,7 +955,10 @@ export function createHistoricalStayHandlers(deps: HistoricalStayHandlersDeps = 
           historicalPaymentNotes: d.historicalPaymentNotes,
         });
 
-        const [createdTenant] = await tx.insert(schema.tenants).values(tenantValues).returning();
+        const [createdTenant] = await tx
+          .insert(schema.tenants)
+          .values({ ...tenantValues, idempotencyKey })
+          .returning();
 
         let createdInvoice: typeof schema.invoices.$inferSelect | null = null;
         const createdPayments: Array<typeof schema.payments.$inferSelect> = [];
@@ -880,13 +1042,27 @@ export function createHistoricalStayHandlers(deps: HistoricalStayHandlersDeps = 
           },
         });
 
-        return { tenant: createdTenant, invoice: createdInvoice, payments: createdPayments };
+        return { tenant: createdTenant, invoice: createdInvoice, payments: createdPayments, idempotentReplay: false };
       });
 
-      return res.status(201).json(result);
+      return res.status(result.idempotentReplay ? 200 : 201).json(result);
     } catch (err) {
       if (err instanceof AdmissionHttpError) {
-        return res.status(err.status).json({ error: err.message });
+        return res.status(err.status).json(
+          buildConflictPayload({
+            error: err.message,
+            code: err.code || 'HISTORICAL_STAY_CONFLICT',
+            conflictRecord: err.conflictRecord,
+          })
+        );
+      }
+      if (isPgUniqueViolation(err)) {
+        return res.status(409).json(
+          buildConflictPayload({
+            error: 'Duplicate historical stay or invoice detected.',
+            code: 'DUPLICATE_HISTORICAL_STAY',
+          })
+        );
       }
       logServerError('tenants.create_historical_failed', err, {
         req,
@@ -1452,6 +1628,44 @@ export function createUpdateTenantHandler(deps: { database?: typeof db } = {}) {
             409,
             'Unlink the student portal account before changing their email address.'
           );
+        }
+
+        const normNextPhone10 = normalizePhone10(nextPhone);
+        if (
+          normNextPhone10.length >= 10 &&
+          (lockedTenant.status === 'ACTIVE' || lockedTenant.status === 'NOTICE') &&
+          typeof (tx as { execute?: unknown }).execute === 'function'
+        ) {
+          await acquireAdvisoryLockIfSupported(tx, `tenant-phone:${lockedTenant.propertyId}`, normNextPhone10);
+          const samePropActive = await tx
+            .select({ id: schema.tenants.id, name: schema.tenants.name, phone: schema.tenants.phone, status: schema.tenants.status })
+            .from(schema.tenants)
+            .where(
+              and(
+                eq(schema.tenants.propertyId, lockedTenant.propertyId),
+                eq(schema.tenants.organizationId, lockedTenant.organizationId),
+                isNull(schema.tenants.deletedAt),
+                inArray(schema.tenants.status, ['ACTIVE', 'NOTICE'])
+              )
+            );
+          const dupPhoneOther = samePropActive.find(
+            (other) => other.id !== lockedTenant.id && normalizePhone10(other.phone) === normNextPhone10
+          );
+          if (dupPhoneOther) {
+            throw new AdmissionHttpError(
+              409,
+              `Another active resident (${dupPhoneOther.name}) already uses mobile number ${normNextPhone10} in this hostel.`,
+              'DUPLICATE_STUDENT_PHONE',
+              {
+                entityType: 'TENANT',
+                id: dupPhoneOther.id,
+                label: dupPhoneOther.name,
+                viewUrl: `/dashboard/tenants/${dupPhoneOther.id}`,
+                editUrl: `/dashboard/tenants/${dupPhoneOther.id}`,
+                status: dupPhoneOther.status,
+              }
+            );
+          }
         }
 
         return tx

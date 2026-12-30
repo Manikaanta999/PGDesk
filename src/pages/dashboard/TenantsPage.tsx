@@ -1,6 +1,6 @@
 import { Select } from '../../components/ui/Select';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ColumnDef } from '@tanstack/react-table';
 import { Check, Copy, Download, History, Link2, MessageCircle, Pencil, Plus, Search, Upload, X } from 'lucide-react';
 import { AddHistoricalStayModal, type HistoricalPropertyOption } from '../../components/tenants/AddHistoricalStayModal';
@@ -8,7 +8,13 @@ import { SendManualWhatsappModal, type ManualWhatsappTarget } from '../../compon
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { AccessibleModal } from '../../components/ui/AccessibleModal';
 import { DataTable } from '../../components/ui/DataTable';
+import { DuplicateConflictBanner } from '../../components/ui/DuplicateConflictBanner';
 import { ErrorRetryCard } from '../../components/ui/ErrorRetryCard';
+import {
+  normalizeFrontendPhone10,
+  parseDuplicateConflict,
+  type DuplicateConflictInfo,
+} from '../../lib/duplicateProtection';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { useToast } from '../../context/ToastContext';
@@ -131,6 +137,9 @@ export function TenantsPage() {
   const [vacantRoomsOnly, setVacantRoomsOnly] = useState(true);
   const [uploadingId, setUploadingId] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const onboardSubmitRef = useRef(false);
+  const [admissionConflict, setAdmissionConflict] = useState<DuplicateConflictInfo | null>(null);
+  const navigate = useNavigate();
   const [inviteBusyId, setInviteBusyId] = useState<number | null>(null);
   const [inviteModalData, setInviteModalData] = useState<{ tenantName: string; email: string; url?: string; message: string } | null>(null);
   const [admissionIdempotencyKey, setAdmissionIdempotencyKey] = useState(() =>
@@ -342,7 +351,7 @@ export function TenantsPage() {
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
+    if (!file || uploadingId) return;
     setUploadingId(true);
     try {
       const uploaded = await uploadFileWithProgress({
@@ -372,11 +381,36 @@ export function TenantsPage() {
   );
 
   const handleOnboardSubmit = async () => {
-    if (submitting) return;
+    if (submitting || onboardSubmitRef.current) return;
     if (form.monthlyRent < 1000) {
       showToast('Monthly rent must be at least ₹1,000', 'error');
       return;
     }
+    const cleanPhone10 = normalizeFrontendPhone10(form.phone);
+    const dupLocalTenant = tenants.find(
+      (t) =>
+        t.propertyId === form.propertyId &&
+        (t.status === 'ACTIVE' || t.status === 'NOTICE') &&
+        cleanPhone10.length >= 10 &&
+        normalizeFrontendPhone10(t.phone) === cleanPhone10
+    );
+    if (dupLocalTenant) {
+      setAdmissionConflict({
+        message: `An existing student (${dupLocalTenant.name}) with phone ${cleanPhone10} was found in this hostel. Please review the existing record before creating another.`,
+        code: 'DUPLICATE_STUDENT_PHONE',
+        conflictRecord: {
+          entityType: 'TENANT',
+          id: dupLocalTenant.id,
+          label: `${dupLocalTenant.name} (${cleanPhone10})`,
+          viewUrl: `/dashboard/tenants/${dupLocalTenant.id}`,
+          editUrl: `/dashboard/tenants/${dupLocalTenant.id}`,
+          status: dupLocalTenant.status,
+        },
+      });
+      return;
+    }
+    onboardSubmitRef.current = true;
+    setAdmissionConflict(null);
     setSubmitting(true);
     try {
       const onboardedName = form.name;
@@ -439,8 +473,14 @@ export function TenantsPage() {
       const fresh = await apiFetch<{ tenants: TenantRow[] }>('/api/tenants?pageSize=100');
       setTenants(fresh.tenants);
     } catch (err: any) {
-      showToast(err.message || 'Onboarding failed — check required fields', 'error');
+      const conflict = parseDuplicateConflict(err);
+      if (conflict) {
+        setAdmissionConflict(conflict);
+      } else {
+        showToast(err.message || 'Onboarding failed — check required fields', 'error');
+      }
     } finally {
+      onboardSubmitRef.current = false;
       setSubmitting(false);
     }
   };
@@ -1025,10 +1065,10 @@ export function TenantsPage() {
                 <div className="sm:col-span-2">
                   <label className="block text-xs font-medium">Upload ID Scan (Optional, max 5 MB)</label>
                   <div className="mt-1 flex items-center gap-3">
-                    <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 px-3.5 py-2 text-xs font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800">
+                    <label className={`inline-flex items-center gap-2 rounded-lg border border-slate-200 px-3.5 py-2 text-xs font-medium dark:border-slate-700 ${uploadingId ? 'cursor-not-allowed opacity-60' : 'cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800'}`}>
                       <Upload className="h-3.5 w-3.5" />
                       <span>{uploadingId ? 'Uploading...' : 'Choose Image / PDF'}</span>
-                      <input type="file" accept="image/*,application/pdf" className="hidden" onChange={handleFileUpload} />
+                      <input type="file" accept="image/*,application/pdf" disabled={uploadingId} className="hidden" onChange={handleFileUpload} />
                     </label>
                     {form.idDocumentUrl && (
                       <span className="inline-flex items-center gap-1 text-xs font-medium text-[#065F46] dark:text-emerald-400">
@@ -1328,6 +1368,28 @@ export function TenantsPage() {
             )}
 
             </div>
+            {admissionConflict && (
+              <div className="px-6 pt-3">
+                <DuplicateConflictBanner
+                  conflict={admissionConflict}
+                  onDismiss={() => setAdmissionConflict(null)}
+                  onViewExisting={(rec) => {
+                    setAdmissionConflict(null);
+                    setWizardOpen(false);
+                    navigate(rec.viewUrl || `/dashboard/tenants/${rec.id}`);
+                  }}
+                  onEditExisting={(rec) => {
+                    setAdmissionConflict(null);
+                    setWizardOpen(false);
+                    navigate(rec.editUrl || `/dashboard/tenants/${rec.id}`);
+                  }}
+                  onCancel={() => {
+                    setAdmissionConflict(null);
+                    setWizardOpen(false);
+                  }}
+                />
+              </div>
+            )}
             <div className="mt-auto flex shrink-0 items-center justify-between gap-3 border-t border-slate-200 bg-white px-6 py-4 dark:border-slate-800 dark:bg-[#0E1A24]">
               <button
                 type="button"
@@ -1351,6 +1413,29 @@ export function TenantsPage() {
                         showToast('Enter a valid 10-digit Indian mobile number', 'error');
                         return;
                       }
+                      const clean10 = normalizeFrontendPhone10(form.phone);
+                      const dupPhone = tenants.find(
+                        (t) =>
+                          (!form.propertyId || t.propertyId === form.propertyId) &&
+                          (t.status === 'ACTIVE' || t.status === 'NOTICE') &&
+                          normalizeFrontendPhone10(t.phone) === clean10
+                      );
+                      if (dupPhone) {
+                        setAdmissionConflict({
+                          message: `An existing student (${dupPhone.name}) with phone ${clean10} was found in this hostel. Please review the existing record before creating another.`,
+                          code: 'DUPLICATE_STUDENT_PHONE',
+                          conflictRecord: {
+                            entityType: 'TENANT',
+                            id: dupPhone.id,
+                            label: `${dupPhone.name} (${clean10})`,
+                            viewUrl: `/dashboard/tenants/${dupPhone.id}`,
+                            editUrl: `/dashboard/tenants/${dupPhone.id}`,
+                            status: dupPhone.status,
+                          },
+                        });
+                        return;
+                      }
+                      setAdmissionConflict(null);
                     }
                     if (step === 2) {
                       if (form.idNumberMasked.trim().length > 0) {

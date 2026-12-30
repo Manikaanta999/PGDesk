@@ -334,6 +334,27 @@ export async function createLeadPackCheckoutOrder(params: {
   const idempotencyKey =
     cleanKey.length >= 8 && cleanKey.length <= 128 ? cleanKey : `lead-pack-${merchantOrderId}`;
 
+  if (cleanKey.length >= 8) {
+    const ledger = await loadLeadCreditLedgerState(database, params.organizationId);
+    for (const existingOrder of ledger.ordersByProviderOrderId.values()) {
+      if (existingOrder.idempotencyKey === idempotencyKey && !ledger.purchasedOrderIds.has(existingOrder.providerOrderId)) {
+        return {
+          merchantOrderId: existingOrder.merchantOrderId,
+          providerOrderId: existingOrder.providerOrderId,
+          packCredits: existingOrder.packCredits,
+          amountPaise: existingOrder.amountPaise,
+          perLeadPricePaise: Math.max(
+            100,
+            Math.round(existingOrder.amountPaise / Math.max(1, existingOrder.packCredits))
+          ),
+          currency: existingOrder.currency,
+          checkout: null,
+          idempotentReplay: true,
+        };
+      }
+    }
+  }
+
   const orderResult = await params.adapter.createOrder({
     organizationId: params.organizationId,
     paymentPurpose: 'NOTIFICATION_WALLET_RECHARGE',

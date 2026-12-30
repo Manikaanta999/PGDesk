@@ -1,5 +1,5 @@
 import { Select } from '../../components/ui/Select';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { ColumnDef } from '@tanstack/react-table';
 import { Check, Download, Eye, MessageCircle, Plus, Receipt, X } from 'lucide-react';
@@ -107,6 +107,8 @@ export function BillingPage() {
     totalPending: 0,
     overdueCount: 0,
   });
+  const [reviewingUpiId, setReviewingUpiId] = useState<number | null>(null);
+  const upiReviewLockRef = useRef(false);
 
   const initialStatus = String(searchParams.get('status') || 'ALL').toUpperCase();
   const [statusFilter, setStatusFilter] = useState(
@@ -299,6 +301,9 @@ export function BillingPage() {
   }, [retryingReceiptId, showToast, loadBilling]);
 
   const handleReviewUpi = async (paymentId: number, decision: 'APPROVE' | 'REJECT') => {
+    if (upiReviewLockRef.current || reviewingUpiId === paymentId) return;
+    upiReviewLockRef.current = true;
+    setReviewingUpiId(paymentId);
     try {
       await apiFetch(`/api/billing/payments/${paymentId}/review`, {
         method: 'POST',
@@ -308,6 +313,9 @@ export function BillingPage() {
       await loadBilling();
     } catch (err: any) {
       showToast(err.message || 'Review action failed', 'error');
+    } finally {
+      upiReviewLockRef.current = false;
+      setReviewingUpiId(null);
     }
   };
 
@@ -610,16 +618,18 @@ export function BillingPage() {
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
+                      disabled={reviewingUpiId === pa.id}
                       onClick={() => handleReviewUpi(pa.id, 'APPROVE')}
-                      className="inline-flex min-h-[36px] items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                      className="inline-flex min-h-[36px] items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
                     >
                       <Check className="h-3.5 w-3.5" />
-                      <span>Approve</span>
+                      <span>{reviewingUpiId === pa.id ? 'Processing...' : 'Approve'}</span>
                     </button>
                     <button
                       type="button"
+                      disabled={reviewingUpiId === pa.id}
                       onClick={() => handleReviewUpi(pa.id, 'REJECT')}
-                      className="min-h-[36px] rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 dark:border-red-900 dark:bg-slate-900 dark:text-red-400"
+                      className="min-h-[36px] rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50 dark:border-red-900 dark:bg-slate-900 dark:text-red-400"
                     >
                       Reject
                     </button>

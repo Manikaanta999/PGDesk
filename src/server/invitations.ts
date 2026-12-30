@@ -1,4 +1,4 @@
-import { and, eq, gt, inArray, isNull, lte, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm';
 import { db, schema } from '../db/index.ts';
 import { AuthenticatedRole, AppUserRole } from '../lib/authRoles.ts';
 import {
@@ -38,6 +38,7 @@ export interface CreateInvitationInput {
   role: InvitationRole;
   tenantId?: number | null;
   assignedPropertyIds?: number[];
+  idempotencyKey?: string | null;
 }
 
 export async function createInvitation(input: CreateInvitationInput, now = new Date()) {
@@ -154,10 +155,33 @@ export async function createInvitationTx(
       );
     }
   }
+  if (input.role === 'TENANT' && input.tenantId) {
+    const [targetTenant] = await tx
+      .select({ id: schema.tenants.id, userId: schema.tenants.userId })
+      .from(schema.tenants)
+      .where(
+        and(
+          eq(schema.tenants.id, input.tenantId),
+          eq(schema.tenants.organizationId, organization.id),
+          isNull(schema.tenants.deletedAt)
+        )
+      )
+      .for('update')
+      .limit(1);
+    if (!targetTenant) {
+      throw new InvitationConflictError('Student record not found in your organization.');
+    }
+    if (targetTenant.userId !== null) {
+      throw new InvitationConflictError('This student already has an active linked portal account.');
+    }
+  }
+
   const priorInvitations = await tx.select().from(schema.invitations).where(and(
     eq(schema.invitations.organizationId, organization.id),
-    eq(schema.invitations.email, email),
-    eq(schema.invitations.role, input.role),
+    or(
+      and(eq(schema.invitations.email, email), eq(schema.invitations.role, input.role)),
+      ...(input.tenantId ? [eq(schema.invitations.tenantId, input.tenantId)] : [])
+    ),
     isNull(schema.invitations.acceptedAt),
     isNull(schema.invitations.revokedAt),
     isNull(schema.invitations.expiredAt),
@@ -190,6 +214,7 @@ export async function createInvitationTx(
       assignedPropertyIds: input.assignedPropertyIds ?? [],
       tokenHash: hashToken(token),
       expiresAt: new Date(now.getTime() + INVITATION_TTL_MS),
+      idempotencyKey: input.idempotencyKey?.trim() || null,
     })
     .returning();
 

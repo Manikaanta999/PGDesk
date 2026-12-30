@@ -1,5 +1,5 @@
 import { Select } from '../components/ui/Select';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -25,11 +25,13 @@ import { PublicFooter } from '../components/public/PublicFooter';
 import { PublicNavbar } from '../components/public/PublicNavbar';
 import { HostelVideoPlayer } from '../components/public/HostelVideoPlayer';
 import { AccessibleModal } from '../components/ui/AccessibleModal';
+import { DuplicateConflictBanner } from '../components/ui/DuplicateConflictBanner';
 import { SeoHead } from '../components/seo/SeoHead';
 import { buildPropertyLodgingJsonLd } from '../data/seoSchemas';
 import { ImageWithFallback } from '../components/ui/ImageWithFallback';
 import { useToast } from '../context/ToastContext';
 import { apiFetch } from '../lib/api';
+import { type DuplicateConflictInfo, parseDuplicateConflict, useSubmissionLock } from '../lib/duplicateProtection';
 import { formatIndianPhone, formatINR, isExternalMessagingDisabled } from '../lib/format';
 import { resolveHostelPhotoSrc } from '../lib/hostelPhotos';
 import { recordViewedHostelMemory } from '../lib/visitorMemory';
@@ -173,6 +175,11 @@ export function PublicListingPage() {
   const [claimOpen, setClaimOpen] = useState(false);
   const [claimBusy, setClaimBusy] = useState(false);
   const [claimSubmitted, setClaimSubmitted] = useState(false);
+  const [claimConflict, setClaimConflict] = useState<DuplicateConflictInfo | null>(null);
+  const [enquiryConflict, setEnquiryConflict] = useState<DuplicateConflictInfo | null>(null);
+  const enquiryLock = useSubmissionLock('enq');
+  const claimLock = useSubmissionLock('claim');
+  const reviewInFlightRef = useRef(false);
   const [claimForm, setClaimForm] = useState({
     claimantName: '',
     claimantEmail: '',
@@ -222,17 +229,25 @@ export function PublicListingPage() {
 
   const onSubmit = async (values: EnquiryFormValues) => {
     if (!property) return;
-    try {
-      await apiFetch('/api/public/enquiries', {
-        method: 'POST',
-        body: JSON.stringify({ ...values, propertyId: property.id }),
-      });
-      setSubmitted(true);
-      reset();
-      showToast('Enquiry sent! Manager will contact you shortly.');
-    } catch (err: any) {
-      showToast(err.message || 'Could not submit enquiry', 'error');
-    }
+    await enquiryLock.runLocked(async (idempotencyKey) => {
+      setEnquiryConflict(null);
+      try {
+        await apiFetch('/api/public/enquiries', {
+          method: 'POST',
+          body: JSON.stringify({ ...values, propertyId: property.id, idempotencyKey }),
+        });
+        setSubmitted(true);
+        reset();
+        showToast('Enquiry sent! Manager will contact you shortly.');
+      } catch (err: any) {
+        const parsed = parseDuplicateConflict(err);
+        if (parsed) {
+          setEnquiryConflict(parsed);
+        } else {
+          showToast(err.message || 'Could not submit enquiry', 'error');
+        }
+      }
+    });
   };
 
   const effectiveSubRatings: SubFeatureRatings = {
@@ -243,7 +258,8 @@ export function PublicListingPage() {
 
   const submitReview = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!property || revBusy) return;
+    if (!property || revBusy || reviewInFlightRef.current) return;
+    reviewInFlightRef.current = true;
     setRevBusy(true);
     setRevNotice(null);
     try {
@@ -289,6 +305,7 @@ export function PublicListingPage() {
     } catch (err: any) {
       showToast(err.message || 'Could not publish rating.', 'error');
     } finally {
+      reviewInFlightRef.current = false;
       setRevBusy(false);
     }
   };
@@ -1184,12 +1201,18 @@ export function PublicListingPage() {
                     />
                   </div>
 
+                  {enquiryConflict && (
+                    <DuplicateConflictBanner
+                      conflict={enquiryConflict}
+                      onDismiss={() => setEnquiryConflict(null)}
+                    />
+                  )}
                   <button
                     type="submit"
-                    disabled={isSubmitting}
+                    disabled={isSubmitting || enquiryLock.submitting}
                     className="pg-btn-primary min-h-[44px] w-full px-4 py-2.5 text-sm"
                   >
-                    {isSubmitting ? 'Submitting...' : 'Request Visit & Tariff Card'}
+                    {isSubmitting || enquiryLock.submitting ? 'Submitting...' : 'Request Visit & Tariff Card'}
                   </button>
                 </form>
               )}
@@ -1235,19 +1258,27 @@ export function PublicListingPage() {
             onSubmit={async (e) => {
               e.preventDefault();
               if (claimBusy) return;
-              setClaimBusy(true);
-              try {
-                await apiFetch(`/api/public/properties/${property.slug}/claim`, {
-                  method: 'POST',
-                  body: JSON.stringify(claimForm),
-                });
-                setClaimSubmitted(true);
-                showToast('Handover request submitted! Watch your email for the activation link.');
-              } catch (err: any) {
-                showToast(err.message || 'Could not submit claim request', 'error');
-              } finally {
-                setClaimBusy(false);
-              }
+              await claimLock.runLocked(async (idempotencyKey) => {
+                setClaimBusy(true);
+                setClaimConflict(null);
+                try {
+                  await apiFetch(`/api/public/properties/${property.slug}/claim`, {
+                    method: 'POST',
+                    body: JSON.stringify({ ...claimForm, idempotencyKey }),
+                  });
+                  setClaimSubmitted(true);
+                  showToast('Handover request submitted! Watch your email for the activation link.');
+                } catch (err: any) {
+                  const parsed = parseDuplicateConflict(err);
+                  if (parsed) {
+                    setClaimConflict(parsed);
+                  } else {
+                    showToast(err.message || 'Could not submit claim request', 'error');
+                  }
+                } finally {
+                  setClaimBusy(false);
+                }
+              });
             }}
             className="space-y-3"
           >
@@ -1324,6 +1355,16 @@ export function PublicListingPage() {
                 className="pg-input mt-1 w-full text-sm"
               />
             </div>
+            {claimConflict && (
+              <DuplicateConflictBanner
+                conflict={claimConflict}
+                onDismiss={() => setClaimConflict(null)}
+                onCancel={() => {
+                  setClaimConflict(null);
+                  setClaimOpen(false);
+                }}
+              />
+            )}
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"

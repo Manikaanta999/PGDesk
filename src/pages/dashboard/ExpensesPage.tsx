@@ -3,10 +3,12 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Download, Plus, Search, X } from 'lucide-react';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { AccessibleModal } from '../../components/ui/AccessibleModal';
+import { DuplicateConflictBanner } from '../../components/ui/DuplicateConflictBanner';
 import { ErrorRetryCard } from '../../components/ui/ErrorRetryCard';
 import { useLanguage } from '../../context/LanguageContext';
 import { useToast } from '../../context/ToastContext';
 import { ApiError, apiFetch, downloadAuthorizedFile } from '../../lib/api';
+import { type DuplicateConflictInfo, parseDuplicateConflict } from '../../lib/duplicateProtection';
 import { formatExpenseCategory } from '../../lib/dashboardHelpers';
 import { formatDateIN, formatINR } from '../../lib/format';
 
@@ -83,9 +85,13 @@ export function ExpensesPage() {
     amount: 0,
     expenseDate: new Date().toISOString().slice(0, 10),
     vendor: '',
+    reference: '',
     note: '',
   });
   const submissionRef = useRef<{ idempotencyKey: string; form: typeof form } | null>(null);
+  const addInFlightRef = useRef(false);
+  const adjInFlightRef = useRef(false);
+  const [conflictInfo, setConflictInfo] = useState<DuplicateConflictInfo | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
@@ -143,29 +149,44 @@ export function ExpensesPage() {
     };
   }, [filteredPnl]);
 
-  const handleAdd = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (saving) return;
-    const attempt = submissionRef.current ?? {
-      idempotencyKey: crypto.randomUUID(),
-      form: { ...form },
-    };
+  const submitExpense = async (confirmDuplicate = false) => {
+    if (saving || addInFlightRef.current) return;
+    addInFlightRef.current = true;
+    const attempt =
+      !confirmDuplicate && submissionRef.current
+        ? submissionRef.current
+        : {
+            idempotencyKey: crypto.randomUUID(),
+            form: { ...form },
+          };
     submissionRef.current = attempt;
     setSaving(true);
     setSubmissionError('');
+    setConflictInfo(null);
     try {
       await apiFetch('/api/expenses', {
         method: 'POST',
-        body: JSON.stringify({ ...attempt.form, idempotencyKey: attempt.idempotencyKey }),
+        body: JSON.stringify({
+          ...attempt.form,
+          reference: attempt.form.reference.trim() || undefined,
+          idempotencyKey: attempt.idempotencyKey,
+          confirmDuplicate,
+        }),
       });
       submissionRef.current = null;
       setSubmissionUncertain(false);
+      setConflictInfo(null);
       showToast('Expense logged');
       setShowAdd(false);
-      setForm((f) => ({ ...f, amount: 0, vendor: '', note: '' }));
+      setForm((f) => ({ ...f, amount: 0, vendor: '', reference: '', note: '' }));
       await loadData();
     } catch (err: any) {
-      if (!(err instanceof ApiError) || err.status >= 500) {
+      const parsedConflict = parseDuplicateConflict(err);
+      if (parsedConflict) {
+        submissionRef.current = null;
+        setConflictInfo(parsedConflict);
+        setSubmissionError(parsedConflict.message);
+      } else if (!(err instanceof ApiError) || err.status >= 500) {
         setSubmissionUncertain(true);
         setSubmissionError(
           'We could not confirm whether this expense was saved. Retry safely with the same details; duplicate requests will not create another entry.'
@@ -177,8 +198,14 @@ export function ExpensesPage() {
         showToast(err.message || 'Could not log expense', 'error');
       }
     } finally {
+      addInFlightRef.current = false;
       setSaving(false);
     }
+  };
+
+  const handleAdd = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitExpense(false);
   };
 
   const openAdjustment = (expense: ExpenseRow, type: 'CORRECTION' | 'REVERSAL') => {
@@ -193,7 +220,8 @@ export function ExpensesPage() {
 
   const handleAdjustment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!adjustingExpense || adjustmentSaving) return;
+    if (!adjustingExpense || adjustmentSaving || adjInFlightRef.current) return;
+    adjInFlightRef.current = true;
     const payload = {
       type: adjustmentType,
       ...(adjustmentType === 'CORRECTION' ? { targetAmount: adjustmentAmount } : {}),
@@ -229,6 +257,7 @@ export function ExpensesPage() {
         showToast(err.message || 'Could not update expense', 'error');
       }
     } finally {
+      adjInFlightRef.current = false;
       setAdjustmentSaving(false);
     }
   };
@@ -634,9 +663,27 @@ export function ExpensesPage() {
                 <input
                   disabled={saving || submissionUncertain}
                   value={form.vendor}
-                  onChange={(e) => setForm({ ...form, vendor: e.target.value })}
+                  onChange={(e) => {
+                    submissionRef.current = null;
+                    setConflictInfo(null);
+                    setForm({ ...form, vendor: e.target.value });
+                  }}
                   placeholder="e.g., APSPDCL / Plumber"
                   className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium">Bill / Transaction Reference (Optional)</label>
+                <input
+                  disabled={saving || submissionUncertain}
+                  value={form.reference}
+                  onChange={(e) => {
+                    submissionRef.current = null;
+                    setConflictInfo(null);
+                    setForm({ ...form, reference: e.target.value });
+                  }}
+                  placeholder="e.g., INV-4421 / UPI Ref"
+                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-mono text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                 />
               </div>
               <div>
@@ -644,12 +691,38 @@ export function ExpensesPage() {
                 <input
                   disabled={saving || submissionUncertain}
                   value={form.note}
-                  onChange={(e) => setForm({ ...form, note: e.target.value })}
+                  onChange={(e) => {
+                    submissionRef.current = null;
+                    setConflictInfo(null);
+                    setForm({ ...form, note: e.target.value });
+                  }}
                   className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                 />
               </div>
             </div>
-            {submissionError && (
+            {conflictInfo && (
+              <div className="mt-4 space-y-2">
+                <DuplicateConflictBanner
+                  conflict={conflictInfo}
+                  onViewExisting={() => setShowAdd(false)}
+                  onCancel={() => {
+                    setConflictInfo(null);
+                    setShowAdd(false);
+                  }}
+                />
+                {conflictInfo.code === 'DUPLICATE_EXPENSE_RECENT' && (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void submitExpense(true)}
+                    className="w-full rounded-lg border border-amber-400/50 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-800 hover:bg-amber-500/20 dark:text-amber-200"
+                  >
+                    Yes, This Is a Separate Expense — Save Anyway
+                  </button>
+                )}
+              </div>
+            )}
+            {submissionError && !conflictInfo && (
               <p role="alert" className={`mt-4 text-xs ${submissionUncertain ? 'text-amber-700 dark:text-amber-300' : 'text-rose-700 dark:text-rose-300'}`}>
                 {submissionError}
               </p>

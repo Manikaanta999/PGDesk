@@ -19,7 +19,13 @@ import {
 } from '../../middleware/auth.ts';
 import { hasConsistentPaymentRelations, resolvePropertyFilter } from './authorization.ts';
 import { logAudit, recordAuditTx } from '../audit.ts';
-import { findOrgPaymentConflict } from '../paymentDeduplication.ts';
+import { findOrgPaymentConflict, normalizePaymentReference, normalizePaymentScreenshotRef } from '../paymentDeduplication.ts';
+import {
+  acquireAdvisoryLockIfSupported,
+  buildConflictPayload,
+  isPgUniqueViolation,
+  type DuplicateConflictRecord,
+} from '../utils/duplicatePrevention.ts';
 import { logServerError } from '../safeLogger.ts';
 import { runBillingCycleForOrg } from '../billingEngine.ts';
 import { requiresPastBillingPeriodConfirmation } from '../billingEnginePolicy.ts';
@@ -47,9 +53,13 @@ import {
 
 class BillingHttpError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  code?: string;
+  conflictRecord?: DuplicateConflictRecord;
+  constructor(status: number, message: string, code?: string, conflictRecord?: DuplicateConflictRecord) {
     super(message);
     this.status = status;
+    this.code = code;
+    this.conflictRecord = conflictRecord;
   }
 }
 
@@ -461,7 +471,22 @@ export function createRecordPaymentHandler(deps: BillingPaymentMutationDeps = {}
           )
           .limit(1);
         if (dupByKey) {
-          throw new BillingHttpError(409, 'Duplicate payment submission prevented. This payment was already recorded.');
+          throw new BillingHttpError(
+            409,
+            'Duplicate payment submission prevented. This payment was already recorded.',
+            'DUPLICATE_PAYMENT_KEY',
+            {
+              entityType: 'PAYMENT',
+              id: dupByKey.id,
+              label: `Payment #${dupByKey.id} (₹${dupByKey.amount})`,
+              viewUrl: '/dashboard/billing',
+            }
+          );
+        }
+
+        const normRef = d.method !== 'CASH' ? normalizePaymentReference(d.reference) : '';
+        if (normRef) {
+          await acquireAdvisoryLockIfSupported(tx, `payref:${user.organizationId}`, normRef);
         }
 
         const [invoice] = await tx
@@ -511,7 +536,12 @@ export function createRecordPaymentHandler(deps: BillingPaymentMutationDeps = {}
             new Date(p.createdAt) >= recentCutoff
         );
         if (hasRecentIdentical) {
-          throw new BillingHttpError(409, 'Duplicate payment submission prevented. Identical payment recorded moments ago.');
+          throw new BillingHttpError(
+            409,
+            'Duplicate payment submission prevented. Identical payment recorded moments ago.',
+            'DUPLICATE_PAYMENT_RECENT',
+            { entityType: 'INVOICE', id: invoice.id, label: invoice.invoiceNumber, viewUrl: '/dashboard/billing' }
+          );
         }
 
         const currentPaid = computeApprovedPaidAmount(existingPayments);
@@ -535,7 +565,8 @@ export function createRecordPaymentHandler(deps: BillingPaymentMutationDeps = {}
         if (conflict?.conflict === 'reference') {
           throw new BillingHttpError(
             409,
-            'This payment reference / UTR is already used by an active payment in your organization.'
+            'This payment reference / UTR is already used by an active payment in your organization.',
+            'DUPLICATE_PAYMENT_REFERENCE'
           );
         }
 
@@ -828,10 +859,21 @@ export function createRecordPaymentHandler(deps: BillingPaymentMutationDeps = {}
       });
     } catch (err: any) {
       if (err instanceof BillingHttpError) {
-        return res.status(err.status).json({ error: err.message });
+        return res.status(err.status).json(
+          buildConflictPayload({
+            error: err.message,
+            code: err.code || 'BILLING_CONFLICT',
+            conflictRecord: err.conflictRecord,
+          })
+        );
       }
-      if (err?.code === '23505' || err?.cause?.code === '23505') {
-        return res.status(409).json({ error: 'Duplicate payment submission prevented.' });
+      if (isPgUniqueViolation(err)) {
+        return res.status(409).json(
+          buildConflictPayload({
+            error: 'Duplicate payment submission prevented.',
+            code: 'DUPLICATE_PAYMENT_KEY',
+          })
+        );
       }
       logServerError('billing.record_payment_failed', err, {
         req,
@@ -912,6 +954,14 @@ export function createReviewPaymentHandler(deps: BillingPaymentMutationDeps = {}
         }
 
         if (decision === 'APPROVE') {
+          const normReviewRef = payment.method !== 'CASH' ? normalizePaymentReference(payment.reference) : '';
+          if (normReviewRef) {
+            await acquireAdvisoryLockIfSupported(tx, `payref:${user.organizationId}`, normReviewRef);
+          }
+          const normReviewShot = normalizePaymentScreenshotRef(payment.screenshotUrl);
+          if (normReviewShot) {
+            await acquireAdvisoryLockIfSupported(tx, `payshot:${user.organizationId}`, normReviewShot);
+          }
           const conflict = await findOrgPaymentConflict(tx, {
             organizationId: user.organizationId,
             method: payment.method,
@@ -923,13 +973,15 @@ export function createReviewPaymentHandler(deps: BillingPaymentMutationDeps = {}
           if (conflict?.conflict === 'reference') {
             throw new BillingHttpError(
               409,
-              'Cannot approve: this UPI/UTR reference is already used by another approved payment.'
+              'Cannot approve: this UPI/UTR reference is already used by another approved payment.',
+              'DUPLICATE_PAYMENT_REFERENCE'
             );
           }
           if (conflict?.conflict === 'screenshot') {
             throw new BillingHttpError(
               409,
-              'Cannot approve: this payment screenshot is already used by another approved payment.'
+              'Cannot approve: this payment screenshot is already used by another approved payment.',
+              'DUPLICATE_PAYMENT_SCREENSHOT'
             );
           }
         }
@@ -1124,7 +1176,21 @@ export function createReviewPaymentHandler(deps: BillingPaymentMutationDeps = {}
       return res.json({ ok: true, approvalStatus: result.newApprovalStatus });
     } catch (err: any) {
       if (err instanceof BillingHttpError) {
-        return res.status(err.status).json({ error: err.message });
+        return res.status(err.status).json(
+          buildConflictPayload({
+            error: err.message,
+            code: err.code || 'BILLING_REVIEW_CONFLICT',
+            conflictRecord: err.conflictRecord,
+          })
+        );
+      }
+      if (isPgUniqueViolation(err)) {
+        return res.status(409).json(
+          buildConflictPayload({
+            error: 'Payment was already reviewed or duplicate reference exists.',
+            code: 'DUPLICATE_PAYMENT_REFERENCE',
+          })
+        );
       }
       logServerError('billing.review_payment_failed', err, {
         req,

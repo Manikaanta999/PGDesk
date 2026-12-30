@@ -25,6 +25,7 @@ import {
   type PlatformSettingsTx,
 } from './platformSettings.ts';
 import { checkedNumber } from './pricing/annualDiscount.ts';
+import { acquireAdvisoryLockIfSupported } from './utils/duplicatePrevention.ts';
 import { enqueueSubscriptionWhatsAppAlertSafe } from './subscriptionNotifications.ts';
 import {
   calculateSubscriptionQuote,
@@ -517,6 +518,7 @@ export function createDbSubscriptionBillingRepository(
           },
           async allocateNextInvoiceNumber(now) {
             const ym = `${now.getUTCFullYear()}${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
+            await acquireAdvisoryLockIfSupported(tx, 'sub-invoice-seq', ym);
             const prefix = `SUB-${ym}-`;
             const existing = await tx
               .select({ invoiceNumber: schema.subscriptionInvoices.invoiceNumber })
@@ -1759,6 +1761,7 @@ export async function processSubscriptionWebhook(
     attemptId?: number;
     invoiceId?: number;
     wasRenewal?: boolean;
+    shouldNotify?: boolean;
     webhookEventId: number;
   } = await repository.transaction(async (tx) => {
     const existingWebhook = await tx.findWebhookEvent(adapter.provider, parsedEvent.eventId);
@@ -1824,8 +1827,10 @@ export async function processSubscriptionWebhook(
     const settings = await getActivePlatformSettingsTx(tx.settingsTx, now);
 
     let wasRenewal = false;
+    let shouldNotify = false;
     if (confirmedEvent.eventType === 'payment.succeeded') {
       if (attempt.status !== 'SUCCEEDED' && attempt.status !== 'REFUNDED') {
+        shouldNotify = true;
         if (
           confirmedEvent.amountPaise === null ||
           confirmedEvent.amountPaise !== attempt.amountPaise ||
@@ -1933,6 +1938,9 @@ export async function processSubscriptionWebhook(
           webhookEventId: webhookRecord.id,
         };
       }
+      if (attempt.status !== 'FAILED') {
+        shouldNotify = true;
+      }
       const canScheduleRetry = attempt.attemptNumber < settings.paymentRetryMaxAttempts;
       const nextRetryAt = canScheduleRetry
         ? new Date(now.getTime() + settings.paymentRetryBackoffHours * 3_600_000)
@@ -2028,6 +2036,7 @@ export async function processSubscriptionWebhook(
       attemptId: attempt.id,
       invoiceId: invoice.id,
       wasRenewal,
+      shouldNotify,
       webhookEventId: webhookRecord.id,
     };
   });
@@ -2035,6 +2044,7 @@ export async function processSubscriptionWebhook(
   if (
     !repositoryOverride &&
     outcome.status === 'PROCESSED' &&
+    outcome.shouldNotify &&
     outcome.invoiceId &&
     (outcome.eventType === 'payment.succeeded' || outcome.eventType === 'payment.failed')
   ) {

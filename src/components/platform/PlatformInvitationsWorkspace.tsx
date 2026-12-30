@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Copy, Search } from 'lucide-react';
 import { Select } from '../ui/Select';
 import { AccessibleModal } from '../ui/AccessibleModal';
 import { formatDateDDMMYYYY, formatDateTimeIST } from '../../lib/format';
 import { apiFetch } from '../../lib/api';
+import { createClientIdempotencyKey } from '../../lib/duplicateProtection';
 import { useToast } from '../../context/ToastContext';
 
 type InvitationRow = {
@@ -42,6 +43,9 @@ export function PlatformInvitationsWorkspace() {
   const [revokeReason, setRevokeReason] = useState('');
   const [modalBusy, setModalBusy] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
+  const [resendingId, setResendingId] = useState<number | null>(null);
+  const revokeInFlightRef = useRef(false);
+  const resendInFlightRef = useRef<number | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -69,11 +73,12 @@ export function PlatformInvitationsWorkspace() {
 
   const submitRevoke = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!revokeTarget || revokeTarget.status !== 'PENDING') return;
+    if (!revokeTarget || revokeTarget.status !== 'PENDING' || modalBusy || revokeInFlightRef.current) return;
     if (!revokeReason.trim()) {
       setModalError('A revocation reason is required.');
       return;
     }
+    revokeInFlightRef.current = true;
     setModalBusy(true);
     setModalError(null);
     try {
@@ -90,17 +95,25 @@ export function PlatformInvitationsWorkspace() {
       setModalError(msg);
       showToast(msg, 'error');
     } finally {
+      revokeInFlightRef.current = false;
       setModalBusy(false);
     }
   };
 
   const reinvite = async (row: InvitationRow) => {
     if (!['PENDING', 'EXPIRED', 'REVOKED'].includes(row.status)) return;
+    if (resendInFlightRef.current === row.id || resendingId === row.id) return;
+    resendInFlightRef.current = row.id;
+    setResendingId(row.id);
     setInvitationLink(null);
     try {
       const res = await apiFetch<{ message: string; invitationUrl?: string }>(
         `/api/platform/invitations/${row.id}/resend`,
-        { method: 'POST', body: JSON.stringify({}) }
+        {
+          method: 'POST',
+          headers: { 'Idempotency-Key': createClientIdempotencyKey(`resend-${row.id}`) },
+          body: JSON.stringify({}),
+        }
       );
       showToast(res.message || 'Replacement invitation sent with a fresh 24h token.');
       setInvitationLink(res.invitationUrl ?? null);
@@ -110,6 +123,9 @@ export function PlatformInvitationsWorkspace() {
         e instanceof Error ? e.message : 'Replacement invitation could not be sent.',
         'error'
       );
+    } finally {
+      resendInFlightRef.current = null;
+      setResendingId(null);
     }
   };
 
@@ -252,10 +268,11 @@ export function PlatformInvitationsWorkspace() {
                     )}
                     <button
                       type="button"
+                      disabled={resendingId === row.id}
                       onClick={() => void reinvite(row)}
-                      className="min-h-[38px] flex-1 rounded-xl bg-[#065F46] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#064E3B]"
+                      className="min-h-[38px] flex-1 rounded-xl bg-[#065F46] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
                     >
-                      Re-invite
+                      {resendingId === row.id ? 'Sending...' : 'Re-invite'}
                     </button>
                   </div>
                 )}
@@ -323,10 +340,11 @@ export function PlatformInvitationsWorkspace() {
                         {row.status !== 'ACCEPTED' && (
                           <button
                             type="button"
+                            disabled={resendingId === row.id}
                             onClick={() => void reinvite(row)}
-                            className="rounded-lg bg-[#065F46] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[#064E3B]"
+                            className="rounded-lg bg-[#065F46] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
                           >
-                            Re-invite
+                            {resendingId === row.id ? 'Sending...' : 'Re-invite'}
                           </button>
                         )}
                       </div>

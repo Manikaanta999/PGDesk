@@ -1,8 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import { History, Plus, Trash2, X } from 'lucide-react';
 import { AccessibleModal } from '../ui/AccessibleModal';
+import { DuplicateConflictBanner } from '../ui/DuplicateConflictBanner';
 import { Select } from '../ui/Select';
 import { apiFetch } from '../../lib/api';
+import { type DuplicateConflictInfo, parseDuplicateConflict, useSubmissionLock } from '../../lib/duplicateProtection';
 
 export interface HistoricalPropertyOption {
   id: number;
@@ -69,7 +71,9 @@ export function AddHistoricalStayModal({
   const [notes, setNotes] = useState(existingStay?.notes ?? '');
   const [historicalPaymentNotes, setHistoricalPaymentNotes] = useState(existingStay?.historicalPaymentNotes ?? '');
   const [historicalPayments, setHistoricalPayments] = useState<HistoricalStayPaymentDraft[]>([]);
-  const [busy, setBusy] = useState(false);
+  const stayLock = useSubmissionLock('hist-stay');
+  const busy = stayLock.submitting;
+  const [conflictInfo, setConflictInfo] = useState<DuplicateConflictInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const activeProperties = properties.filter((p) => (p.recordStatus ?? 'ACTIVE') === 'ACTIVE');
@@ -113,52 +117,59 @@ export function AddHistoricalStayModal({
       return;
     }
 
-    setBusy(true);
-    setError(null);
-    try {
-      if (isEdit && existingStay) {
-        await apiFetch(`/api/tenants/historical/${existingStay.id}`, {
-          method: 'PATCH',
-          body: JSON.stringify({
-            name: name.trim(),
-            phone: phone.trim(),
-            email: email.trim(),
-            joinDate,
-            leaveDate,
-            monthlyRent: parsedRent,
-            historicalRoomNumber: historicalRoomNumber.trim(),
-            historicalBedLabel: historicalBedLabel.trim(),
-            notes: notes.trim(),
-            historicalPaymentNotes: historicalPaymentNotes.trim(),
-          }),
-        });
-        await onSaved(`Updated historical stay record for ${name.trim()}.`);
-      } else {
-        await apiFetch('/api/tenants/historical', {
-          method: 'POST',
-          body: JSON.stringify({
-            propertyId,
-            name: name.trim(),
-            phone: phone.trim(),
-            email: email.trim(),
-            joinDate,
-            leaveDate,
-            monthlyRent: parsedRent,
-            historicalRoomNumber: historicalRoomNumber.trim(),
-            historicalBedLabel: historicalBedLabel.trim(),
-            notes: notes.trim(),
-            historicalPaymentNotes: historicalPaymentNotes.trim(),
-            historicalPayments: cleanPayments,
-          }),
-        });
-        await onSaved(`Saved previous stay record for ${name.trim()} in Historical Logbook.`);
+    await stayLock.runLocked(async (idempotencyKey) => {
+      setError(null);
+      setConflictInfo(null);
+      try {
+        if (isEdit && existingStay) {
+          await apiFetch(`/api/tenants/historical/${existingStay.id}`, {
+            method: 'PATCH',
+            body: JSON.stringify({
+              name: name.trim(),
+              phone: phone.trim(),
+              email: email.trim(),
+              joinDate,
+              leaveDate,
+              monthlyRent: parsedRent,
+              historicalRoomNumber: historicalRoomNumber.trim(),
+              historicalBedLabel: historicalBedLabel.trim(),
+              notes: notes.trim(),
+              historicalPaymentNotes: historicalPaymentNotes.trim(),
+            }),
+          });
+          await onSaved(`Updated historical stay record for ${name.trim()}.`);
+        } else {
+          await apiFetch('/api/tenants/historical', {
+            method: 'POST',
+            body: JSON.stringify({
+              propertyId,
+              name: name.trim(),
+              phone: phone.trim(),
+              email: email.trim(),
+              joinDate,
+              leaveDate,
+              monthlyRent: parsedRent,
+              historicalRoomNumber: historicalRoomNumber.trim(),
+              historicalBedLabel: historicalBedLabel.trim(),
+              notes: notes.trim(),
+              historicalPaymentNotes: historicalPaymentNotes.trim(),
+              historicalPayments: cleanPayments,
+              idempotencyKey,
+            }),
+          });
+          await onSaved(`Saved previous stay record for ${name.trim()} in Historical Logbook.`);
+        }
+        onClose();
+      } catch (err: any) {
+        const parsed = parseDuplicateConflict(err);
+        if (parsed) {
+          setConflictInfo(parsed);
+          setError(null);
+        } else {
+          setError(err?.message || 'Could not save previous stay record.');
+        }
       }
-      onClose();
-    } catch (err: any) {
-      setError(err?.message || 'Could not save previous stay record.');
-    } finally {
-      setBusy(false);
-    }
+    });
   }
 
   return (
@@ -469,6 +480,13 @@ export function AddHistoricalStayModal({
             </div>
           )}
 
+          {conflictInfo && (
+            <DuplicateConflictBanner
+              conflict={conflictInfo}
+              onViewExisting={onClose}
+              onCancel={onClose}
+            />
+          )}
           {error && <p className="text-xs font-medium text-red-600 dark:text-red-400">{error}</p>}
 
           <div className="flex justify-end gap-2 border-t border-slate-100 pt-3 dark:border-slate-800">

@@ -1,6 +1,6 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import express, { type Request, type Response, type Router } from 'express';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, isNull, lte, or } from 'drizzle-orm';
 import { db, schema } from '../../db/index.ts';
 import { logServerError } from '../safeLogger.ts';
 
@@ -284,7 +284,11 @@ export function createDatabaseResendWebhookRepository(
             eq(schema.notificationOutbox.organizationId, current.organizationId),
             eq(schema.notificationOutbox.channel, 'EMAIL'),
             eq(schema.notificationOutbox.providerMessageId, update.emailId),
-            inArray(schema.notificationOutbox.status, allowed)
+            inArray(schema.notificationOutbox.status, allowed),
+            or(
+              isNull(schema.notificationOutbox.providerStatusAt),
+              lte(schema.notificationOutbox.providerStatusAt, update.occurredAt)
+            )
           )
         )
         .returning({ id: schema.notificationOutbox.id });

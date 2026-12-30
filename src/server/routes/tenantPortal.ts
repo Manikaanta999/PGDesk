@@ -23,9 +23,16 @@ import {
 } from './authorization.ts';
 import { AuthRequest, requireAuth, requireRole } from '../../middleware/auth.ts';
 import { logAudit } from '../audit.ts';
-import { findOrgPaymentConflict } from '../paymentDeduplication.ts';
+import { findOrgPaymentConflict, normalizePaymentReference, normalizePaymentScreenshotRef } from '../paymentDeduplication.ts';
 import { enqueueOutboxNotificationSafe } from '../transactionalOutbox.ts';
 import { logServerError } from '../safeLogger.ts';
+import {
+  acquireAdvisoryLockIfSupported,
+  buildConflictPayload,
+  extractRequestIdempotencyKey,
+  isPgUniqueViolation,
+  normalizeComparableText,
+} from '../utils/duplicatePrevention.ts';
 
 export async function fetchScopedComplaintComments(
   organizationId: number,
@@ -753,6 +760,15 @@ router.post('/payments', authenticate, requireRole('TENANT'), async (req: AuthRe
         };
       }
 
+      const normRef = normalizePaymentReference(d.reference);
+      if (normRef) {
+        await acquireAdvisoryLockIfSupported(tx, `payref:${tenant.organizationId}`, normRef);
+      }
+      const normShot = normalizePaymentScreenshotRef(d.screenshotUrl);
+      if (normShot) {
+        await acquireAdvisoryLockIfSupported(tx, `payshot:${tenant.organizationId}`, normShot);
+      }
+
       const conflict = await findOrgPaymentConflict(tx, {
         organizationId: tenant.organizationId,
         method: 'UPI',
@@ -875,6 +891,13 @@ router.post('/complaints', authenticate, requireRole('TENANT'), async (req: Auth
     if (!parsed.success) {
       return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid complaint' });
     }
+    const { key: idempotencyKey, invalid: invalidIdempotencyKey } = extractRequestIdempotencyKey(
+      req,
+      parsed.data.idempotencyKey
+    );
+    if (invalidIdempotencyKey) {
+      return res.status(400).json({ error: 'Idempotency-Key must be between 8 and 128 characters.' });
+    }
 
     let photoFileId: number | null = null;
     if (isUploadedFileReference(parsed.data.photoUrl)) {
@@ -885,6 +908,45 @@ router.post('/complaints', authenticate, requireRole('TENANT'), async (req: Auth
     }
 
     const complaintTxResult = await database.transaction(async (tx) => {
+      await acquireAdvisoryLockIfSupported(tx, 'complaint-tenant', tenant.id);
+
+      if (idempotencyKey) {
+        const [replayComplaint] = await tx
+          .select()
+          .from(schema.complaints)
+          .where(
+            and(
+              eq(schema.complaints.organizationId, tenant.organizationId),
+              eq(schema.complaints.idempotencyKey, idempotencyKey)
+            )
+          )
+          .limit(1);
+        if (replayComplaint) {
+          return { created: replayComplaint, idempotentReplay: true as const };
+        }
+      }
+
+      if (!parsed.data.confirmDuplicate && typeof (tx as { execute?: unknown }).execute === 'function') {
+        const existingOpenComplaints = await tx
+          .select()
+          .from(schema.complaints)
+          .where(
+            and(
+              eq(schema.complaints.organizationId, tenant.organizationId),
+              eq(schema.complaints.tenantId, tenant.id),
+              inArray(schema.complaints.status, ['OPEN', 'IN_PROGRESS'])
+            )
+          );
+        const dupOpen = existingOpenComplaints.find(
+          (c) =>
+            c.category === parsed.data.category &&
+            normalizeComparableText(c.title) === normalizeComparableText(parsed.data.title)
+        );
+        if (dupOpen) {
+          return { duplicateOpen: dupOpen };
+        }
+      }
+
       if (photoFileId !== null) {
         const [photoFile] = await tx
           .select()
@@ -928,11 +990,12 @@ router.post('/complaints', authenticate, requireRole('TENANT'), async (req: Auth
           priority: parsed.data.priority,
           description: parsed.data.description,
           photoUrl: parsed.data.photoUrl || null,
+          idempotencyKey,
           status: 'OPEN',
         })
         .returning();
 
-      return { created };
+      return { created, idempotentReplay: false as const };
     });
 
     if ('denied' in complaintTxResult && complaintTxResult.denied) {
@@ -940,6 +1003,21 @@ router.post('/complaints', authenticate, requireRole('TENANT'), async (req: Auth
     }
     if ('conflict' in complaintTxResult && complaintTxResult.conflict) {
       return res.status(409).json({ error: 'Complaint photo is no longer available. Please upload again.' });
+    }
+    if ('duplicateOpen' in complaintTxResult && complaintTxResult.duplicateOpen) {
+      return res.status(409).json(
+        buildConflictPayload({
+          error: `You already have an active complaint "${complaintTxResult.duplicateOpen.title}" (#${complaintTxResult.duplicateOpen.id}) under review.`,
+          code: 'DUPLICATE_COMPLAINT',
+          conflictRecord: {
+            entityType: 'COMPLAINT',
+            id: complaintTxResult.duplicateOpen.id,
+            label: complaintTxResult.duplicateOpen.title,
+            viewUrl: '/tenant',
+            status: complaintTxResult.duplicateOpen.status,
+          },
+        })
+      );
     }
 
     if (!deps.db) {
@@ -989,8 +1067,16 @@ router.post('/complaints', authenticate, requireRole('TENANT'), async (req: Auth
       }
     }
 
-    return res.status(201).json({ complaint: complaintTxResult.created });
+    return res.status(complaintTxResult.idempotentReplay ? 200 : 201).json({
+      complaint: complaintTxResult.created,
+      idempotentReplay: complaintTxResult.idempotentReplay,
+    });
   } catch (err) {
+    if (isPgUniqueViolation(err)) {
+      return res.status(409).json(
+        buildConflictPayload({ error: 'Duplicate complaint submission prevented.', code: 'DUPLICATE_COMPLAINT' })
+      );
+    }
     logServerError('tenant_portal.complaint_create_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
     return res.status(500).json({ error: 'Failed to submit complaint' });
   }
@@ -1028,20 +1114,55 @@ router.post('/complaints/:id/comments', authenticate, requireRole('TENANT'), asy
       });
     }
 
-    const [comment] = await database
-      .insert(schema.complaintComments)
-      .values({
-        organizationId: tenant.organizationId,
-        complaintId,
-        authorUserId: user.id,
-        authorName: tenant.name,
-        authorRole: 'TENANT',
-        body,
-      })
-      .returning();
+    const { key: idempotencyKey, invalid: invalidIdempotencyKey } = extractRequestIdempotencyKey(
+      req,
+      req.body?.idempotencyKey
+    );
+    if (invalidIdempotencyKey) {
+      return res.status(400).json({ error: 'Idempotency-Key must be between 8 and 128 characters.' });
+    }
 
-    return res.status(201).json({ comment });
+    const commentTxResult = await database.transaction(async (tx) => {
+      await acquireAdvisoryLockIfSupported(tx, 'complaint-comment', complaintId);
+      if (idempotencyKey) {
+        const [replay] = await tx
+          .select()
+          .from(schema.complaintComments)
+          .where(
+            and(
+              eq(schema.complaintComments.organizationId, tenant.organizationId),
+              eq(schema.complaintComments.idempotencyKey, idempotencyKey)
+            )
+          )
+          .limit(1);
+        if (replay) return { comment: replay, idempotentReplay: true };
+      }
+
+      const [created] = await tx
+        .insert(schema.complaintComments)
+        .values({
+          organizationId: tenant.organizationId,
+          complaintId,
+          authorUserId: user.id,
+          authorName: tenant.name,
+          authorRole: 'TENANT',
+          body,
+          idempotencyKey,
+        })
+        .returning();
+      return { comment: created, idempotentReplay: false };
+    });
+
+    return res.status(commentTxResult.idempotentReplay ? 200 : 201).json({
+      comment: commentTxResult.comment,
+      idempotentReplay: commentTxResult.idempotentReplay,
+    });
   } catch (err) {
+    if (isPgUniqueViolation(err)) {
+      return res.status(409).json(
+        buildConflictPayload({ error: 'Duplicate comment prevented.', code: 'DUPLICATE_COMMENT' })
+      );
+    }
     logServerError('tenant_portal.complaint_comment_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
     return res.status(500).json({ error: 'Failed to post comment' });
   }
@@ -1061,49 +1182,103 @@ router.post('/move-out-request', authenticate, requireRole('TENANT'), async (req
     if (!parsed.success) {
       return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid move-out request' });
     }
-
-    const existingPending = await database
-      .select({ id: schema.moveOutRequests.id })
-      .from(schema.moveOutRequests)
-      .where(
-        and(
-          eq(schema.moveOutRequests.tenantId, tenant.id),
-          eq(schema.moveOutRequests.organizationId, tenant.organizationId),
-          inArray(schema.moveOutRequests.status, ['SUBMITTED', 'UNDER_REVIEW'])
-        )
-      )
-      .limit(1);
-
-    if (existingPending[0]) {
-      return res.status(409).json({
-        error: 'You already have an active move-out request under review by your hostel owner.',
-      });
+    const { key: idempotencyKey, invalid: invalidIdempotencyKey } = extractRequestIdempotencyKey(
+      req,
+      parsed.data.idempotencyKey
+    );
+    if (invalidIdempotencyKey) {
+      return res.status(400).json({ error: 'Idempotency-Key must be between 8 and 128 characters.' });
     }
 
-    const [createdRequest] = await database
-      .insert(schema.moveOutRequests)
-      .values({
-        organizationId: tenant.organizationId,
-        propertyId: tenant.propertyId,
-        tenantId: tenant.id,
-        requestedLeaveDate: parsed.data.requestedLeaveDate,
-        reason: parsed.data.reason,
-        notes: parsed.data.notes || '',
-        status: 'SUBMITTED',
-      })
-      .returning();
+    const moveOutTx = await database.transaction(async (tx) => {
+      await acquireAdvisoryLockIfSupported(tx, 'move-out-tenant', tenant.id);
 
-    // Update tentative notice metadata without releasing bed or marking LEFT
-    const [updatedTenant] = await database
-      .update(schema.tenants)
-      .set({
-        status: tenant.status === 'ACTIVE' ? 'NOTICE' : tenant.status,
-        leaveDate: parsed.data.requestedLeaveDate,
-        noticeRequestedAt: new Date().toISOString().slice(0, 10),
-        updatedAt: new Date(),
-      })
-      .where(and(eq(schema.tenants.id, tenant.id), eq(schema.tenants.organizationId, tenant.organizationId)))
-      .returning();
+      if (idempotencyKey) {
+        const [replayReq] = await tx
+          .select()
+          .from(schema.moveOutRequests)
+          .where(
+            and(
+              eq(schema.moveOutRequests.organizationId, tenant.organizationId),
+              eq(schema.moveOutRequests.idempotencyKey, idempotencyKey)
+            )
+          )
+          .limit(1);
+        if (replayReq) {
+          return { createdRequest: replayReq, updatedTenant: tenant, idempotentReplay: true as const };
+        }
+      }
+
+      const [existingPending] = await tx
+        .select({ id: schema.moveOutRequests.id, status: schema.moveOutRequests.status })
+        .from(schema.moveOutRequests)
+        .where(
+          and(
+            eq(schema.moveOutRequests.tenantId, tenant.id),
+            eq(schema.moveOutRequests.organizationId, tenant.organizationId),
+            inArray(schema.moveOutRequests.status, ['SUBMITTED', 'UNDER_REVIEW'])
+          )
+        )
+        .limit(1);
+
+      if (existingPending) {
+        return { existingPending };
+      }
+
+      const [createdRequest] = await tx
+        .insert(schema.moveOutRequests)
+        .values({
+          organizationId: tenant.organizationId,
+          propertyId: tenant.propertyId,
+          tenantId: tenant.id,
+          requestedLeaveDate: parsed.data.requestedLeaveDate,
+          reason: parsed.data.reason,
+          notes: parsed.data.notes || '',
+          idempotencyKey,
+          status: 'SUBMITTED',
+        })
+        .returning();
+
+      // Update tentative notice metadata without releasing bed or marking LEFT
+      const [updatedTenant] = await tx
+        .update(schema.tenants)
+        .set({
+          status: tenant.status === 'ACTIVE' ? 'NOTICE' : tenant.status,
+          leaveDate: parsed.data.requestedLeaveDate,
+          noticeRequestedAt: new Date().toISOString().slice(0, 10),
+          updatedAt: new Date(),
+        })
+        .where(and(eq(schema.tenants.id, tenant.id), eq(schema.tenants.organizationId, tenant.organizationId)))
+        .returning();
+
+      return { createdRequest, updatedTenant, idempotentReplay: false as const };
+    });
+
+    if ('existingPending' in moveOutTx && moveOutTx.existingPending) {
+      return res.status(409).json(
+        buildConflictPayload({
+          error: 'You already have an active move-out request under review by your hostel owner.',
+          code: 'DUPLICATE_MOVE_OUT_REQUEST',
+          conflictRecord: {
+            entityType: 'MOVE_OUT_REQUEST',
+            id: moveOutTx.existingPending.id,
+            label: `Move-out request #${moveOutTx.existingPending.id}`,
+            viewUrl: '/tenant',
+            status: moveOutTx.existingPending.status,
+          },
+        })
+      );
+    }
+
+    const { createdRequest, updatedTenant } = moveOutTx;
+    if (moveOutTx.idempotentReplay) {
+      return res.status(200).json({
+        moveOutRequest: createdRequest,
+        tenant: stripSensitiveTenantFields(updatedTenant),
+        idempotentReplay: true,
+        message: 'Move-out request submitted for owner review. Your bed remains assigned until move-out is finalized.',
+      });
+    }
 
     await auditLogger({
       user,
@@ -1165,6 +1340,14 @@ router.post('/move-out-request', authenticate, requireRole('TENANT'), async (req
       message: 'Move-out request submitted for owner review. Your bed remains assigned until move-out is finalized.',
     });
   } catch (err) {
+    if (isPgUniqueViolation(err)) {
+      return res.status(409).json(
+        buildConflictPayload({
+          error: 'You already have an active move-out request under review.',
+          code: 'DUPLICATE_MOVE_OUT_REQUEST',
+        })
+      );
+    }
     logServerError('tenant_portal.move_out_request_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
     return res.status(500).json({ error: 'Failed to submit move-out request' });
   }

@@ -4,10 +4,12 @@ import { MessageSquare, Plus, Send, X } from 'lucide-react';
 import { FileUploadField, type FileUploadFieldHandle } from '../../components/ui/FileUploadField';
 import { AccessibleModal } from '../../components/ui/AccessibleModal';
 import { AuthorizedImage } from '../../components/ui/AuthorizedImage';
+import { DuplicateConflictBanner } from '../../components/ui/DuplicateConflictBanner';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { useLanguage } from '../../context/LanguageContext';
 import { useToast } from '../../context/ToastContext';
 import { apiFetch } from '../../lib/api';
+import { type DuplicateConflictInfo, parseDuplicateConflict, useSubmissionLock } from '../../lib/duplicateProtection';
 import { formatDateIN } from '../../lib/format';
 import { formatPriorityLabel } from '../../lib/dashboardHelpers';
 import {
@@ -39,7 +41,9 @@ export function TenantComplaintsTab({ data, onRefresh, onOpenNewComplaint }: Ten
 
   const [selectedComplaint, setSelectedComplaint] = useState<TenantComplaintRow | null>(null);
   const [commentBody, setCommentBody] = useState('');
-  const [postingComment, setPostingComment] = useState(false);
+  const [commentConflict, setCommentConflict] = useState<DuplicateConflictInfo | null>(null);
+  const commentLock = useSubmissionLock('tenant-cmt');
+  const postingComment = commentLock.submitting;
 
   const openCount = data.complaints.filter((c) => c.status === 'OPEN').length;
   const inProgressCount = data.complaints.filter((c) => c.status === 'IN_PROGRESS').length;
@@ -52,20 +56,25 @@ export function TenantComplaintsTab({ data, onRefresh, onOpenNewComplaint }: Ten
   const handleAddComment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeComplaint || commentBody.trim().length < 2) return;
-    setPostingComment(true);
-    try {
-      await apiFetch(`/api/tenant/complaints/${activeComplaint.id}/comments`, {
-        method: 'POST',
-        body: JSON.stringify({ body: commentBody.trim() }),
-      });
-      setCommentBody('');
-      showToast('Reply sent to hostel management');
-      await onRefresh();
-    } catch (err: any) {
-      showToast(err.message || 'Could not post reply', 'error');
-    } finally {
-      setPostingComment(false);
-    }
+    await commentLock.runLocked(async (idempotencyKey) => {
+      setCommentConflict(null);
+      try {
+        await apiFetch(`/api/tenant/complaints/${activeComplaint.id}/comments`, {
+          method: 'POST',
+          body: JSON.stringify({ body: commentBody.trim(), idempotencyKey }),
+        });
+        setCommentBody('');
+        showToast('Reply sent to hostel management');
+        await onRefresh();
+      } catch (err: any) {
+        const parsed = parseDuplicateConflict(err);
+        if (parsed) {
+          setCommentConflict(parsed);
+        } else {
+          showToast(err.message || 'Could not post reply', 'error');
+        }
+      }
+    });
   };
 
   return (
@@ -261,22 +270,34 @@ export function TenantComplaintsTab({ data, onRefresh, onOpenNewComplaint }: Ten
                   This complaint is marked Resolved and closed. Raise a new complaint if you face the issue again.
                 </div>
               ) : (
-                <form onSubmit={handleAddComment} className="flex gap-2 pt-2">
-                  <input
-                    required
-                    value={commentBody}
-                    onChange={(e) => setCommentBody(e.target.value)}
-                    placeholder="Add a follow-up message..."
-                    className="pg-input min-w-0 flex-1 text-xs"
-                  />
-                  <button
-                    type="submit"
-                    disabled={postingComment || commentBody.trim().length < 2}
-                    className="pg-btn-primary shrink-0 px-3.5 py-2 text-xs disabled:opacity-60"
-                  >
-                    <Send className="h-3.5 w-3.5" />
-                    <span>{postingComment ? 'Sending...' : 'Reply'}</span>
-                  </button>
+                <form onSubmit={handleAddComment} className="space-y-2 pt-2">
+                  {commentConflict && (
+                    <DuplicateConflictBanner
+                      conflict={commentConflict}
+                      onDismiss={() => setCommentConflict(null)}
+                    />
+                  )}
+                  <div className="flex gap-2">
+                    <input
+                      required
+                      value={commentBody}
+                      onChange={(e) => {
+                        commentLock.resetKey();
+                        setCommentConflict(null);
+                        setCommentBody(e.target.value);
+                      }}
+                      placeholder="Add a follow-up message..."
+                      className="pg-input min-w-0 flex-1 text-xs"
+                    />
+                    <button
+                      type="submit"
+                      disabled={postingComment || commentBody.trim().length < 2}
+                      className="pg-btn-primary shrink-0 px-3.5 py-2 text-xs disabled:opacity-60"
+                    >
+                      <Send className="h-3.5 w-3.5" />
+                      <span>{postingComment ? 'Sending...' : 'Reply'}</span>
+                    </button>
+                  </div>
                 </form>
               )}
             </div>
@@ -301,7 +322,9 @@ export function RaiseComplaintModal({ open, onClose, onSubmitted }: RaiseComplai
   const [description, setDescription] = useState('');
   const [photoUrl, setPhotoUrl] = useState('');
   const [uploading, setUploading] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
+  const [complaintConflict, setComplaintConflict] = useState<DuplicateConflictInfo | null>(null);
+  const complaintLock = useSubmissionLock('tenant-cmp');
+  const submitting = complaintLock.submitting;
   const photoUploadRef = useRef<FileUploadFieldHandle | null>(null);
 
   const selectedCategoryObj =
@@ -311,36 +334,43 @@ export function RaiseComplaintModal({ open, onClose, onSubmitted }: RaiseComplai
     if (submitting) return;
     photoUploadRef.current?.cancel();
     setPhotoUrl('');
+    setComplaintConflict(null);
     onClose();
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (submitting || uploading) return;
-    setSubmitting(true);
-    try {
-      await apiFetch('/api/tenant/complaints', {
-        method: 'POST',
-        body: JSON.stringify({
-          title: title.trim(),
-          category: selectedCategoryObj.value,
-          priority,
-          description: description.trim(),
-          photoUrl: photoUrl || null,
-        }),
-      });
-      photoUploadRef.current?.markCommitted();
-      showToast('Complaint submitted to hostel management');
-      setTitle('');
-      setDescription('');
-      setPhotoUrl('');
-      onClose();
-      await onSubmitted();
-    } catch (err: any) {
-      showToast(err.message || 'Could not submit complaint', 'error');
-    } finally {
-      setSubmitting(false);
-    }
+    if (uploading) return;
+    await complaintLock.runLocked(async (idempotencyKey) => {
+      setComplaintConflict(null);
+      try {
+        await apiFetch('/api/tenant/complaints', {
+          method: 'POST',
+          body: JSON.stringify({
+            title: title.trim(),
+            category: selectedCategoryObj.value,
+            priority,
+            description: description.trim(),
+            photoUrl: photoUrl || null,
+            idempotencyKey,
+          }),
+        });
+        photoUploadRef.current?.markCommitted();
+        showToast('Complaint submitted to hostel management');
+        setTitle('');
+        setDescription('');
+        setPhotoUrl('');
+        onClose();
+        await onSubmitted();
+      } catch (err: any) {
+        const parsed = parseDuplicateConflict(err);
+        if (parsed) {
+          setComplaintConflict(parsed);
+        } else {
+          showToast(err.message || 'Could not submit complaint', 'error');
+        }
+      }
+    });
   };
 
   const inputClass = 'pg-input mt-1 w-full text-sm';
@@ -441,6 +471,16 @@ export function RaiseComplaintModal({ open, onClose, onSubmitted }: RaiseComplai
             />
           </div>
         </div>
+
+        {complaintConflict && (
+          <div className="mt-4">
+            <DuplicateConflictBanner
+              conflict={complaintConflict}
+              onViewExisting={handleClose}
+              onCancel={handleClose}
+            />
+          </div>
+        )}
 
         <div className="mt-6 flex justify-end gap-2">
           <button

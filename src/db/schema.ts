@@ -249,6 +249,7 @@ export const users = pgTable(
   (table) => [
     index('users_org_idx').on(table.organizationId),
     uniqueIndex('users_email_idx').on(table.email),
+    uniqueIndex('users_lower_email_unique_idx').on(sql`lower(trim(${table.email}))`),
     index('users_phone_idx').on(table.phone),
   ]
 );
@@ -306,12 +307,24 @@ export const properties = pgTable(
     ownerConfiguredAt: timestamp('owner_configured_at'),
     logbookActivatedAt: timestamp('logbook_activated_at'),
     logbookActivatedByUserId: integer('logbook_activated_by_user_id').references(() => users.id),
+    idempotencyKey: text('idempotency_key'),
     deletedAt: timestamp('deleted_at'),
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
   (table) => [
     uniqueIndex('properties_slug_idx').on(table.slug),
+    uniqueIndex('properties_org_idempotency_idx').on(table.organizationId, table.idempotencyKey),
+    uniqueIndex('properties_org_active_name_city_unique_idx')
+      .on(table.organizationId, sql`lower(trim(${table.name}))`, sql`lower(trim(${table.city}))`)
+      .where(sql`${table.deletedAt} IS NULL AND ${table.recordStatus} = 'ACTIVE'`),
+    uniqueIndex('properties_active_name_city_locality_unique_idx')
+      .on(
+        sql`lower(trim(${table.name}))`,
+        sql`lower(trim(${table.city}))`,
+        sql`lower(trim(${table.locality}))`
+      )
+      .where(sql`${table.deletedAt} IS NULL AND ${table.recordStatus} = 'ACTIVE'`),
     index('properties_org_idx').on(table.organizationId),
     index('properties_record_status_idx').on(table.recordStatus),
     check(
@@ -359,6 +372,11 @@ export const floors = pgTable(
   (table) => [
     index('floors_org_idx').on(table.organizationId),
     index('floors_property_idx').on(table.propertyId),
+    uniqueIndex('floors_property_number_unique_idx').on(table.propertyId, table.floorNumber),
+    uniqueIndex('floors_property_name_unique_idx').on(
+      table.propertyId,
+      sql`lower(trim(${table.name}))`
+    ),
   ]
 );
 
@@ -387,6 +405,10 @@ export const rooms = pgTable(
     index('rooms_org_idx').on(table.organizationId),
     index('rooms_property_idx').on(table.propertyId),
     index('rooms_floor_idx').on(table.floorId),
+    uniqueIndex('rooms_property_number_unique_idx').on(
+      table.propertyId,
+      sql`lower(trim(${table.roomNumber}))`
+    ),
   ]
 );
 
@@ -419,6 +441,10 @@ export const beds = pgTable(
     index('beds_room_idx').on(table.roomId),
     index('beds_status_idx').on(table.status),
     uniqueIndex('beds_room_label_idx').on(table.roomId, table.bedLabel),
+    uniqueIndex('beds_room_norm_label_unique_idx').on(
+      table.roomId,
+      sql`lower(trim(${table.bedLabel}))`
+    ),
   ]
 );
 
@@ -475,6 +501,7 @@ export const tenants = pgTable(
     depositStatus: depositStatusEnum('deposit_status').notNull().default('HELD'),
     depositDeductions: integer('deposit_deductions').notNull().default(0),
     depositSettlementNote: text('deposit_settlement_note'),
+    idempotencyKey: text('idempotency_key'),
     deletedAt: timestamp('deleted_at'),
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
@@ -488,10 +515,24 @@ export const tenants = pgTable(
     index('tenants_user_idx').on(table.userId),
     index('tenants_link_status_idx').on(table.accountLinkStatus),
     uniqueIndex('tenants_id_org_idx').on(table.id, table.organizationId),
+    uniqueIndex('tenants_org_idempotency_idx').on(table.organizationId, table.idempotencyKey),
     uniqueIndex('tenants_active_bed_idx')
       .on(table.bedId)
       .where(
         sql`${table.bedId} IS NOT NULL AND ${table.deletedAt} IS NULL AND ${table.status} IN ('ACTIVE', 'NOTICE')`
+      ),
+    uniqueIndex('tenants_active_property_phone_unique_idx')
+      .on(
+        table.propertyId,
+        sql`right(regexp_replace(coalesce(${table.phone}, ''), '\\D', '', 'g'), 10)`
+      )
+      .where(
+        sql`${table.deletedAt} IS NULL AND ${table.status} IN ('ACTIVE', 'NOTICE') AND length(regexp_replace(coalesce(${table.phone}, ''), '\\D', '', 'g')) >= 10`
+      ),
+    uniqueIndex('tenants_active_user_unique_idx')
+      .on(table.userId)
+      .where(
+        sql`${table.userId} IS NOT NULL AND ${table.deletedAt} IS NULL AND ${table.status} IN ('ACTIVE', 'NOTICE')`
       ),
     check(
       'tenants_record_source_check',
@@ -535,6 +576,7 @@ export const invitations = pgTable(
     acceptedAt: timestamp('accepted_at'),
     revokedAt: timestamp('revoked_at'),
     expiredAt: timestamp('expired_at'),
+    idempotencyKey: text('idempotency_key'),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
   (table) => [
@@ -548,6 +590,15 @@ export const invitations = pgTable(
       sql`${table.role} IN ('OWNER', 'MANAGER', 'TENANT') AND ((${table.role} = 'TENANT') = (${table.tenantId} IS NOT NULL))`
     ),
     uniqueIndex('invitations_token_hash_idx').on(table.tokenHash),
+    uniqueIndex('invitations_org_idempotency_idx').on(table.organizationId, table.idempotencyKey),
+    uniqueIndex('invitations_active_org_email_role_unique_idx')
+      .on(table.organizationId, sql`lower(trim(${table.email}))`, table.role)
+      .where(sql`${table.acceptedAt} IS NULL AND ${table.revokedAt} IS NULL AND ${table.expiredAt} IS NULL`),
+    uniqueIndex('invitations_active_tenant_unique_idx')
+      .on(table.organizationId, table.tenantId)
+      .where(
+        sql`${table.tenantId} IS NOT NULL AND ${table.acceptedAt} IS NULL AND ${table.revokedAt} IS NULL AND ${table.expiredAt} IS NULL`
+      ),
     index('invitations_org_idx').on(table.organizationId),
     index('invitations_tenant_idx').on(table.tenantId),
     index('invitations_expires_idx').on(table.expiresAt),
@@ -604,6 +655,9 @@ export const invoices = pgTable(
     uniqueIndex('invoices_tenant_period_normal_idx')
       .on(table.tenantId, table.periodYear, table.periodMonth)
       .where(sql`${table.source} = 'NORMAL'`),
+    uniqueIndex('invoices_tenant_opening_balance_unique_idx')
+      .on(table.tenantId)
+      .where(sql`${table.source} = 'OPENING_BALANCE'`),
   ]
 );
 
@@ -681,6 +735,9 @@ export const payments = pgTable(
     index('payments_approval_idx').on(table.approvalStatus),
     index('payments_gateway_order_idx').on(table.gatewayOrderId),
     uniqueIndex('payments_org_idempotency_idx').on(table.organizationId, table.idempotencyKey),
+    uniqueIndex('payments_gateway_order_unique_idx')
+      .on(table.gatewayOrderId)
+      .where(sql`${table.gatewayOrderId} IS NOT NULL AND ${table.source} <> 'REVERSAL'`),
   ]
 );
 
@@ -807,6 +864,7 @@ export const expenses = pgTable(
     expenseDate: text('expense_date').notNull(), // YYYY-MM-DD
     vendor: text('vendor').notNull().default(''),
     note: text('note').notNull().default(''),
+    reference: text('reference').notNull().default(''),
     recordedByUserId: integer('recorded_by_user_id').references(() => users.id),
     idempotencyKey: text('idempotency_key'),
     createdAt: timestamp('created_at').defaultNow().notNull(),
@@ -815,6 +873,7 @@ export const expenses = pgTable(
   (table) => [
     uniqueIndex('expenses_id_org_idx').on(table.id, table.organizationId),
     uniqueIndex('expenses_org_idempotency_idx').on(table.organizationId, table.idempotencyKey),
+    index('expenses_org_ref_idx').on(table.organizationId, sql`lower(trim(${table.reference}))`),
     index('expenses_org_idx').on(table.organizationId),
     index('expenses_property_idx').on(table.propertyId),
     index('expenses_date_idx').on(table.expenseDate),
@@ -875,6 +934,7 @@ export const complaints = pgTable(
     priority: complaintPriorityEnum('priority').notNull().default('MEDIUM'),
     status: complaintStatusEnum('status').notNull().default('OPEN'),
     assignedToUserId: integer('assigned_to_user_id').references(() => users.id),
+    idempotencyKey: text('idempotency_key'),
     resolvedAt: timestamp('resolved_at'),
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
@@ -884,6 +944,7 @@ export const complaints = pgTable(
     index('complaints_property_idx').on(table.propertyId),
     index('complaints_tenant_idx').on(table.tenantId),
     index('complaints_status_idx').on(table.status),
+    uniqueIndex('complaints_org_idempotency_idx').on(table.organizationId, table.idempotencyKey),
   ]
 );
 
@@ -901,11 +962,13 @@ export const complaintComments = pgTable(
     authorName: text('author_name').notNull(),
     authorRole: text('author_role').notNull(),
     body: text('body').notNull(),
+    idempotencyKey: text('idempotency_key'),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
   (table) => [
     index('complaint_comments_complaint_idx').on(table.complaintId),
     index('complaint_comments_org_idx').on(table.organizationId),
+    uniqueIndex('complaint_comments_org_idempotency_idx').on(table.organizationId, table.idempotencyKey),
   ]
 );
 
@@ -922,6 +985,7 @@ export const notices = pgTable(
     pinned: boolean('pinned').notNull().default(false),
     createdByUserId: integer('created_by_user_id').references(() => users.id),
     createdByName: text('created_by_name').notNull().default('Management'),
+    idempotencyKey: text('idempotency_key'),
     archivedAt: timestamp('archived_at'),
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
@@ -929,6 +993,7 @@ export const notices = pgTable(
   (table) => [
     index('notices_org_idx').on(table.organizationId),
     index('notices_property_idx').on(table.propertyId),
+    uniqueIndex('notices_org_idempotency_idx').on(table.organizationId, table.idempotencyKey),
   ]
 );
 
@@ -951,6 +1016,7 @@ export const enquiries = pgTable(
     status: enquiryStatusEnum('status').notNull().default('NEW_ENQUIRY'),
     source: text('source').notNull().default('PUBLIC_LISTING'),
     notes: text('notes').notNull().default(''),
+    idempotencyKey: text('idempotency_key'),
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
@@ -958,6 +1024,7 @@ export const enquiries = pgTable(
     index('enquiries_org_idx').on(table.organizationId),
     index('enquiries_property_idx').on(table.propertyId),
     index('enquiries_status_idx').on(table.status),
+    uniqueIndex('enquiries_org_idempotency_idx').on(table.organizationId, table.idempotencyKey),
   ]
 );
 
@@ -1195,6 +1262,7 @@ export const moveOutRequests = pgTable(
     ownerNote: text('owner_note').notNull().default(''),
     reviewedByUserId: integer('reviewed_by_user_id').references(() => users.id),
     reviewedAt: timestamp('reviewed_at'),
+    idempotencyKey: text('idempotency_key'),
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
@@ -1202,6 +1270,10 @@ export const moveOutRequests = pgTable(
     index('move_out_requests_org_idx').on(table.organizationId),
     index('move_out_requests_tenant_idx').on(table.tenantId),
     index('move_out_requests_status_idx').on(table.status),
+    uniqueIndex('move_out_requests_org_idempotency_idx').on(table.organizationId, table.idempotencyKey),
+    uniqueIndex('move_out_requests_active_tenant_unique_idx')
+      .on(table.tenantId)
+      .where(sql`${table.status} IN ('SUBMITTED', 'UNDER_REVIEW')`),
   ]
 );
 
@@ -1224,6 +1296,7 @@ export const dailyLogbookEntries = pgTable(
     recordedByUserId: integer('recorded_by_user_id')
       .references(() => users.id)
       .notNull(),
+    idempotencyKey: text('idempotency_key'),
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
@@ -1239,6 +1312,7 @@ export const dailyLogbookEntries = pgTable(
     index('daily_logbook_entries_org_idx').on(table.organizationId),
     index('daily_logbook_entries_property_date_idx').on(table.propertyId, table.entryDate),
     index('daily_logbook_entries_tenant_idx').on(table.tenantId),
+    uniqueIndex('daily_logbook_entries_org_idempotency_idx').on(table.organizationId, table.idempotencyKey),
   ]
 );
 
@@ -1765,6 +1839,7 @@ export const coupons = pgTable(
         AND (${table.minTenantCount} IS NULL OR ${table.maxTenantCount} IS NULL OR ${table.maxTenantCount} >= ${table.minTenantCount})`
     ),
     uniqueIndex('coupons_code_idx').on(table.code),
+    uniqueIndex('coupons_lower_code_unique_idx').on(sql`lower(trim(${table.code}))`),
     index('coupons_active_dates_idx').on(table.isActive, table.startsAt, table.expiresAt),
   ]
 );
@@ -2075,6 +2150,12 @@ export const subscriptionPaymentAttempts = pgTable(
     ),
     index('sub_payment_attempts_invoice_idx').on(table.subscriptionInvoiceId, table.status),
     index('sub_payment_attempts_provider_order_idx').on(table.provider, table.providerOrderId),
+    uniqueIndex('sub_payment_attempts_provider_order_unique_idx')
+      .on(table.provider, table.providerOrderId)
+      .where(sql`${table.providerOrderId} IS NOT NULL`),
+    uniqueIndex('sub_payment_attempts_provider_payment_unique_idx')
+      .on(table.provider, table.providerPaymentId)
+      .where(sql`${table.providerPaymentId} IS NOT NULL`),
   ]
 );
 
@@ -2727,6 +2808,9 @@ export const propertyReviews = pgTable(
       table.createdAt
     ),
     index('property_reviews_org_idx').on(table.organizationId),
+    uniqueIndex('property_reviews_property_user_unique_idx')
+      .on(table.propertyId, table.reviewerUserId)
+      .where(sql`${table.reviewerUserId} IS NOT NULL`),
     check('property_reviews_rating_check', sql`${table.rating} >= 1 AND ${table.rating} <= 5`),
     check(
       'property_reviews_moderation_check',
@@ -2773,6 +2857,7 @@ export const hostelClaimRequests = pgTable(
     invitationId: integer('invitation_id').references(() => invitations.id, {
       onDelete: 'set null',
     }),
+    idempotencyKey: text('idempotency_key'),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
@@ -2780,6 +2865,13 @@ export const hostelClaimRequests = pgTable(
     index('hostel_claim_requests_property_idx').on(table.propertyId, table.status),
     index('hostel_claim_requests_org_idx').on(table.organizationId, table.status),
     index('hostel_claim_requests_created_idx').on(table.createdAt),
+    uniqueIndex('hostel_claim_requests_property_idempotency_idx').on(
+      table.propertyId,
+      table.idempotencyKey
+    ),
+    uniqueIndex('hostel_claim_requests_active_email_unique_idx')
+      .on(table.propertyId, sql`lower(trim(${table.claimantEmail}))`)
+      .where(sql`${table.status} IN ('PENDING', 'INVITATION_SENT')`),
     check(
       'hostel_claim_requests_tier_check',
       sql`${table.requestedAccountTier} IN ('LISTING_ONLY', 'LISTING_AND_SOFTWARE')`

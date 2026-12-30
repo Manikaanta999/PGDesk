@@ -4,10 +4,12 @@ import { useSearchParams } from 'react-router-dom';
 import { CheckCircle2, MessageSquare, Send } from 'lucide-react';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { AuthorizedImage } from '../../components/ui/AuthorizedImage';
+import { DuplicateConflictBanner } from '../../components/ui/DuplicateConflictBanner';
 import { ErrorRetryCard } from '../../components/ui/ErrorRetryCard';
 import { useLanguage } from '../../context/LanguageContext';
 import { useToast } from '../../context/ToastContext';
 import { apiFetch } from '../../lib/api';
+import { createClientIdempotencyKey, type DuplicateConflictInfo, parseDuplicateConflict } from '../../lib/duplicateProtection';
 import {
   formatComplaintCategory,
   formatComplaintStatus,
@@ -62,6 +64,10 @@ export function ComplaintsPage() {
   const [commentText, setCommentText] = useState('');
   const [updatingId, setUpdatingId] = useState<number | null>(null);
   const [postingComment, setPostingComment] = useState(false);
+  const updatingRef = useRef<number | null>(null);
+  const commentInFlightRef = useRef(false);
+  const commentKeyRef = useRef<string | null>(null);
+  const [commentConflict, setCommentConflict] = useState<DuplicateConflictInfo | null>(null);
   const detailRef = useRef<HTMLDivElement | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -120,7 +126,8 @@ export function ComplaintsPage() {
     patch: { status?: string; assignedToUserId?: number | null },
     successMessage = 'Complaint updated'
   ) => {
-    if (updatingId === id) return;
+    if (updatingId === id || updatingRef.current === id) return;
+    updatingRef.current = id;
     setUpdatingId(id);
     try {
       await apiFetch(`/api/complaints/${id}`, {
@@ -132,25 +139,38 @@ export function ComplaintsPage() {
     } catch (err: any) {
       showToast(err.message || 'Update failed', 'error');
     } finally {
+      updatingRef.current = null;
       setUpdatingId(null);
     }
   };
 
   const postComment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!active || !commentText.trim() || postingComment) return;
+    if (!active || !commentText.trim() || postingComment || commentInFlightRef.current) return;
+    commentInFlightRef.current = true;
+    const idempotencyKey = commentKeyRef.current ?? createClientIdempotencyKey('cmt');
+    commentKeyRef.current = idempotencyKey;
     setPostingComment(true);
+    setCommentConflict(null);
     try {
       await apiFetch(`/api/complaints/${active.id}/comments`, {
         method: 'POST',
-        body: JSON.stringify({ body: commentText }),
+        body: JSON.stringify({ body: commentText, idempotencyKey }),
       });
+      commentKeyRef.current = null;
       setCommentText('');
       showToast('Reply sent to student');
       await loadComplaints();
     } catch (err: any) {
-      showToast(err.message || 'Could not post comment', 'error');
+      const parsed = parseDuplicateConflict(err);
+      if (parsed) {
+        commentKeyRef.current = null;
+        setCommentConflict(parsed);
+      } else {
+        showToast(err.message || 'Could not post comment', 'error');
+      }
     } finally {
+      commentInFlightRef.current = false;
       setPostingComment(false);
     }
   };
@@ -388,10 +408,22 @@ export function ComplaintsPage() {
                     )}
                   </div>
 
+                  {commentConflict && (
+                    <div className="mt-3">
+                      <DuplicateConflictBanner
+                        conflict={commentConflict}
+                        onDismiss={() => setCommentConflict(null)}
+                      />
+                    </div>
+                  )}
                   <form onSubmit={postComment} className="mt-4 flex gap-2">
                     <input
                       value={commentText}
-                      onChange={(e) => setCommentText(e.target.value)}
+                      onChange={(e) => {
+                        commentKeyRef.current = null;
+                        setCommentConflict(null);
+                        setCommentText(e.target.value);
+                      }}
                       placeholder="Add staff update or reply to student..."
                       className="min-h-[40px] flex-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:bg-slate-950"
                     />

@@ -1,4 +1,4 @@
-import { FormEvent, useCallback, useEffect, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Building2,
   CheckCircle2,
@@ -23,12 +23,14 @@ import { ExactLocationPinField } from '../properties/ExactLocationPinField';
 import { HostelMediaEditor } from '../properties/HostelMediaEditor';
 import { AccessibleModal } from '../ui/AccessibleModal';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
+import { DuplicateConflictBanner } from '../ui/DuplicateConflictBanner';
 import { EmptyState } from '../ui/EmptyState';
 import { ErrorRetryCard } from '../ui/ErrorRetryCard';
 import { PageSkeleton } from '../ui/PageSkeleton';
 import { Select } from '../ui/Select';
 import { useToast } from '../../context/ToastContext';
 import { apiFetch } from '../../lib/api';
+import { createClientIdempotencyKey, type DuplicateConflictInfo, parseDuplicateConflict } from '../../lib/duplicateProtection';
 import {
   deleteUploadedFile,
   uploadFileWithProgress,
@@ -308,7 +310,20 @@ export function PlatformDirectoryHostelsWorkspace() {
     }
   };
 
+  const [togglingId, setTogglingId] = useState<number | null>(null);
+  const [moderatingId, setModeratingId] = useState<number | null>(null);
+  const [rejectingClaimId, setRejectingClaimId] = useState<number | null>(null);
+  const [createConflict, setCreateConflict] = useState<DuplicateConflictInfo | null>(null);
+  const createKeyRef = useRef<string | null>(null);
+  const createInFlightRef = useRef(false);
+  const toggleInFlightRef = useRef<number | null>(null);
+  const moderateInFlightRef = useRef<number | null>(null);
+  const rejectClaimInFlightRef = useRef<number | null>(null);
+
   const handleModerateReview = async (reviewId: number, action: 'APPROVE' | 'HIDE') => {
+    if (moderateInFlightRef.current === reviewId || moderatingId === reviewId) return;
+    moderateInFlightRef.current = reviewId;
+    setModeratingId(reviewId);
     try {
       await apiFetch(`/api/platform/directory-hostels/reviews/${reviewId}/moderate`, {
         method: 'POST',
@@ -322,6 +337,9 @@ export function PlatformDirectoryHostelsWorkspace() {
       );
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not moderate rating', 'error');
+    } finally {
+      moderateInFlightRef.current = null;
+      setModeratingId(null);
     }
   };
 
@@ -340,6 +358,8 @@ export function PlatformDirectoryHostelsWorkspace() {
     setCreateExternalVideoDraft('');
     setCreateExternalVideos([]);
     setCreateStatusText(null);
+    setCreateConflict(null);
+    createKeyRef.current = null;
     setForm({
       name: '',
       locality: '',
@@ -423,8 +443,12 @@ export function PlatformDirectoryHostelsWorkspace() {
 
   const handleCreate = async (e: FormEvent) => {
     e.preventDefault();
-    if (creating) return;
+    if (creating || createInFlightRef.current) return;
+    createInFlightRef.current = true;
+    const idempotencyKey = createKeyRef.current ?? createClientIdempotencyKey('dir');
+    createKeyRef.current = idempotencyKey;
     setCreating(true);
+    setCreateConflict(null);
     try {
       const landmarks = form.landmarksText
         .split(',')
@@ -441,6 +465,7 @@ export function PlatformDirectoryHostelsWorkspace() {
         '/api/platform/directory-hostels',
         {
           method: 'POST',
+          headers: { 'Idempotency-Key': idempotencyKey },
           body: JSON.stringify({
             name: form.name.trim(),
             locality: form.locality.trim(),
@@ -456,9 +481,11 @@ export function PlatformDirectoryHostelsWorkspace() {
             videos: createExternalVideos,
             // Hold visibility off until media files finish uploading directly to this hostel's org
             isPublic: hasLocalMediaToUpload ? false : form.isPublic,
+            idempotencyKey,
           }),
         }
       );
+      createKeyRef.current = null;
 
       if (hasLocalMediaToUpload) {
         const propId = createdRes.hostel.id;
@@ -507,9 +534,16 @@ export function PlatformDirectoryHostelsWorkspace() {
       resetCreateForm();
       await loadData();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to create hostel', 'error');
-      await loadData();
+      const parsed = parseDuplicateConflict(err);
+      if (parsed) {
+        createKeyRef.current = null;
+        setCreateConflict(parsed);
+      } else {
+        showToast(err instanceof Error ? err.message : 'Failed to create hostel', 'error');
+        await loadData();
+      }
     } finally {
+      createInFlightRef.current = false;
       setCreating(false);
       setCreateStatusText(null);
     }
@@ -608,6 +642,9 @@ export function PlatformDirectoryHostelsWorkspace() {
   };
 
   const handleToggleVisibility = async (row: DirectoryHostelRow) => {
+    if (toggleInFlightRef.current === row.id || togglingId === row.id) return;
+    toggleInFlightRef.current = row.id;
+    setTogglingId(row.id);
     try {
       await apiFetch(`/api/platform/directory-hostels/${row.id}`, {
         method: 'PATCH',
@@ -621,6 +658,9 @@ export function PlatformDirectoryHostelsWorkspace() {
       await loadData();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not toggle visibility', 'error');
+    } finally {
+      toggleInFlightRef.current = null;
+      setTogglingId(null);
     }
   };
 
@@ -693,6 +733,9 @@ export function PlatformDirectoryHostelsWorkspace() {
   };
 
   const handleRejectClaim = async (claimId: number) => {
+    if (rejectClaimInFlightRef.current === claimId || rejectingClaimId === claimId) return;
+    rejectClaimInFlightRef.current = claimId;
+    setRejectingClaimId(claimId);
     try {
       await apiFetch(`/api/platform/directory-hostels/claims/${claimId}/reject`, {
         method: 'POST',
@@ -701,6 +744,9 @@ export function PlatformDirectoryHostelsWorkspace() {
       await loadData();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to reject request', 'error');
+    } finally {
+      rejectClaimInFlightRef.current = null;
+      setRejectingClaimId(null);
     }
   };
 
@@ -909,8 +955,9 @@ export function PlatformDirectoryHostelsWorkspace() {
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
+                        disabled={togglingId === h.id}
                         onClick={() => void handleToggleVisibility(h)}
-                        className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold ${
+                        className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold disabled:opacity-60 ${
                           h.isPublic
                             ? 'border-[#087BFA]/40 bg-[#087BFA]/10 text-[#087BFA] dark:border-[#00D9E8]/30 dark:bg-[#00D9E8]/10 dark:text-[#00D9E8]'
                             : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-white/10 dark:bg-white/5 dark:text-slate-300'
@@ -1026,16 +1073,18 @@ export function PlatformDirectoryHostelsWorkspace() {
                 <div className="flex shrink-0 flex-wrap items-center gap-2">
                   <button
                     type="button"
+                    disabled={moderatingId === rev.id}
                     onClick={() => void handleModerateReview(rev.id, 'APPROVE')}
-                    className="pg-btn-primary inline-flex min-h-[40px] items-center gap-1.5 px-3.5 py-2 text-xs"
+                    className="pg-btn-primary inline-flex min-h-[40px] items-center gap-1.5 px-3.5 py-2 text-xs disabled:opacity-60"
                   >
                     <CheckCircle2 className="h-3.5 w-3.5" />
                     <span>Approve &amp; Publish</span>
                   </button>
                   <button
                     type="button"
+                    disabled={moderatingId === rev.id}
                     onClick={() => void handleModerateReview(rev.id, 'HIDE')}
-                    className="inline-flex min-h-[40px] items-center rounded-xl border border-rose-200 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50 dark:border-rose-900/50 dark:text-rose-300 dark:hover:bg-rose-950/30"
+                    className="inline-flex min-h-[40px] items-center rounded-xl border border-rose-200 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-60 dark:border-rose-900/50 dark:text-rose-300 dark:hover:bg-rose-950/30"
                   >
                     Hide Spam
                   </button>
@@ -1118,8 +1167,9 @@ export function PlatformDirectoryHostelsWorkspace() {
                     </button>
                     <button
                       type="button"
+                      disabled={rejectingClaimId === c.id}
                       onClick={() => void handleRejectClaim(c.id)}
-                      className="inline-flex min-h-[40px] items-center rounded-xl border border-rose-200 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50 dark:border-rose-900/50 dark:text-rose-300 dark:hover:bg-rose-950/30"
+                      className="inline-flex min-h-[40px] items-center rounded-xl border border-rose-200 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-60 dark:border-rose-900/50 dark:text-rose-300 dark:hover:bg-rose-950/30"
                     >
                       Reject
                     </button>
@@ -1480,6 +1530,17 @@ export function PlatformDirectoryHostelsWorkspace() {
             only the hostel owner configures them after claiming.
           </div>
 
+          {createConflict && (
+            <DuplicateConflictBanner
+              conflict={createConflict}
+              onDismiss={() => setCreateConflict(null)}
+              onCancel={() => {
+                setCreateOpen(false);
+                resetCreateForm();
+              }}
+            />
+          )}
+
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
@@ -1720,7 +1781,18 @@ export function PlatformDirectoryHostelsWorkspace() {
                 <span>Visible in public hostel directory (uncheck to keep images private to Admin)</span>
               </label>
 
-              <div className="flex justify-end gap-2 pt-2">
+              {createConflict && (
+            <DuplicateConflictBanner
+              conflict={createConflict}
+              onDismiss={() => setCreateConflict(null)}
+              onCancel={() => {
+                setCreateOpen(false);
+                resetCreateForm();
+              }}
+            />
+          )}
+
+          <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
                   disabled={savingEdit}
@@ -1843,6 +1915,17 @@ export function PlatformDirectoryHostelsWorkspace() {
                 </button>
               </div>
             </div>
+          )}
+
+          {createConflict && (
+            <DuplicateConflictBanner
+              conflict={createConflict}
+              onDismiss={() => setCreateConflict(null)}
+              onCancel={() => {
+                setCreateOpen(false);
+                resetCreateForm();
+              }}
+            />
           )}
 
           <div className="flex justify-end gap-2 pt-2">

@@ -46,6 +46,13 @@ import {
   PROPERTY_SOCIAL_ENTITY_TYPE,
 } from '../propertySocialLinks.ts';
 import {
+  acquireAdvisoryLockIfSupported,
+  buildConflictPayload,
+  extractRequestIdempotencyKey,
+  isPgUniqueViolation,
+  normalizeComparableText,
+} from '../utils/duplicatePrevention.ts';
+import {
   mergePhotosAndVideos,
   resolveExternalVideoEmbed,
 } from '../../lib/propertyMedia.ts';
@@ -314,6 +321,13 @@ export function createPropertyWriteHandlers(deps: PropertyAttachmentDeps = {}) {
       if (!parsed.success) {
         return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid property data' });
       }
+      const { key: idempotencyKey, invalid: invalidIdempotencyKey } = extractRequestIdempotencyKey(
+        req,
+        parsed.data.idempotencyKey
+      );
+      if (invalidIdempotencyKey) {
+        return res.status(400).json({ error: 'Idempotency-Key must be between 8 and 128 characters.' });
+      }
 
       const [org] = await database
         .select()
@@ -392,6 +406,77 @@ export function createPropertyWriteHandlers(deps: PropertyAttachmentDeps = {}) {
       const combinedMedia = mergePhotosAndVideos(initialPhotos, videosList);
 
       const txResult = await database.transaction(async (tx) => {
+        await acquireAdvisoryLockIfSupported(tx, 'org-property-create', user.organizationId);
+
+        if (idempotencyKey) {
+          const [replayProp] = await tx
+            .select()
+            .from(schema.properties)
+            .where(
+              and(
+                eq(schema.properties.organizationId, user.organizationId),
+                eq(schema.properties.idempotencyKey, idempotencyKey)
+              )
+            )
+            .limit(1);
+          if (replayProp) {
+            return {
+              created: replayProp,
+              socialLinks: { ...EMPTY_PROPERTY_SOCIAL_LINKS },
+              manualVacantBeds: null,
+              idempotentReplay: true,
+            };
+          }
+        }
+
+        const existingActiveOrgProps = await tx
+          .select({
+            id: schema.properties.id,
+            name: schema.properties.name,
+            city: schema.properties.city,
+          })
+          .from(schema.properties)
+          .where(
+            and(
+              eq(schema.properties.organizationId, user.organizationId),
+              eq(schema.properties.recordStatus, 'ACTIVE'),
+              isNull(schema.properties.deletedAt)
+            )
+          );
+        const dupProp = existingActiveOrgProps.find(
+          (p) =>
+            normalizeComparableText(p.name) === normalizeComparableText(parsed.data.name) &&
+            normalizeComparableText(p.city) === normalizeComparableText(parsed.data.city)
+        );
+        if (dupProp) {
+          return {
+            errorStatus: 409 as const,
+            error: `A hostel named "${dupProp.name}" already exists in ${dupProp.city} under your account.`,
+            code: 'DUPLICATE_PROPERTY',
+            conflictRecord: {
+              entityType: 'PROPERTY' as const,
+              id: dupProp.id,
+              label: `${dupProp.name} (${dupProp.city})`,
+              viewUrl: `/dashboard/properties?propertyId=${dupProp.id}`,
+              editUrl: `/dashboard/properties?propertyId=${dupProp.id}&edit=1`,
+            },
+          };
+        }
+
+        if (typeof (tx as { execute?: unknown }).execute === 'function') {
+          const livePropLimit = checkPlanPropertyLimit({
+            planTier: org?.planTier,
+            currentProperties: existingActiveOrgProps.length,
+            subscription: org ?? null,
+          });
+          if (!livePropLimit.allowed) {
+            return {
+              errorStatus: livePropLimit.subscriptionBlocked ? 402 : 403,
+              error: livePropLimit.message || 'Property limit reached.',
+            };
+          }
+        }
+
         const mediaCheck = await validatePropertyPhotos(user, combinedMedia, [], tx, true);
         if (!mediaCheck.ok) {
           return { errorStatus: mediaCheck.status, error: mediaCheck.error };
@@ -421,6 +506,7 @@ export function createPropertyWriteHandlers(deps: PropertyAttachmentDeps = {}) {
             billingMode: parsed.data.billingMode,
             billingDay: parsed.data.billingDay,
             automationEnabled: false,
+            idempotencyKey,
           })
           .returning();
 
@@ -463,14 +549,20 @@ export function createPropertyWriteHandlers(deps: PropertyAttachmentDeps = {}) {
           });
         }
 
-        return { created, socialLinks, manualVacantBeds };
+        return { created, socialLinks, manualVacantBeds, idempotentReplay: false };
       });
 
       if ('errorStatus' in txResult && txResult.errorStatus !== undefined) {
-        return res.status(txResult.errorStatus).json({ error: txResult.error });
+        return res.status(txResult.errorStatus).json(
+          buildConflictPayload({
+            error: txResult.error || 'Could not create property',
+            code: ('code' in txResult && txResult.code) || 'PROPERTY_CREATE_ERROR',
+            conflictRecord: 'conflictRecord' in txResult ? txResult.conflictRecord : undefined,
+          })
+        );
       }
 
-      return res.status(201).json({
+      return res.status(txResult.idempotentReplay ? 200 : 201).json({
         property: {
           ...txResult.created,
           photos: initialPhotos,
@@ -478,8 +570,28 @@ export function createPropertyWriteHandlers(deps: PropertyAttachmentDeps = {}) {
           socialLinks: txResult.socialLinks,
           manualVacantBeds: txResult.manualVacantBeds,
         },
+        idempotentReplay: txResult.idempotentReplay,
       });
     } catch (err) {
+      if (
+        isPgUniqueViolation(err, 'properties_org_active_name_city_unique_idx') ||
+        isPgUniqueViolation(err, 'properties_active_name_city_locality_unique_idx')
+      ) {
+        return res.status(409).json(
+          buildConflictPayload({
+            error: 'A hostel with this name already exists in this city/locality.',
+            code: 'DUPLICATE_PROPERTY',
+          })
+        );
+      }
+      if (isPgUniqueViolation(err, 'properties_org_idempotency_idx')) {
+        return res.status(409).json(
+          buildConflictPayload({
+            error: 'Duplicate property submission prevented.',
+            code: 'DUPLICATE_SUBMISSION',
+          })
+        );
+      }
       logServerError('properties.create_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
       return res.status(500).json({ error: 'Failed to create property' });
     }
@@ -1197,18 +1309,58 @@ propertiesRouter.post('/:id/floors', requireAuth, requireRole('OWNER', 'MANAGER'
       return res.status(409).json({ error: 'Archived or closed hostels cannot add floors or rooms.' });
     }
 
-    const [created] = await db
-      .insert(schema.floors)
-      .values({
-        organizationId: user.organizationId,
-        propertyId: propId,
-        name: parsed.data.name,
-        floorNumber: parsed.data.floorNumber,
-      })
-      .returning();
+    const floorResult = await db.transaction(async (tx) => {
+      await acquireAdvisoryLockIfSupported(tx, 'property-floor', propId);
+      const existingFloors = await tx
+        .select()
+        .from(schema.floors)
+        .where(and(eq(schema.floors.propertyId, propId), eq(schema.floors.organizationId, user.organizationId)));
+      const dupFloor = existingFloors.find(
+        (f) =>
+          f.floorNumber === parsed.data.floorNumber ||
+          normalizeComparableText(f.name) === normalizeComparableText(parsed.data.name)
+      );
+      if (dupFloor) {
+        return { conflict: dupFloor as typeof schema.floors.$inferSelect };
+      }
 
-    return res.status(201).json({ floor: created });
+      const [created] = await tx
+        .insert(schema.floors)
+        .values({
+          organizationId: user.organizationId,
+          propertyId: propId,
+          name: parsed.data.name,
+          floorNumber: parsed.data.floorNumber,
+        })
+        .returning();
+      return { created };
+    });
+
+    if ('conflict' in floorResult && floorResult.conflict) {
+      return res.status(409).json(
+        buildConflictPayload({
+          error: `Floor "${floorResult.conflict.name}" (Floor #${floorResult.conflict.floorNumber}) already exists in this hostel.`,
+          code: 'DUPLICATE_FLOOR',
+          conflictRecord: {
+            entityType: 'FLOOR',
+            id: floorResult.conflict.id,
+            label: floorResult.conflict.name,
+            viewUrl: `/dashboard/properties?propertyId=${propId}`,
+          },
+        })
+      );
+    }
+
+    return res.status(201).json({ floor: floorResult.created });
   } catch (err) {
+    if (isPgUniqueViolation(err)) {
+      return res.status(409).json(
+        buildConflictPayload({
+          error: 'A floor with this number or name already exists in this hostel.',
+          code: 'DUPLICATE_FLOOR',
+        })
+      );
+    }
     logServerError('properties.floor_create_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
     return res.status(500).json({ error: 'Failed to add floor' });
   }
@@ -1252,6 +1404,8 @@ propertiesRouter.post('/:id/rooms', requireAuth, requireRole('OWNER', 'MANAGER')
             : 4);
 
     const result = await db.transaction(async (tx) => {
+      await acquireAdvisoryLockIfSupported(tx, 'org-room-bed-limit', user.organizationId);
+      await acquireAdvisoryLockIfSupported(tx, 'property-room', propId);
       const [prop] = await tx
         .select({ id: schema.properties.id, recordStatus: schema.properties.recordStatus })
         .from(schema.properties)
@@ -1262,9 +1416,20 @@ propertiesRouter.post('/:id/rooms', requireAuth, requireRole('OWNER', 'MANAGER')
             isNull(schema.properties.deletedAt)
           )
         )
+        .for('update')
         .limit(1);
       if (!prop || !isActiveHostelProperty(prop)) {
         throw new RoomCapacityError(409, 'Archived or closed hostels cannot add active rooms or beds.');
+      }
+      const existingRoomsInProp = await tx
+        .select({ id: schema.rooms.id, roomNumber: schema.rooms.roomNumber, floorId: schema.rooms.floorId })
+        .from(schema.rooms)
+        .where(and(eq(schema.rooms.propertyId, propId), eq(schema.rooms.organizationId, user.organizationId)));
+      const dupRoom = existingRoomsInProp.find(
+        (r) => normalizeComparableText(r.roomNumber) === normalizeComparableText(parsed.data.roomNumber)
+      );
+      if (dupRoom) {
+        return { dupRoom };
       }
       const [org] = await tx
         .select()
@@ -1351,10 +1516,33 @@ propertiesRouter.post('/:id/rooms', requireAuth, requireRole('OWNER', 'MANAGER')
       return { room, beds };
     });
 
+    if ('dupRoom' in result && result.dupRoom) {
+      return res.status(409).json(
+        buildConflictPayload({
+          error: `Room ${result.dupRoom.roomNumber} already exists in this hostel.`,
+          code: 'DUPLICATE_ROOM',
+          conflictRecord: {
+            entityType: 'ROOM',
+            id: result.dupRoom.id,
+            label: `Room ${result.dupRoom.roomNumber}`,
+            viewUrl: `/dashboard/properties?propertyId=${propId}`,
+          },
+        })
+      );
+    }
+
     return res.status(201).json({ ...result, capacity: result.beds.length });
   } catch (err) {
     if (err instanceof RoomCapacityError) {
       return res.status(err.status).json({ error: err.message });
+    }
+    if (isPgUniqueViolation(err)) {
+      return res.status(409).json(
+        buildConflictPayload({
+          error: 'A room with this number already exists in this hostel.',
+          code: 'DUPLICATE_ROOM',
+        })
+      );
     }
     logServerError('properties.room_create_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
     return res.status(500).json({ error: 'Failed to add room and beds' });
@@ -1411,6 +1599,20 @@ export function createRoomAndBedMutationHandlers(deps: PropertyAttachmentDeps = 
           return { kind: 'ARCHIVED_PROPERTY' as const };
         }
 
+        await acquireAdvisoryLockIfSupported(tx, 'property-room', existing.propertyId);
+        const siblingRooms = await tx
+          .select({ id: schema.rooms.id, roomNumber: schema.rooms.roomNumber })
+          .from(schema.rooms)
+          .where(and(eq(schema.rooms.propertyId, existing.propertyId), eq(schema.rooms.organizationId, user.organizationId)));
+        const dupRoom = siblingRooms.find(
+          (r) =>
+            r.id !== existing.id &&
+            normalizeComparableText(r.roomNumber) === normalizeComparableText(parsed.data.roomNumber)
+        );
+        if (dupRoom) {
+          return { kind: 'DUPLICATE_ROOM' as const, dupRoom };
+        }
+
         const [room] = await tx
           .update(schema.rooms)
           .set({
@@ -1450,9 +1652,30 @@ export function createRoomAndBedMutationHandlers(deps: PropertyAttachmentDeps = 
       if (updated.kind === 'ARCHIVED_PROPERTY') {
         return res.status(409).json({ error: 'Archived or deleted hostels cannot edit rooms or beds.' });
       }
+      if (updated.kind === 'DUPLICATE_ROOM') {
+        return res.status(409).json(
+          buildConflictPayload({
+            error: `Room ${updated.dupRoom.roomNumber} already exists in this hostel.`,
+            code: 'DUPLICATE_ROOM',
+            conflictRecord: {
+              entityType: 'ROOM',
+              id: updated.dupRoom.id,
+              label: `Room ${updated.dupRoom.roomNumber}`,
+            },
+          })
+        );
+      }
 
       return res.json({ room: updated.room });
     } catch (err) {
+      if (isPgUniqueViolation(err)) {
+        return res.status(409).json(
+          buildConflictPayload({
+            error: 'Another room with this room number already exists in this hostel.',
+            code: 'DUPLICATE_ROOM',
+          })
+        );
+      }
       logServerError('properties.room_update_failed', err, {
         req,
         res,
@@ -1640,11 +1863,32 @@ export function createHistoricalPropertyHandlers(deps: PropertyAttachmentDeps = 
         return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid archived hostel details' });
       }
       const d = parsed.data;
+      const { key: idempotencyKey, invalid: invalidIdempotencyKey } = extractRequestIdempotencyKey(
+        req,
+        req.body?.idempotencyKey
+      );
+      if (invalidIdempotencyKey) {
+        return res.status(400).json({ error: 'Idempotency-Key must be between 8 and 128 characters.' });
+      }
       const baseSlug = slugify(d.name) || 'archived-pg';
       const slug = `${baseSlug}-arch-${Date.now().toString().slice(-5)}`;
       const cleanPhone = d.contactPhone ? d.contactPhone.replace(/\D/g, '').slice(-10) : '';
 
       const created = await database.transaction(async (tx) => {
+        await acquireAdvisoryLockIfSupported(tx, 'org-archived-prop', user.organizationId);
+        if (idempotencyKey) {
+          const [replay] = await tx
+            .select()
+            .from(schema.properties)
+            .where(
+              and(
+                eq(schema.properties.organizationId, user.organizationId),
+                eq(schema.properties.idempotencyKey, idempotencyKey)
+              )
+            )
+            .limit(1);
+          if (replay) return { prop: replay, idempotentReplay: true };
+        }
         const [prop] = await tx
           .insert(schema.properties)
           .values({
@@ -1664,6 +1908,7 @@ export function createHistoricalPropertyHandlers(deps: PropertyAttachmentDeps = 
             isPublic: false,
             automationEnabled: false,
             recordStatus: 'ARCHIVED',
+            idempotencyKey,
           })
           .returning();
 
@@ -1678,11 +1923,22 @@ export function createHistoricalPropertyHandlers(deps: PropertyAttachmentDeps = 
           metadata: { recordStatus: 'ARCHIVED' },
         });
 
-        return prop;
+        return { prop, idempotentReplay: false };
       });
 
-      return res.status(201).json({ property: created });
+      return res.status(created.idempotentReplay ? 200 : 201).json({
+        property: created.prop,
+        idempotentReplay: created.idempotentReplay,
+      });
     } catch (err) {
+      if (isPgUniqueViolation(err)) {
+        return res.status(409).json(
+          buildConflictPayload({
+            error: 'Duplicate archived hostel submission prevented.',
+            code: 'DUPLICATE_PROPERTY',
+          })
+        );
+      }
       logServerError('properties.create_archived_failed', err, {
         req,
         res,

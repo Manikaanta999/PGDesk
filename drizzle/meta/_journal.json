@@ -239,6 +239,13 @@
       "when": 1798199387130,
       "tag": "0033_admin_curated_directory_and_account_deletion",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1798634178521,
+      "tag": "0034_duplicate_prevention_integrity",
+      "breakpoints": true
     }
   ]
 }

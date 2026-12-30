@@ -1,8 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { Select } from '../ui/Select';
 import { AccessibleModal } from '../ui/AccessibleModal';
+import { DuplicateConflictBanner } from '../ui/DuplicateConflictBanner';
 import { apiFetch } from '../../lib/api';
+import { createClientIdempotencyKey, type DuplicateConflictInfo, parseDuplicateConflict } from '../../lib/duplicateProtection';
 import { formatDateDDMMYYYY, formatDateTimeIST, formatINR } from '../../lib/format';
 import { useToast } from '../../context/ToastContext';
 
@@ -37,6 +39,14 @@ export function PlatformCouponsWorkspace() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [togglingCouponId, setTogglingCouponId] = useState<number | null>(null);
+  const [assigningCouponId, setAssigningCouponId] = useState<number | null>(null);
+  const [createConflict, setCreateConflict] = useState<DuplicateConflictInfo | null>(null);
+  const createInFlightRef = useRef(false);
+  const createKeyRef = useRef<string | null>(null);
+  const toggleInFlightRef = useRef<number | null>(null);
+  const assignInFlightRef = useRef<number | null>(null);
+  const retireInFlightRef = useRef(false);
 
   const [form, setForm] = useState({
     code: '',
@@ -79,17 +89,23 @@ export function PlatformCouponsWorkspace() {
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (busy || createInFlightRef.current) return;
     const numericVal = Number(form.discountInput);
     if (!Number.isFinite(numericVal) || numericVal <= 0) {
       showToast('Enter a positive discount value.', 'error');
       return;
     }
     const discountValue = Math.round(numericVal * 100);
+    createInFlightRef.current = true;
+    const idempotencyKey = createKeyRef.current ?? createClientIdempotencyKey('coupon');
+    createKeyRef.current = idempotencyKey;
 
     setBusy(true);
+    setCreateConflict(null);
     try {
       await apiFetch('/api/platform/coupons', {
         method: 'POST',
+        headers: { 'Idempotency-Key': idempotencyKey },
         body: JSON.stringify({
           code: form.code.trim().toUpperCase(),
           name: form.name.trim(),
@@ -115,17 +131,28 @@ export function PlatformCouponsWorkspace() {
           stackable: form.stackable,
         }),
       });
+      createKeyRef.current = null;
       showToast(`Coupon ${form.code.trim().toUpperCase()} created.`);
       setForm((prev) => ({ ...prev, code: '', name: '', description: '' }));
       await reload();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Coupon could not be created.', 'error');
+      const parsed = parseDuplicateConflict(err);
+      if (parsed) {
+        createKeyRef.current = null;
+        setCreateConflict(parsed);
+      } else {
+        showToast(err instanceof Error ? err.message : 'Coupon could not be created.', 'error');
+      }
     } finally {
+      createInFlightRef.current = false;
       setBusy(false);
     }
   };
 
   const toggleActive = async (coupon: CouponItem) => {
+    if (toggleInFlightRef.current === coupon.id || togglingCouponId === coupon.id) return;
+    toggleInFlightRef.current = coupon.id;
+    setTogglingCouponId(coupon.id);
     try {
       await apiFetch(`/api/platform/coupons/${coupon.id}`, {
         method: 'PATCH',
@@ -135,16 +162,20 @@ export function PlatformCouponsWorkspace() {
       await reload();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Coupon status update failed.', 'error');
+    } finally {
+      toggleInFlightRef.current = null;
+      setTogglingCouponId(null);
     }
   };
 
   const confirmRetire = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!retireTarget) return;
+    if (!retireTarget || busy || retireInFlightRef.current) return;
     if (retireReason.trim().length < 2) {
       setRetireError('Enter a reason (at least 2 characters).');
       return;
     }
+    retireInFlightRef.current = true;
     setBusy(true);
     setRetireError(null);
     try {
@@ -161,17 +192,21 @@ export function PlatformCouponsWorkspace() {
       setRetireError(msg);
       showToast(msg, 'error');
     } finally {
+      retireInFlightRef.current = false;
       setBusy(false);
     }
   };
 
   const handleAssignOrg = async (couponId: number) => {
+    if (assignInFlightRef.current === couponId || assigningCouponId === couponId) return;
     const raw = (assignOrgByCoupon[couponId] || '').trim();
     const organizationId = Number(raw);
     if (!Number.isSafeInteger(organizationId) || organizationId < 1) {
       showToast('Enter a valid Organization ID to assign.', 'error');
       return;
     }
+    assignInFlightRef.current = couponId;
+    setAssigningCouponId(couponId);
     try {
       await apiFetch(`/api/platform/coupons/${couponId}/assign`, {
         method: 'POST',
@@ -181,12 +216,23 @@ export function PlatformCouponsWorkspace() {
       setAssignOrgByCoupon((prev) => ({ ...prev, [couponId]: '' }));
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Assignment failed.', 'error');
+    } finally {
+      assignInFlightRef.current = null;
+      setAssigningCouponId(null);
     }
   };
 
   return (
     <div className="space-y-6">
       <form onSubmit={handleCreate} className="pg-card-static p-4 sm:p-5">
+        {createConflict && (
+          <div className="mb-3">
+            <DuplicateConflictBanner
+              conflict={createConflict}
+              onDismiss={() => setCreateConflict(null)}
+            />
+          </div>
+        )}
         <div className="border-b border-slate-200 pb-3 dark:border-slate-800">
           <h2 className="font-display text-lg font-bold">
             Create Promotional or Organization Coupon
@@ -468,17 +514,19 @@ export function PlatformCouponsWorkspace() {
                         />
                         <button
                           type="button"
+                          disabled={assigningCouponId === c.id}
                           onClick={() => void handleAssignOrg(c.id)}
-                          className="min-h-[38px] rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900"
+                          className="min-h-[38px] rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900"
                         >
-                          Assign
+                          {assigningCouponId === c.id ? 'Assigning...' : 'Assign'}
                         </button>
                       </div>
                       <div className="flex gap-2">
                         <button
                           type="button"
+                          disabled={togglingCouponId === c.id}
                           onClick={() => void toggleActive(c)}
-                          className="min-h-[38px] flex-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900"
+                          className="min-h-[38px] flex-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900"
                         >
                           {c.isActive ? 'Pause' : 'Activate'}
                         </button>
@@ -581,10 +629,11 @@ export function PlatformCouponsWorkspace() {
                             />
                             <button
                               type="button"
+                              disabled={assigningCouponId === c.id}
                               onClick={() => void handleAssignOrg(c.id)}
-                              className="rounded border border-slate-200 px-2 py-1 text-xs font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
+                              className="rounded border border-slate-200 px-2 py-1 text-xs font-medium hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:hover:bg-slate-800"
                             >
-                              Assign
+                              {assigningCouponId === c.id ? '...' : 'Assign'}
                             </button>
                           </div>
                         )}
@@ -594,8 +643,9 @@ export function PlatformCouponsWorkspace() {
                           <div className="flex flex-wrap gap-1.5">
                             <button
                               type="button"
+                              disabled={togglingCouponId === c.id}
                               onClick={() => void toggleActive(c)}
-                              className="rounded border border-slate-200 px-2 py-1 text-xs font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
+                              className="rounded border border-slate-200 px-2 py-1 text-xs font-medium hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:hover:bg-slate-800"
                             >
                               {c.isActive ? 'Pause' : 'Activate'}
                             </button>

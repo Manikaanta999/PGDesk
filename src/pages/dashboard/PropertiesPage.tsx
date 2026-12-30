@@ -1,5 +1,5 @@
 import { Select } from '../../components/ui/Select';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Archive,
@@ -33,6 +33,13 @@ import { HostelAmenitiesRulesEditor } from '../../components/properties/HostelAm
 import { HostelMediaEditor } from '../../components/properties/HostelMediaEditor';
 import { VisualBedMapSection } from '../../components/properties/VisualBedMapSection';
 import { AccessibleModal } from '../../components/ui/AccessibleModal';
+import { DuplicateConflictBanner } from '../../components/ui/DuplicateConflictBanner';
+import {
+  normalizeFrontendText,
+  parseDuplicateConflict,
+  useSubmissionLock,
+  type DuplicateConflictInfo,
+} from '../../lib/duplicateProtection';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { ErrorRetryCard } from '../../components/ui/ErrorRetryCard';
@@ -195,6 +202,16 @@ export function PropertiesPage() {
   const [loading, setLoading] = useState(true);
   const [selectedBed, setSelectedBed] = useState<{ bed: BedMapBed; room: BedMapRoom } | null>(null);
   const [bedNotesDraft, setBedNotesDraft] = useState('');
+  const [updatingBedId, setUpdatingBedId] = useState<number | null>(null);
+  const [restoringPropId, setRestoringPropId] = useState<number | null>(null);
+  const [propConflict, setPropConflict] = useState<DuplicateConflictInfo | null>(null);
+  const [floorConflict, setFloorConflict] = useState<DuplicateConflictInfo | null>(null);
+  const [roomConflict, setRoomConflict] = useState<DuplicateConflictInfo | null>(null);
+  const createPropLock = useSubmissionLock('prop');
+  const addFloorLock = useSubmissionLock('floor');
+  const addRoomLock = useSubmissionLock('room');
+  const bedStatusRef = useRef(false);
+  const restorePropRef = useRef(false);
 
   // Create Hostel Modal
   const [showAddProp, setShowAddProp] = useState(false);
@@ -502,80 +519,152 @@ export function PropertiesPage() {
 
   const handleCreateProperty = async (e: React.FormEvent) => {
     e.preventDefault();
-    try {
-      const landmarks = propForm.nearbyLandmarksText
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean)
-        .slice(0, 12);
-      const res = await apiFetch<{ property: PropertyItem }>('/api/properties', {
-        method: 'POST',
-        body: JSON.stringify({
-          name: propForm.name,
-          address: mergeAddressWithPincode(propForm.address, propForm.pincode),
-          locality: propForm.locality,
-          city: propForm.city,
-          latitude: propForm.latitude.trim() ? Number(propForm.latitude) : null,
-          longitude: propForm.longitude.trim() ? Number(propForm.longitude) : null,
-          nearbyLandmarks: landmarks,
-          genderType: propForm.genderType,
-          contactName: propForm.contactName,
-          contactPhone: propForm.contactPhone,
-          socialLinks: {
-            instagramUrl: propForm.instagramUrl.trim(),
-            facebookUrl: propForm.facebookUrl.trim(),
-            youtubeUrl: propForm.youtubeUrl.trim(),
-          },
-          ...(isListingOnly && propForm.manualVacantBeds !== null
-            ? { manualVacantBeds: propForm.manualVacantBeds }
-            : {}),
-          billingMode: propForm.billingMode,
-          billingDay: propForm.billingDay,
-          description: propForm.description,
-          photos: propForm.photos,
-          videos: propForm.videos,
-          amenities: propForm.amenities,
-          rules: propForm.rules,
-        }),
+    setPropConflict(null);
+    const localDup = properties.find(
+      (p) =>
+        normalizeFrontendText(p.name) === normalizeFrontendText(propForm.name) &&
+        normalizeFrontendText(p.city) === normalizeFrontendText(propForm.city)
+    );
+    if (localDup) {
+      setPropConflict({
+        message: `A hostel named "${localDup.name}" already exists in ${localDup.city}. Please review or edit it instead.`,
+        code: 'DUPLICATE_PROPERTY',
+        conflictRecord: {
+          entityType: 'PROPERTY',
+          id: localDup.id,
+          label: `${localDup.name} (${localDup.city})`,
+        },
       });
-      showToast(`Hostel "${res.property.name}" created`);
-      setShowAddProp(false);
-      setActivePropId(res.property.id);
-      await loadProperties();
+      return;
+    }
+
+    try {
+      await createPropLock.runLocked(async (idempotencyKey) => {
+        const landmarks = propForm.nearbyLandmarksText
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .slice(0, 12);
+        const res = await apiFetch<{ property: PropertyItem }>('/api/properties', {
+          method: 'POST',
+          headers: { 'Idempotency-Key': idempotencyKey },
+          body: JSON.stringify({
+            idempotencyKey,
+            name: propForm.name,
+            address: mergeAddressWithPincode(propForm.address, propForm.pincode),
+            locality: propForm.locality,
+            city: propForm.city,
+            latitude: propForm.latitude.trim() ? Number(propForm.latitude) : null,
+            longitude: propForm.longitude.trim() ? Number(propForm.longitude) : null,
+            nearbyLandmarks: landmarks,
+            genderType: propForm.genderType,
+            contactName: propForm.contactName,
+            contactPhone: propForm.contactPhone,
+            socialLinks: {
+              instagramUrl: propForm.instagramUrl.trim(),
+              facebookUrl: propForm.facebookUrl.trim(),
+              youtubeUrl: propForm.youtubeUrl.trim(),
+            },
+            ...(isListingOnly && propForm.manualVacantBeds !== null
+              ? { manualVacantBeds: propForm.manualVacantBeds }
+              : {}),
+            billingMode: propForm.billingMode,
+            billingDay: propForm.billingDay,
+            description: propForm.description,
+            photos: propForm.photos,
+            videos: propForm.videos,
+            amenities: propForm.amenities,
+            rules: propForm.rules,
+          }),
+        });
+        showToast(`Hostel "${res.property.name}" created`);
+        setShowAddProp(false);
+        setActivePropId(res.property.id);
+        await loadProperties();
+      });
     } catch (err: any) {
-      showToast(err.message || 'Failed to create hostel', 'error');
+      const conflict = parseDuplicateConflict(err);
+      if (conflict) {
+        setPropConflict(conflict);
+      } else {
+        showToast(err.message || 'Failed to create hostel', 'error');
+      }
     }
   };
 
   const handleAddFloor = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activePropId) return;
-    try {
-      await apiFetch(`/api/properties/${activePropId}/floors`, {
-        method: 'POST',
-        body: JSON.stringify(floorForm),
+    setFloorConflict(null);
+    const localDupFloor = floors.find(
+      (f) =>
+        f.floorNumber === floorForm.floorNumber ||
+        normalizeFrontendText(f.name) === normalizeFrontendText(floorForm.name)
+    );
+    if (localDupFloor) {
+      setFloorConflict({
+        message: `Floor "${localDupFloor.name}" (Floor #${localDupFloor.floorNumber}) already exists in this hostel.`,
+        code: 'DUPLICATE_FLOOR',
+        conflictRecord: { entityType: 'FLOOR', id: localDupFloor.id, label: localDupFloor.name },
       });
-      showToast('Floor added');
-      setShowAddFloor(false);
-      await loadBedMap(activePropId);
+      return;
+    }
+
+    try {
+      await addFloorLock.runLocked(async (idempotencyKey) => {
+        await apiFetch(`/api/properties/${activePropId}/floors`, {
+          method: 'POST',
+          headers: { 'Idempotency-Key': idempotencyKey },
+          body: JSON.stringify({ ...floorForm, idempotencyKey }),
+        });
+        showToast('Floor added');
+        setShowAddFloor(false);
+        await loadBedMap(activePropId);
+      });
     } catch (err: any) {
-      showToast(err.message || 'Failed to add floor', 'error');
+      const conflict = parseDuplicateConflict(err);
+      if (conflict) {
+        setFloorConflict(conflict);
+      } else {
+        showToast(err.message || 'Failed to add floor', 'error');
+      }
     }
   };
 
   const handleAddRoom = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activePropId) return;
-    try {
-      await apiFetch(`/api/properties/${activePropId}/rooms`, {
-        method: 'POST',
-        body: JSON.stringify(roomForm),
+    setRoomConflict(null);
+    const localDupRoom = floors
+      .flatMap((f) => f.rooms)
+      .find((r) => normalizeFrontendText(r.roomNumber) === normalizeFrontendText(roomForm.roomNumber));
+    if (localDupRoom) {
+      setRoomConflict({
+        message: `Room ${localDupRoom.roomNumber} already exists in this hostel. Review or edit that room instead.`,
+        code: 'DUPLICATE_ROOM',
+        conflictRecord: { entityType: 'ROOM', id: localDupRoom.id, label: `Room ${localDupRoom.roomNumber}` },
       });
-      showToast(`Room ${roomForm.roomNumber} and beds added`);
-      setShowAddRoom(false);
-      await Promise.all([loadBedMap(activePropId), loadProperties()]);
+      return;
+    }
+
+    try {
+      await addRoomLock.runLocked(async (idempotencyKey) => {
+        await apiFetch(`/api/properties/${activePropId}/rooms`, {
+          method: 'POST',
+          headers: { 'Idempotency-Key': idempotencyKey },
+          body: JSON.stringify({ ...roomForm, idempotencyKey }),
+        });
+        showToast(`Room ${roomForm.roomNumber} and beds added`);
+        setShowAddRoom(false);
+        await Promise.all([loadBedMap(activePropId), loadProperties()]);
+      });
     } catch (err: any) {
-      showToast(err.message || 'Failed to add room', 'error');
+      const conflict = parseDuplicateConflict(err);
+      if (conflict) {
+        setRoomConflict(conflict);
+      } else {
+        showToast(err.message || 'Failed to add room', 'error');
+      }
     }
   };
 
@@ -618,7 +707,9 @@ export function PropertiesPage() {
   };
 
   const handleBedStatusChange = async (bedId: number, status: BedMapBed['status']) => {
-    if (!activePropId) return;
+    if (!activePropId || bedStatusRef.current) return;
+    bedStatusRef.current = true;
+    setUpdatingBedId(bedId);
     try {
       await apiFetch(`/api/properties/beds/${bedId}`, {
         method: 'PATCH',
@@ -629,6 +720,9 @@ export function PropertiesPage() {
       await Promise.all([loadBedMap(activePropId), loadProperties()]);
     } catch (err: any) {
       showToast(err.message || 'Failed to update bed status', 'error');
+    } finally {
+      bedStatusRef.current = false;
+      setUpdatingBedId(null);
     }
   };
 
@@ -649,12 +743,18 @@ export function PropertiesPage() {
   };
 
   const handleRestoreProperty = async (prop: PropertyItem) => {
+    if (restorePropRef.current) return;
+    restorePropRef.current = true;
+    setRestoringPropId(prop.id);
     try {
       await apiFetch(`/api/properties/${prop.id}/restore`, { method: 'POST' });
       showToast(`"${prop.name}" restored to Active Hostels`);
       await loadProperties();
     } catch (err: any) {
       showToast(err.message || 'Could not restore hostel', 'error');
+    } finally {
+      restorePropRef.current = false;
+      setRestoringPropId(null);
     }
   };
 
@@ -1082,11 +1182,12 @@ export function PropertiesPage() {
                     {user?.role === 'OWNER' && (
                       <button
                         type="button"
+                        disabled={restoringPropId === p.id}
                         onClick={() => void handleRestoreProperty(p)}
-                        className="ml-auto inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1.5 text-[11px] font-medium text-slate-600 hover:bg-white dark:border-slate-700 dark:text-slate-300"
+                        className="ml-auto inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1.5 text-[11px] font-medium text-slate-600 hover:bg-white disabled:opacity-50 dark:border-slate-700 dark:text-slate-300"
                       >
                         <RotateCcw className="h-3 w-3" />
-                        Restore
+                        {restoringPropId === p.id ? 'Restoring...' : 'Restore'}
                       </button>
                     )}
                   </div>
@@ -1208,7 +1309,7 @@ export function PropertiesPage() {
                   <button
                     type="button"
                     onClick={() => handleBedStatusChange(selectedBed.bed.id, 'RESERVED')}
-                    disabled={selectedBed.bed.status === 'RESERVED'}
+                    disabled={selectedBed.bed.status === 'RESERVED' || updatingBedId === selectedBed.bed.id}
                     className="flex min-h-[76px] flex-col items-center justify-center gap-1.5 rounded-2xl border border-amber-500/40 bg-amber-500/10 px-2 py-3 text-center text-xs font-semibold text-amber-800 hover:bg-amber-500/20 disabled:opacity-40 dark:text-amber-300"
                   >
                     <BookmarkCheck className="h-5 w-5" />
@@ -1217,7 +1318,7 @@ export function PropertiesPage() {
                   <button
                     type="button"
                     onClick={() => handleBedStatusChange(selectedBed.bed.id, 'MAINTENANCE')}
-                    disabled={selectedBed.bed.status === 'MAINTENANCE'}
+                    disabled={selectedBed.bed.status === 'MAINTENANCE' || updatingBedId === selectedBed.bed.id}
                     className="flex min-h-[76px] flex-col items-center justify-center gap-1.5 rounded-2xl border border-rose-500/40 bg-rose-500/10 px-2 py-3 text-center text-xs font-semibold text-rose-700 hover:bg-rose-500/20 disabled:opacity-40 dark:text-rose-300"
                   >
                     <Wrench className="h-5 w-5" />
@@ -1228,11 +1329,12 @@ export function PropertiesPage() {
                 {selectedBed.bed.status !== 'VACANT' && (
                   <button
                     type="button"
+                    disabled={updatingBedId === selectedBed.bed.id}
                     onClick={() => handleBedStatusChange(selectedBed.bed.id, 'VACANT')}
-                    className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-2 text-xs font-semibold text-[#065F46] hover:bg-emerald-500/20 dark:text-emerald-300"
+                    className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-2 text-xs font-semibold text-[#065F46] hover:bg-emerald-500/20 disabled:opacity-50 dark:text-emerald-300"
                   >
                     <CheckCircle2 className="h-4 w-4" />
-                    <span>{bedMapCopy.markVacant}</span>
+                    <span>{updatingBedId === selectedBed.bed.id ? 'Updating...' : bedMapCopy.markVacant}</span>
                   </button>
                 )}
 
@@ -2097,19 +2199,40 @@ export function PropertiesPage() {
                 />
               </div>
             </div>
+            {propConflict && (
+              <DuplicateConflictBanner
+                conflict={propConflict}
+                className="mb-4"
+                onDismiss={() => setPropConflict(null)}
+                onViewExisting={(rec) => {
+                  setPropConflict(null);
+                  setShowAddProp(false);
+                  setActivePropId(rec.id);
+                }}
+                onCancel={() => {
+                  setPropConflict(null);
+                  setShowAddProp(false);
+                }}
+              />
+            )}
             <div className="mt-6 flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setShowAddProp(false)}
+                disabled={createPropLock.submitting}
+                onClick={() => {
+                  setPropConflict(null);
+                  setShowAddProp(false);
+                }}
                 className="pg-btn-secondary min-h-10 px-4 py-2 text-xs"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                className="pg-btn-primary min-h-10 px-4 py-2 text-xs"
+                disabled={createPropLock.submitting}
+                className="pg-btn-primary min-h-10 px-4 py-2 text-xs disabled:opacity-60"
               >
-                Create Hostel
+                {createPropLock.submitting ? 'Creating...' : 'Create Hostel'}
               </button>
             </div>
           </form>
@@ -2120,7 +2243,11 @@ export function PropertiesPage() {
       {showAddFloor && (
         <AccessibleModal
           open
-          onClose={() => setShowAddFloor(false)}
+          busy={addFloorLock.submitting}
+          onClose={() => {
+            setFloorConflict(null);
+            setShowAddFloor(false);
+          }}
           ariaLabel="Add Floor"
         >
           <form
@@ -2128,13 +2255,31 @@ export function PropertiesPage() {
             className="pg-modal-panel max-h-[90vh] w-full max-w-sm overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B132B]"
           >
             <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">Add Floor</h3>
+            {floorConflict && (
+              <DuplicateConflictBanner
+                conflict={floorConflict}
+                className="mt-3"
+                onDismiss={() => setFloorConflict(null)}
+                onViewExisting={() => {
+                  setFloorConflict(null);
+                  setShowAddFloor(false);
+                }}
+                onCancel={() => {
+                  setFloorConflict(null);
+                  setShowAddFloor(false);
+                }}
+              />
+            )}
             <div className="mt-4 space-y-3">
               <div>
                 <label className="block text-xs font-medium">Floor Name</label>
                 <input
                   required
                   value={floorForm.name}
-                  onChange={(e) => setFloorForm({ ...floorForm, name: e.target.value })}
+                  onChange={(e) => {
+                    setFloorConflict(null);
+                    setFloorForm({ ...floorForm, name: e.target.value });
+                  }}
                   className="pg-input mt-1 w-full text-sm"
                 />
               </div>
@@ -2144,17 +2289,20 @@ export function PropertiesPage() {
                   type="number"
                   required
                   value={floorForm.floorNumber}
-                  onChange={(e) => setFloorForm({ ...floorForm, floorNumber: Number(e.target.value) })}
+                  onChange={(e) => {
+                    setFloorConflict(null);
+                    setFloorForm({ ...floorForm, floorNumber: Number(e.target.value) });
+                  }}
                   className="pg-input mt-1 w-full font-mono text-sm"
                 />
               </div>
             </div>
             <div className="mt-6 flex justify-end gap-2">
-              <button type="button" onClick={() => setShowAddFloor(false)} className="pg-btn-secondary min-h-10 px-4 py-2 text-xs">
+              <button type="button" disabled={addFloorLock.submitting} onClick={() => setShowAddFloor(false)} className="pg-btn-secondary min-h-10 px-4 py-2 text-xs">
                 Cancel
               </button>
-              <button type="submit" className="pg-btn-primary min-h-10 px-4 py-2 text-xs">
-                Add Floor
+              <button type="submit" disabled={addFloorLock.submitting} className="pg-btn-primary min-h-10 px-4 py-2 text-xs disabled:opacity-60">
+                {addFloorLock.submitting ? 'Adding...' : 'Add Floor'}
               </button>
             </div>
           </form>
@@ -2326,19 +2474,39 @@ export function PropertiesPage() {
                   <span>Attached Bathroom</span>
                 </label>
               </div>
+            {roomConflict && (
+              <DuplicateConflictBanner
+                conflict={roomConflict}
+                className="mt-4"
+                onDismiss={() => setRoomConflict(null)}
+                onViewExisting={() => {
+                  setRoomConflict(null);
+                  setShowAddRoom(false);
+                }}
+                onCancel={() => {
+                  setRoomConflict(null);
+                  setShowAddRoom(false);
+                }}
+              />
+            )}
               <div className="mt-6 flex justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setShowAddRoom(false)}
+                  disabled={addRoomLock.submitting}
+                  onClick={() => {
+                    setRoomConflict(null);
+                    setShowAddRoom(false);
+                  }}
                   className="min-h-10 rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium dark:border-white/15"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="min-h-10 rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] dark:bg-emerald-600"
+                  disabled={addRoomLock.submitting}
+                  className="min-h-10 rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60 dark:bg-emerald-600"
                 >
-                  Create Room &amp; {roomForm.bedCount} Beds
+                  {addRoomLock.submitting ? 'Creating...' : `Create Room & ${roomForm.bedCount} Beds`}
                 </button>
               </div>
             </form>

@@ -3,10 +3,12 @@ import { Banknote, Copy, Download, Eye, Landmark, QrCode, X } from 'lucide-react
 import { FileUploadField, type FileUploadFieldHandle } from '../../components/ui/FileUploadField';
 import { AccessibleModal } from '../../components/ui/AccessibleModal';
 import { AuthorizedImage } from '../../components/ui/AuthorizedImage';
+import { DuplicateConflictBanner } from '../../components/ui/DuplicateConflictBanner';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { useLanguage } from '../../context/LanguageContext';
 import { useToast } from '../../context/ToastContext';
 import { apiFetch, downloadAuthorizedFile } from '../../lib/api';
+import { createClientIdempotencyKey, type DuplicateConflictInfo, parseDuplicateConflict } from '../../lib/duplicateProtection';
 import { formatDateIN, formatINR } from '../../lib/format';
 import {
   formatPaymentApprovalLabel,
@@ -31,6 +33,8 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
   const [upiScreenshotUrl, setUpiScreenshotUrl] = useState('');
   const [uploadingScreenshot, setUploadingScreenshot] = useState(false);
   const [submittingUpi, setSubmittingUpi] = useState(false);
+  const upiInFlightRef = useRef(false);
+  const [upiConflict, setUpiConflict] = useState<DuplicateConflictInfo | null>(null);
   const screenshotUploadRef = useRef<FileUploadFieldHandle | null>(null);
   const [upiIdempotencyKey, setUpiIdempotencyKey] = useState('');
   const [previewScreenshotUrl, setPreviewScreenshotUrl] = useState<string | null>(null);
@@ -41,9 +45,8 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
     setUtrRef('');
     setUpiNotes('');
     setUpiScreenshotUrl('');
-    setUpiIdempotencyKey(
-      typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `tu-${inv.id}-${Date.now()}`
-    );
+    setUpiConflict(null);
+    setUpiIdempotencyKey(createClientIdempotencyKey(`tu-${inv.id}`));
   };
 
   const closePayModal = () => {
@@ -63,13 +66,15 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
 
   const handleSubmitUpi = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!upiInv || submittingUpi || uploadingScreenshot) return;
+    if (!upiInv || submittingUpi || uploadingScreenshot || upiInFlightRef.current) return;
     const numericAmount = Math.round(Number(upiAmount));
     if (!Number.isFinite(numericAmount) || numericAmount < 1 || numericAmount > upiInv.balanceDue) {
       showToast(`Enter an amount between ₹1 and ${formatINR(upiInv.balanceDue)}.`, 'error');
       return;
     }
+    upiInFlightRef.current = true;
     setSubmittingUpi(true);
+    setUpiConflict(null);
     try {
       await apiFetch('/api/tenant/payments', {
         method: 'POST',
@@ -88,11 +93,19 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
       setUtrRef('');
       setUpiNotes('');
       setUpiScreenshotUrl('');
+      setUpiConflict(null);
       setUpiIdempotencyKey('');
       await onRefresh();
     } catch (err: any) {
-      showToast(err.message || 'Submission failed', 'error');
+      const parsed = parseDuplicateConflict(err);
+      if (parsed) {
+        setUpiConflict(parsed);
+        setUpiIdempotencyKey(createClientIdempotencyKey(`tu-${upiInv.id}`));
+      } else {
+        showToast(err.message || 'Submission failed', 'error');
+      }
     } finally {
+      upiInFlightRef.current = false;
       setSubmittingUpi(false);
     }
   };
@@ -659,7 +672,10 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
                   required
                   minLength={6}
                   value={utrRef}
-                  onChange={(e) => setUtrRef(e.target.value)}
+                  onChange={(e) => {
+                    setUpiConflict(null);
+                    setUtrRef(e.target.value);
+                  }}
                   placeholder="e.g., 631198442019"
                   className={`${inputClass} font-mono`}
                 />
@@ -689,6 +705,15 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
                 />
               </div>
             </div>
+            {upiConflict && (
+              <div className="mt-4">
+                <DuplicateConflictBanner
+                  conflict={upiConflict}
+                  onDismiss={() => setUpiConflict(null)}
+                  onCancel={closePayModal}
+                />
+              </div>
+            )}
             <div className="mt-6 flex justify-end gap-2">
               <button
                 type="button"

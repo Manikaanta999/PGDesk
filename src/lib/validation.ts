@@ -135,11 +135,13 @@ export const createPropertySchema = z.object({
   isPublic: z.boolean().default(true),
   billingMode: z.enum(['FIXED_1ST', 'JOIN_DATE']).default('FIXED_1ST'),
   billingDay: z.coerce.number().int().min(1).max(28).default(1),
+  idempotencyKey: z.string().trim().min(8).max(128).optional(),
 });
 
 export const createFloorSchema = z.object({
   name: z.string().trim().min(1, 'Floor name is required').max(60),
   floorNumber: z.coerce.number().int().min(0).max(50),
+  idempotencyKey: z.string().trim().min(8).max(128).optional(),
 });
 
 export const createRoomSchema = z.object({
@@ -150,6 +152,7 @@ export const createRoomSchema = z.object({
   attachedBath: z.boolean().default(true),
   rentPerBed: z.coerce.number().int().min(1000).max(200000),
   bedCount: z.coerce.number().int().min(1).max(8).optional(),
+  idempotencyKey: z.string().trim().min(8).max(128).optional(),
 });
 
 export const updateRoomCapacitySchema = z.object({
@@ -371,6 +374,8 @@ export const createComplaintSchema = z.object({
   description: z.string().trim().min(5, 'Describe the issue').max(1200),
   photoUrl: z.string().trim().optional().nullable(),
   tenantId: z.coerce.number().int().positive().optional(),
+  idempotencyKey: z.string().trim().min(8).max(128).optional(),
+  confirmDuplicate: z.boolean().optional(),
 });
 
 export const updateComplaintSchema = z.object({
@@ -384,6 +389,7 @@ export const createNoticeSchema = z.object({
   body: z.string().trim().min(5).max(2000),
   propertyId: z.coerce.number().int().positive().nullable().optional(),
   pinned: z.boolean().default(false),
+  idempotencyKey: z.string().trim().min(8).max(128).optional(),
 });
 
 export const createExpenseSchema = z.object({
@@ -402,10 +408,12 @@ export const createExpenseSchema = z.object({
   expenseDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   vendor: z.string().trim().max(120).default(''),
   note: z.string().trim().max(300).default(''),
+  reference: z.string().trim().max(120).optional().default(''),
 });
 
 export const createExpenseRequestSchema = createExpenseSchema.extend({
   idempotencyKey: z.string().uuid(),
+  confirmDuplicate: z.boolean().optional(),
 });
 
 export const expenseAdjustmentSchema = z.discriminatedUnion('type', [
@@ -430,6 +438,7 @@ export const publicEnquirySchema = z.object({
   preferredRoomType: z.enum(['SINGLE', 'DOUBLE', 'TRIPLE', 'DORM']).default('DOUBLE'),
   moveInDate: z.string().trim().max(32).optional(),
   message: z.string().trim().max(600).default(''),
+  idempotencyKey: z.string().trim().min(8).max(128).optional(),
   website: z.string().max(0).optional(), // Honeypot spam trap
 });
 
@@ -541,6 +550,7 @@ export const studentMoveOutRequestSchema = z.object({
   requestedLeaveDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Select a valid expected leaving date'),
   reason: z.string().trim().min(2, 'Please provide a reason for leaving').max(200),
   notes: z.string().trim().max(500).optional().default(''),
+  idempotencyKey: z.string().trim().min(8).max(128).optional(),
 });
 
 export const ownerMoveOutReviewSchema = z.object({
@@ -669,6 +679,7 @@ export const publicHostelClaimRequestSchema = z.object({
   claimantPhone: indianPhoneSchema,
   requestedAccountTier: z.enum(['LISTING_ONLY', 'LISTING_AND_SOFTWARE']).default('LISTING_ONLY'),
   verificationNote: z.string().trim().max(600).optional().default(''),
+  idempotencyKey: z.string().trim().min(8).max(128).optional(),
   website: z.string().max(120).optional().default(''),
 });
 

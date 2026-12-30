@@ -45,6 +45,13 @@ import {
 import { loadUploadedMediaMetaMap, splitPropertyMedia } from '../propertyMediaDb.ts';
 import { loadPropertyReviewMetaMap } from '../propertyReviewMeta.ts';
 import { logServerError } from '../safeLogger.ts';
+import {
+  acquireAdvisoryLockIfSupported,
+  buildConflictPayload,
+  extractRequestIdempotencyKey,
+  isPgUniqueViolation,
+  normalizeComparableText,
+} from '../utils/duplicatePrevention.ts';
 import { isUploadedFileReference, parseUploadedFileId } from './authorization.ts';
 import {
   deleteStorageObjectForFile,
@@ -425,6 +432,13 @@ export function createPlatformDirectoryHostelsRouter(deps: PlatformDirectoryHost
           .status(400)
           .json({ error: parsed.error.issues[0]?.message || 'Invalid hostel listing details.' });
       }
+      const { key: idempotencyKey, invalid: invalidIdempotencyKey } = extractRequestIdempotencyKey(
+        req,
+        req.body?.idempotencyKey
+      );
+      if (invalidIdempotencyKey) {
+        return res.status(400).json({ error: 'Idempotency-Key must be between 8 and 128 characters.' });
+      }
       const data = parsed.data;
       const address =
         data.address.trim().length >= 3
@@ -469,6 +483,44 @@ export function createPlatformDirectoryHostelsRouter(deps: PlatformDirectoryHost
           : [];
 
       const created = await database.transaction(async (tx) => {
+        await acquireAdvisoryLockIfSupported(
+          tx,
+          `dir-hostel:${normalizeComparableText(data.city)}`,
+          `${normalizeComparableText(data.name)}:${normalizeComparableText(data.locality)}`
+        );
+
+        if (typeof (tx as { execute?: unknown }).execute === 'function') {
+          if (idempotencyKey) {
+            const [replayProp] = await tx
+              .select()
+              .from(schema.properties)
+              .where(eq(schema.properties.idempotencyKey, idempotencyKey))
+              .limit(1);
+            if (replayProp) {
+              return { prop: replayProp, org: null, idempotentReplay: true as const };
+            }
+          }
+
+          const existingProps = await tx
+            .select({
+              id: schema.properties.id,
+              name: schema.properties.name,
+              city: schema.properties.city,
+              locality: schema.properties.locality,
+            })
+            .from(schema.properties)
+            .where(and(eq(schema.properties.recordStatus, 'ACTIVE'), isNull(schema.properties.deletedAt)));
+          const dupDir = existingProps.find(
+            (p) =>
+              normalizeComparableText(p.name) === normalizeComparableText(data.name) &&
+              normalizeComparableText(p.city) === normalizeComparableText(data.city) &&
+              normalizeComparableText(p.locality) === normalizeComparableText(data.locality)
+          );
+          if (dupDir) {
+            return { duplicateHostel: dupDir };
+          }
+        }
+
         const orgSlug = createUniqueSlug(`${data.name}-dir`);
         const [org] = await tx
           .insert(schema.organizations)
@@ -520,6 +572,7 @@ export function createPlatformDirectoryHostelsRouter(deps: PlatformDirectoryHost
             ownerClaimStatus: 'UNCLAIMED',
             ownerConfiguredAt: null,
             automationEnabled: false,
+            idempotencyKey,
           })
           .returning();
 
@@ -540,18 +593,43 @@ export function createPlatformDirectoryHostelsRouter(deps: PlatformDirectoryHost
           },
         });
 
-        return { prop, org };
+        return { prop, org, idempotentReplay: false as const };
       });
 
-      return res.status(201).json({
+      if ('duplicateHostel' in created && created.duplicateHostel) {
+        return res.status(409).json(
+          buildConflictPayload({
+            error: `Directory hostel "${created.duplicateHostel.name}" in ${created.duplicateHostel.locality}, ${created.duplicateHostel.city} already exists.`,
+            code: 'DUPLICATE_DIRECTORY_HOSTEL',
+            conflictRecord: {
+              entityType: 'PROPERTY',
+              id: created.duplicateHostel.id,
+              label: `${created.duplicateHostel.name} · ${created.duplicateHostel.locality}`,
+              viewUrl: '/platform-admin/directory-hostels',
+              editUrl: '/platform-admin/directory-hostels',
+            },
+          })
+        );
+      }
+
+      return res.status(created.idempotentReplay ? 200 : 201).json({
         hostel: {
           ...created.prop,
-          accountTier: created.org.accountTier,
-          subscriptionStatus: created.org.subscriptionStatus,
+          accountTier: created.org?.accountTier ?? 'LISTING_ONLY',
+          subscriptionStatus: created.org?.subscriptionStatus ?? 'PILOT',
         },
+        idempotentReplay: created.idempotentReplay,
         message: 'Directory hostel added. Toggle visibility when ready to show it on public search.',
       });
     } catch (err) {
+      if (isPgUniqueViolation(err)) {
+        return res.status(409).json(
+          buildConflictPayload({
+            error: 'A directory hostel with this name already exists in this locality and city.',
+            code: 'DUPLICATE_DIRECTORY_HOSTEL',
+          })
+        );
+      }
       logServerError('platform.directory_hostel_create_failed', err, {
         req,
         res,
@@ -577,29 +655,29 @@ export function createPlatformDirectoryHostelsRouter(deps: PlatformDirectoryHost
           .json({ error: 'Provide CSV text or an array of rows to import.' });
       }
 
-      const existingRows = await database
-        .select({
-          id: schema.properties.id,
-          name: schema.properties.name,
-          city: schema.properties.city,
-          locality: schema.properties.locality,
-          latitude: schema.properties.latitude,
-          longitude: schema.properties.longitude,
-        })
-        .from(schema.properties)
-        .where(isNull(schema.properties.deletedAt));
-
-      const preview = buildCleanedDirectoryImportPreview({
-        csvText: data.csvText,
-        rows: data.rows,
-        existingProperties: existingRows,
-        defaultCity: data.defaultCity,
-        defaultLocality: data.defaultLocality,
-        defaultLandmark: data.defaultLandmark,
-        skipJunkFilter: data.skipJunkFilter,
-      });
-
       if (data.dryRun) {
+        const existingRows = await database
+          .select({
+            id: schema.properties.id,
+            name: schema.properties.name,
+            city: schema.properties.city,
+            locality: schema.properties.locality,
+            latitude: schema.properties.latitude,
+            longitude: schema.properties.longitude,
+          })
+          .from(schema.properties)
+          .where(isNull(schema.properties.deletedAt));
+
+        const preview = buildCleanedDirectoryImportPreview({
+          csvText: data.csvText,
+          rows: data.rows,
+          existingProperties: existingRows,
+          defaultCity: data.defaultCity,
+          defaultLocality: data.defaultLocality,
+          defaultLandmark: data.defaultLandmark,
+          skipJunkFilter: data.skipJunkFilter,
+        });
+
         return res.json({
           dryRun: true,
           ...preview,
@@ -608,18 +686,41 @@ export function createPlatformDirectoryHostelsRouter(deps: PlatformDirectoryHost
         });
       }
 
-      const batchToInsert = preview.accepted.slice(0, 500);
-      if (batchToInsert.length === 0) {
-        return res.json({
-          dryRun: false,
-          insertedCount: 0,
-          stats: preview.stats,
-          rejected: preview.rejected.slice(0, 40),
-          message: 'No new valid hostels remained after junk and duplicate filtering.',
-        });
-      }
+      const importResult = await database.transaction(async (tx) => {
+        await acquireAdvisoryLockIfSupported(tx, 'dir-hostel-import', 'global');
 
-      const insertedIds = await database.transaction(async (tx) => {
+        const existingRows = await tx
+          .select({
+            id: schema.properties.id,
+            name: schema.properties.name,
+            city: schema.properties.city,
+            locality: schema.properties.locality,
+            latitude: schema.properties.latitude,
+            longitude: schema.properties.longitude,
+          })
+          .from(schema.properties)
+          .where(isNull(schema.properties.deletedAt));
+
+        const preview = buildCleanedDirectoryImportPreview({
+          csvText: data.csvText,
+          rows: data.rows,
+          existingProperties: existingRows,
+          defaultCity: data.defaultCity,
+          defaultLocality: data.defaultLocality,
+          defaultLandmark: data.defaultLandmark,
+          skipJunkFilter: data.skipJunkFilter,
+        });
+
+        const batchToInsert = preview.accepted.slice(0, 500);
+        if (batchToInsert.length === 0) {
+          return {
+            insertedIds: [] as number[],
+            truncatedRemaining: 0,
+            stats: preview.stats,
+            rejected: preview.rejected.slice(0, 40),
+          };
+        }
+
         const createdIds: number[] = [];
         for (const item of batchToInsert) {
           const orgSlug = createUniqueSlug(`${item.name}-dir`);
@@ -689,18 +790,41 @@ export function createPlatformDirectoryHostelsRouter(deps: PlatformDirectoryHost
           },
         });
 
-        return createdIds;
+        return {
+          insertedIds: createdIds,
+          truncatedRemaining: Math.max(0, preview.accepted.length - batchToInsert.length),
+          stats: preview.stats,
+          rejected: preview.rejected.slice(0, 40),
+        };
       });
+
+      if (importResult.insertedIds.length === 0) {
+        return res.json({
+          dryRun: false,
+          insertedCount: 0,
+          stats: importResult.stats,
+          rejected: importResult.rejected,
+          message: 'No new valid hostels remained after junk and duplicate filtering.',
+        });
+      }
 
       return res.status(201).json({
         dryRun: false,
-        insertedCount: insertedIds.length,
-        truncatedRemaining: Math.max(0, preview.accepted.length - batchToInsert.length),
-        stats: preview.stats,
-        rejected: preview.rejected.slice(0, 40),
-        message: `Imported ${insertedIds.length} clean location-only hostels into directory search.`,
+        insertedCount: importResult.insertedIds.length,
+        truncatedRemaining: importResult.truncatedRemaining,
+        stats: importResult.stats,
+        rejected: importResult.rejected,
+        message: `Imported ${importResult.insertedIds.length} clean location-only hostels into directory search.`,
       });
     } catch (err) {
+      if (isPgUniqueViolation(err)) {
+        return res.status(409).json(
+          buildConflictPayload({
+            error: 'One or more directory hostels in this import already exist in the directory.',
+            code: 'DUPLICATE_DIRECTORY_IMPORT',
+          })
+        );
+      }
       logServerError('platform.directory_hostel_bulk_import_failed', err, {
         req,
         res,

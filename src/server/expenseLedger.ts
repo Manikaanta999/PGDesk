@@ -2,6 +2,7 @@ import { and, desc, eq, inArray } from 'drizzle-orm';
 import { db, schema } from '../db/index.ts';
 import { recordAuditTx, type AuditTxExecutor } from './audit.ts';
 import { isActiveHostelProperty } from './historicalLogbookPolicy.ts';
+import { acquireAdvisoryLockIfSupported, normalizeComparableText } from './utils/duplicatePrevention.ts';
 import type { AuthUser } from '../middleware/auth.ts';
 
 export interface ExpenseInput {
@@ -11,6 +12,7 @@ export interface ExpenseInput {
   expenseDate: string;
   vendor: string;
   note: string;
+  reference?: string;
 }
 
 export type ExpenseAdjustmentInput =
@@ -31,6 +33,7 @@ export interface ExpenseLedgerRow {
   expenseDate: string;
   vendor: string;
   note: string;
+  reference?: string;
   recordedByUserId: number | null;
   createdAt: Date;
   updatedAt: Date;
@@ -49,6 +52,8 @@ export interface ExpenseLedgerRow {
 export type CreateExpenseResult =
   | { kind: 'created' | 'duplicate'; expense: ExpenseRecord }
   | { kind: 'idempotency-conflict' }
+  | { kind: 'reference-duplicate'; existingExpense: ExpenseRecord }
+  | { kind: 'recent-duplicate'; existingExpense: ExpenseRecord }
   | { kind: 'property-not-found' }
   | { kind: 'property-archived' };
 
@@ -68,7 +73,8 @@ function matchesExpenseRequest(expense: ExpenseRecord, input: ExpenseInput): boo
     expense.amount === input.amount &&
     expense.expenseDate === input.expenseDate &&
     expense.vendor === input.vendor &&
-    expense.note === input.note
+    expense.note === input.note &&
+    (expense.reference ?? '') === (input.reference ?? '')
   );
 }
 
@@ -94,6 +100,7 @@ export async function createExpenseRecord(
     actor: AuthUser;
     expense: ExpenseInput;
     idempotencyKey: string;
+    confirmDuplicate?: boolean;
   },
   database: typeof db = db,
   auditWriter: ExpenseAuditWriter = recordAuditTx
@@ -122,6 +129,76 @@ export async function createExpenseRecord(
       return { kind: 'property-archived' };
     }
 
+    const normRef = normalizeComparableText(input.expense.reference);
+    if (normRef && typeof (tx as { execute?: unknown }).execute === 'function') {
+      const [existingByKey] = await tx
+        .select()
+        .from(schema.expenses)
+        .where(
+          and(
+            eq(schema.expenses.organizationId, input.actor.organizationId),
+            eq(schema.expenses.idempotencyKey, input.idempotencyKey)
+          )
+        )
+        .limit(1);
+      if (existingByKey) {
+        return matchesExpenseRequest(existingByKey, input.expense)
+          ? { kind: 'duplicate', expense: existingByKey }
+          : { kind: 'idempotency-conflict' };
+      }
+
+      await acquireAdvisoryLockIfSupported(tx, `exp-ref:${input.actor.organizationId}`, normRef);
+      const refCandidates = await tx
+        .select()
+        .from(schema.expenses)
+        .where(eq(schema.expenses.organizationId, input.actor.organizationId));
+      const matchingRef = refCandidates.find((e) => normalizeComparableText(e.reference) === normRef);
+      if (matchingRef) {
+        return { kind: 'reference-duplicate', existingExpense: matchingRef };
+      }
+    }
+
+    if (!input.confirmDuplicate && typeof (tx as { execute?: unknown }).execute === 'function') {
+      const [existingByKey] = await tx
+        .select()
+        .from(schema.expenses)
+        .where(
+          and(
+            eq(schema.expenses.organizationId, input.actor.organizationId),
+            eq(schema.expenses.idempotencyKey, input.idempotencyKey)
+          )
+        )
+        .limit(1);
+      if (existingByKey) {
+        return matchesExpenseRequest(existingByKey, input.expense)
+          ? { kind: 'duplicate', expense: existingByKey }
+          : { kind: 'idempotency-conflict' };
+      }
+
+      const recentCutoffMs = Date.now() - 30_000;
+      const sameDayCandidates = await tx
+        .select()
+        .from(schema.expenses)
+        .where(
+          and(
+            eq(schema.expenses.organizationId, input.actor.organizationId),
+            eq(schema.expenses.propertyId, input.expense.propertyId),
+            eq(schema.expenses.expenseDate, input.expense.expenseDate)
+          )
+        );
+      const recentMatch = sameDayCandidates.find(
+        (e) =>
+          e.category === input.expense.category &&
+          e.amount === input.expense.amount &&
+          normalizeComparableText(e.vendor) === normalizeComparableText(input.expense.vendor) &&
+          normalizeComparableText(e.note) === normalizeComparableText(input.expense.note) &&
+          new Date(e.createdAt).getTime() >= recentCutoffMs
+      );
+      if (recentMatch) {
+        return { kind: 'recent-duplicate', existingExpense: recentMatch };
+      }
+    }
+
     const [created] = await tx
       .insert(schema.expenses)
       .values({
@@ -132,6 +209,7 @@ export async function createExpenseRecord(
         expenseDate: input.expense.expenseDate,
         vendor: input.expense.vendor,
         note: input.expense.note,
+        reference: (input.expense.reference ?? '').trim(),
         recordedByUserId: input.actor.id,
         idempotencyKey: input.idempotencyKey,
       })
@@ -353,6 +431,7 @@ export async function listExpenseLedgerRows(
       expenseDate: expense.expenseDate,
       vendor: expense.vendor,
       note: expense.note,
+      reference: expense.reference ?? '',
       recordedByUserId: expense.recordedByUserId,
       createdAt: expense.createdAt,
       updatedAt: expense.updatedAt,

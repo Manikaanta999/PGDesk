@@ -681,7 +681,7 @@ export async function expireOrganizationTrials(
 
   return repository.transaction(async (tx) => {
     const expiredOrgs = await tx.findExpiredTrialOrganizations(now);
-    let count = 0;
+    const transitionedOrgs: Array<{ id: number; name: string }> = [];
 
     for (const org of expiredOrgs) {
       const fromStatus = getOrgStatus(org);
@@ -729,21 +729,14 @@ export async function expireOrganizationTrials(
           requestId: deps?.requestId ?? null,
         },
       });
-      count += 1;
+      transitionedOrgs.push({ id: org.id, name: org.name });
     }
 
-    return count;
-  }).then(async (expiredCount) => {
-    if (!deps?.repository && expiredCount > 0) {
-      const recentlyExpired = await db
-        .select({
-          id: schema.organizations.id,
-          name: schema.organizations.name,
-        })
-        .from(schema.organizations)
-        .where(eq(schema.organizations.subscriptionStatus, 'EXPIRED'));
+    return transitionedOrgs;
+  }).then(async (transitionedOrgs) => {
+    if (!deps?.repository && transitionedOrgs.length > 0) {
       const dayStamp = now.toISOString().slice(0, 10);
-      for (const orgRow of recentlyExpired) {
+      for (const orgRow of transitionedOrgs) {
         await enqueueSubscriptionWhatsAppAlertSafe({
           organizationId: orgRow.id,
           organizationName: orgRow.name,
@@ -754,7 +747,7 @@ export async function expireOrganizationTrials(
         });
       }
     }
-    return expiredCount;
+    return transitionedOrgs.length;
   });
 }
 

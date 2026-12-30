@@ -1,5 +1,5 @@
 import { Select } from '../../components/ui/Select';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
 import { Building2, Copy, HelpCircle, KeyRound, Plus, ShieldCheck, X } from 'lucide-react';
 import { AccountSettingsPanel } from '../../components/account/AccountSettingsPanel';
@@ -103,6 +103,10 @@ export function SettingsPage() {
     assignedPropertyIds: [] as number[],
   });
   const [invitationUrl, setInvitationUrl] = useState<string | null>(null);
+  const [invitingStaff, setInvitingStaff] = useState(false);
+  const [inviteActionId, setInviteActionId] = useState<number | null>(null);
+  const inviteLockRef = useRef(false);
+  const inviteActionLockRef = useRef(false);
 
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -177,15 +181,24 @@ export function SettingsPage() {
 
   const payoutDetailsChanged = orgForm.upiId !== initialPayoutSnapshot.upiId || orgForm.upiPayeeName !== initialPayoutSnapshot.upiPayeeName || orgForm.gstin !== initialPayoutSnapshot.gstin || orgForm.bankDetails !== initialPayoutSnapshot.bankDetails;
   const handleRevokeStaffInvite = async (invitationId: number) => {
+    if (inviteActionLockRef.current || inviteActionId === invitationId) return;
+    inviteActionLockRef.current = true;
+    setInviteActionId(invitationId);
     try {
       await apiFetch(`/api/invitations/${invitationId}/revoke`, { method: 'POST', body: JSON.stringify({}) });
       showToast('Manager invitation revoked');
       await loadSettings();
     } catch (err: any) {
       showToast(err.message || 'Could not revoke invitation', 'error');
+    } finally {
+      inviteActionLockRef.current = false;
+      setInviteActionId(null);
     }
   };
   const handleResendStaffInvite = async (invitationId: number) => {
+    if (inviteActionLockRef.current || inviteActionId === invitationId) return;
+    inviteActionLockRef.current = true;
+    setInviteActionId(invitationId);
     try {
       const result = await apiFetch<{ message: string; invitationUrl?: string }>(`/api/invitations/${invitationId}/resend`, {
         method: 'POST',
@@ -199,6 +212,9 @@ export function SettingsPage() {
       await loadSettings();
     } catch (err: any) {
       showToast(err.message || 'Could not resend invitation', 'error');
+    } finally {
+      inviteActionLockRef.current = false;
+      setInviteActionId(null);
     }
   };
   const handleSaveOrg = async (e: React.FormEvent) => {
@@ -222,10 +238,13 @@ export function SettingsPage() {
 
   const handleInviteStaff = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (inviteLockRef.current || invitingStaff) return;
     if (managerProperties.length > 0 && inviteForm.assignedPropertyIds.length === 0) {
       showToast('Select at least one hostel property for this manager.', 'error');
       return;
     }
+    inviteLockRef.current = true;
+    setInvitingStaff(true);
     try {
       const result = await apiFetch<{ message: string; invitationUrl?: string }>('/api/staff', {
         method: 'POST',
@@ -238,6 +257,9 @@ export function SettingsPage() {
       await loadSettings();
     } catch (err: any) {
       showToast(err.message || 'Staff invite failed', 'error');
+    } finally {
+      inviteLockRef.current = false;
+      setInvitingStaff(false);
     }
   };
 
@@ -747,15 +769,17 @@ export function SettingsPage() {
                           <div className="flex items-center gap-1.5">
                             <button
                               type="button"
+                              disabled={inviteActionId === inv.id}
                               onClick={() => void handleResendStaffInvite(inv.id)}
-                              className="rounded border border-emerald-200 px-2 py-1 text-[11px] font-medium text-[#065F46] hover:bg-emerald-50 dark:border-emerald-900/60 dark:text-emerald-300"
+                              className="rounded border border-emerald-200 px-2 py-1 text-[11px] font-medium text-[#065F46] hover:bg-emerald-50 disabled:opacity-50 dark:border-emerald-900/60 dark:text-emerald-300"
                             >
-                              Resend
+                              {inviteActionId === inv.id ? 'Working...' : 'Resend'}
                             </button>
                             <button
                               type="button"
+                              disabled={inviteActionId === inv.id}
                               onClick={() => void handleRevokeStaffInvite(inv.id)}
-                              className="rounded border border-rose-200 px-2 py-1 text-[11px] font-medium text-rose-700 hover:bg-rose-50 dark:border-rose-900/60 dark:text-rose-300"
+                              className="rounded border border-rose-200 px-2 py-1 text-[11px] font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-50 dark:border-rose-900/60 dark:text-rose-300"
                             >
                               Revoke
                             </button>
@@ -968,8 +992,8 @@ export function SettingsPage() {
               >
                 Cancel
               </button>
-              <button type="submit" disabled={Boolean(invitationUrl)} className="rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">
-                Send Invitation
+              <button type="submit" disabled={invitingStaff || Boolean(invitationUrl)} className="rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">
+                {invitingStaff ? 'Sending...' : 'Send Invitation'}
               </button>
             </div>
           </form>

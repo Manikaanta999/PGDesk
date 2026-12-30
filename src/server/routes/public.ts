@@ -57,6 +57,12 @@ import { validateEmailForAccountFlow } from '../emailValidation.ts';
 import { isEmailDeliveryConfigured, sendTransactionalEmail } from '../mailer.ts';
 import { getActivePlatformSettings } from '../platformSettings.ts';
 import { logServerError } from '../safeLogger.ts';
+import {
+  acquireAdvisoryLockIfSupported,
+  buildConflictPayload,
+  extractRequestIdempotencyKey,
+  isPgUniqueViolation,
+} from '../utils/duplicatePrevention.ts';
 
 export const publicRouter = Router();
 
@@ -856,68 +862,6 @@ publicRouter.post('/properties/:slug/reviews', async (req, res) => {
       parsed.data.clientToken || String(req.headers['x-device-id'] || '')
     );
 
-    const [signals, existingPrior] = await Promise.all([
-      loadRecentReviewAntiSpamSignals(db, {
-        propertyId: prop.id,
-        deviceHash,
-        ipHash,
-        reviewerUserId,
-      }),
-      findExistingReviewForRater(db, {
-        propertyId: prop.id,
-        deviceHash,
-        reviewerUserId,
-      }),
-    ]);
-
-    if (existingPrior?.moderationStatus === 'HIDDEN') {
-      return res.status(403).json({
-        code: 'REVIEW_MODERATION_BLOCKED',
-        error: 'Your previous rating for this hostel was removed by moderation and cannot be resubmitted.',
-      });
-    }
-
-    const now = new Date();
-    if (existingPrior) {
-      const effectiveVerified = isVerifiedStay || existingPrior.isVerifiedStay;
-      const cooldownMs = effectiveVerified
-        ? 14 * 24 * 60 * 60 * 1000
-        : 24 * 60 * 60 * 1000;
-      if (now.getTime() - existingPrior.lastRatedAt.getTime() < cooldownMs) {
-        return res.status(429).json({
-          code: 'DEVICE_COOLDOWN_24H',
-          error: effectiveVerified
-            ? 'You already rated your stay within the last 14 days. You can update your rating after 14 days.'
-            : 'You already submitted a rating for this hostel recently. To keep ratings fair, please wait 24 hours before updating it.',
-        });
-      }
-    }
-
-    const decision = evaluateAntiSpamDecision({
-      isVerifiedStay,
-      exactOverall,
-      subRatings,
-      recentLowUnverifiedIn6h: signals.recentLowUnverifiedIn6h,
-      recentTotalUnverifiedIn2h: signals.recentTotalUnverifiedIn2h,
-      sameDeviceRecentCount24h: isVerifiedStay
-        ? signals.isWithinVerifiedCooldown14d
-          ? 1
-          : 0
-        : signals.sameDeviceRecentCount24h,
-      sameIpLowRecentCount24h: signals.sameIpLowRecentCount24h,
-      sameIpTotalRecentCount24h: signals.sameIpTotalRecentCount24h,
-    });
-
-    if (decision.action === 'COOLDOWN') {
-      return res.status(decision.status).json({
-        code: decision.reason,
-        error:
-          isVerifiedStay && signals.isWithinVerifiedCooldown14d
-            ? 'You already rated your stay within the last 14 days. You can update your rating after 14 days.'
-            : decision.message,
-      });
-    }
-
     const topRatedTags = RATING_FEATURES.filter((f) => {
       const val = subRatings[f.key];
       return typeof val === 'number' && val >= 4;
@@ -934,8 +878,75 @@ publicRouter.post('/properties/:slug/reviews', async (req, res) => {
     const generatedComment =
       parsed.data.comment?.trim() || formatSubFeatureSummaryText(subRatings);
 
-    const effectiveVerifiedOnWrite = Boolean(isVerifiedStay || existingPrior?.isVerifiedStay);
-    const saved = await db.transaction(async (tx) => {
+    const now = new Date();
+    const txOutcome = await db.transaction(async (tx) => {
+      await acquireAdvisoryLockIfSupported(tx, `review-prop:${prop.id}`, reviewerUserId ?? (deviceHash || ipHash || 'anon'));
+
+      const [signals, existingPrior] = await Promise.all([
+        loadRecentReviewAntiSpamSignals(tx, {
+          propertyId: prop.id,
+          deviceHash,
+          ipHash,
+          reviewerUserId,
+        }),
+        findExistingReviewForRater(tx, {
+          propertyId: prop.id,
+          deviceHash,
+          reviewerUserId,
+        }),
+      ]);
+
+      if (existingPrior?.moderationStatus === 'HIDDEN') {
+        return {
+          errorStatus: 403 as const,
+          code: 'REVIEW_MODERATION_BLOCKED',
+          error: 'Your previous rating for this hostel was removed by moderation and cannot be resubmitted.',
+        };
+      }
+
+      if (existingPrior) {
+        const effectiveVerified = isVerifiedStay || existingPrior.isVerifiedStay;
+        const cooldownMs = effectiveVerified
+          ? 14 * 24 * 60 * 60 * 1000
+          : 24 * 60 * 60 * 1000;
+        if (now.getTime() - existingPrior.lastRatedAt.getTime() < cooldownMs) {
+          return {
+            errorStatus: 429 as const,
+            code: 'DEVICE_COOLDOWN_24H',
+            error: effectiveVerified
+              ? 'You already rated your stay within the last 14 days. You can update your rating after 14 days.'
+              : 'You already submitted a rating for this hostel recently. To keep ratings fair, please wait 24 hours before updating it.',
+          };
+        }
+      }
+
+      const decision = evaluateAntiSpamDecision({
+        isVerifiedStay,
+        exactOverall,
+        subRatings,
+        recentLowUnverifiedIn6h: signals.recentLowUnverifiedIn6h,
+        recentTotalUnverifiedIn2h: signals.recentTotalUnverifiedIn2h,
+        sameDeviceRecentCount24h: isVerifiedStay
+          ? signals.isWithinVerifiedCooldown14d
+            ? 1
+            : 0
+          : signals.sameDeviceRecentCount24h,
+        sameIpLowRecentCount24h: signals.sameIpLowRecentCount24h,
+        sameIpTotalRecentCount24h: signals.sameIpTotalRecentCount24h,
+      });
+
+      if (decision.action === 'COOLDOWN') {
+        return {
+          errorStatus: decision.status,
+          code: decision.reason,
+          error:
+            isVerifiedStay && signals.isWithinVerifiedCooldown14d
+              ? 'You already rated your stay within the last 14 days. You can update your rating after 14 days.'
+              : decision.message,
+        };
+      }
+
+      const effectiveVerifiedOnWrite = Boolean(isVerifiedStay || existingPrior?.isVerifiedStay);
       if (existingPrior) {
         const [updatedRow] = await tx
           .update(schema.propertyReviews)
@@ -979,7 +990,7 @@ publicRouter.post('/properties/:slug/reviews', async (req, res) => {
             anomalyReason: decision.reason,
           });
         }
-        return updatedRow;
+        return { saved: updatedRow, decision, isUpdate: true };
       }
 
       const [inserted] = await tx
@@ -1024,8 +1035,16 @@ publicRouter.post('/properties/:slug/reviews', async (req, res) => {
           anomalyReason: decision.reason,
         });
       }
-      return inserted;
+      return { saved: inserted, decision, isUpdate: false };
     });
+
+    if ('errorStatus' in txOutcome && txOutcome.errorStatus) {
+      return res.status(txOutcome.errorStatus).json({
+        code: txOutcome.code,
+        error: txOutcome.error,
+      });
+    }
+    const { saved, decision, isUpdate } = txOutcome;
 
     const approvedReviews = await db
       .select({
@@ -1064,7 +1083,6 @@ publicRouter.post('/properties/:slug/reviews', async (req, res) => {
     );
 
     const heldForVerification = decision.action === 'HOLD_SPIKE';
-    const isUpdate = Boolean(existingPrior);
     const responseMessage = heldForVerification
       ? decision.message
       : isUpdate
@@ -1101,6 +1119,13 @@ publicRouter.post('/enquiries', async (req, res) => {
     if (!parsed.success) {
       return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid enquiry data' });
     }
+    const { key: idempotencyKey, invalid: invalidIdempotencyKey } = extractRequestIdempotencyKey(
+      req,
+      parsed.data.idempotencyKey
+    );
+    if (invalidIdempotencyKey) {
+      return res.status(400).json({ error: 'Idempotency-Key must be between 8 and 128 characters.' });
+    }
 
     const demoEnabled = isDemoModeEnabled();
     const [candidate] = await db
@@ -1134,27 +1159,87 @@ publicRouter.post('/enquiries', async (req, res) => {
           ? digits.slice(-10)
           : '';
 
-    const [enquiry] = await db
-      .insert(schema.enquiries)
-      .values({
-        organizationId: prop.organizationId,
-        propertyId: prop.id,
-        name: parsed.data.name,
-        phone: normalizedPhone || null,
-        email: parsed.data.email ? parsed.data.email.trim().toLowerCase() : null,
-        preferredRoomType: parsed.data.preferredRoomType,
-        moveInDate: parsed.data.moveInDate || null,
-        message: parsed.data.message,
-        status: 'NEW_ENQUIRY',
-        source: 'PUBLIC_LISTING',
-      })
-      .returning();
+    const enquiryOutcome = await db.transaction(async (tx) => {
+      await acquireAdvisoryLockIfSupported(tx, `enquiry:${prop.id}`, normalizedPhone || idempotencyKey || 'anon');
 
-    return res.status(201).json({
-      enquiry: { id: enquiry.id, status: enquiry.status },
+      if (idempotencyKey) {
+        const [replay] = await tx
+          .select()
+          .from(schema.enquiries)
+          .where(
+            and(
+              eq(schema.enquiries.organizationId, prop.organizationId),
+              eq(schema.enquiries.idempotencyKey, idempotencyKey)
+            )
+          )
+          .limit(1);
+        if (replay) return { enquiry: replay, duplicate: true as const };
+      }
+
+      if (normalizedPhone) {
+        const recentCutoff = new Date(Date.now() - 24 * 60 * 60 * 1000);
+        const [recentActive] = await tx
+          .select()
+          .from(schema.enquiries)
+          .where(
+            and(
+              eq(schema.enquiries.propertyId, prop.id),
+              eq(schema.enquiries.phone, normalizedPhone),
+              inArray(schema.enquiries.status, ['NEW_ENQUIRY', 'CONTACTED', 'APPROVED']),
+              gt(schema.enquiries.createdAt, recentCutoff)
+            )
+          )
+          .limit(1);
+        if (recentActive) {
+          return { duplicateActive: recentActive };
+        }
+      }
+
+      const [inserted] = await tx
+        .insert(schema.enquiries)
+        .values({
+          organizationId: prop.organizationId,
+          propertyId: prop.id,
+          name: parsed.data.name,
+          phone: normalizedPhone || null,
+          email: parsed.data.email ? parsed.data.email.trim().toLowerCase() : null,
+          preferredRoomType: parsed.data.preferredRoomType,
+          moveInDate: parsed.data.moveInDate || null,
+          message: parsed.data.message,
+          idempotencyKey,
+          status: 'NEW_ENQUIRY',
+          source: 'PUBLIC_LISTING',
+        })
+        .returning();
+      return { enquiry: inserted, duplicate: false as const };
+    });
+
+    if ('duplicateActive' in enquiryOutcome && enquiryOutcome.duplicateActive) {
+      return res.status(409).json(
+        buildConflictPayload({
+          error: 'You already submitted an active enquiry for this hostel within the last 24 hours. The manager will contact you shortly.',
+          code: 'DUPLICATE_ENQUIRY',
+          conflictRecord: {
+            entityType: 'ENQUIRY',
+            id: enquiryOutcome.duplicateActive.id,
+            label: `${prop.name} enquiry`,
+            status: enquiryOutcome.duplicateActive.status,
+          },
+        })
+      );
+    }
+
+    return res.status(enquiryOutcome.duplicate ? 200 : 201).json({
+      enquiry: { id: enquiryOutcome.enquiry.id, status: enquiryOutcome.enquiry.status },
+      idempotentReplay: enquiryOutcome.duplicate,
       message: 'Enquiry received! Our property manager will reach out on WhatsApp/call shortly.',
     });
   } catch (err) {
+    if (isPgUniqueViolation(err)) {
+      return res.status(409).json(
+        buildConflictPayload({ error: 'Enquiry was already submitted.', code: 'DUPLICATE_ENQUIRY' })
+      );
+    }
     logServerError('public.enquiries_failed', err, { req, res });
     return res.status(500).json({ error: 'Failed to submit enquiry' });
   }
@@ -1175,55 +1260,125 @@ publicRouter.post('/properties/:slug/claim', async (req, res) => {
     if (parsed.data.website.trim()) {
       return res.status(202).json({ message: 'Handover request submitted for verification.' });
     }
+    const { key: idempotencyKey, invalid: invalidIdempotencyKey } = extractRequestIdempotencyKey(
+      req,
+      parsed.data.idempotencyKey
+    );
+    if (invalidIdempotencyKey) {
+      return res.status(400).json({ error: 'Idempotency-Key must be between 8 and 128 characters.' });
+    }
 
     const emailCheck = await validateEmailForAccountFlow(parsed.data.claimantEmail);
     if (!emailCheck.ok) {
       return res.status(400).json({ code: emailCheck.code, error: emailCheck.error });
     }
 
-    const [prop] = await db
-      .select()
-      .from(schema.properties)
-      .where(
-        and(
-          eq(schema.properties.slug, req.params.slug),
-          eq(schema.properties.isPublic, true),
-          eq(schema.properties.recordStatus, 'ACTIVE'),
-          isNull(schema.properties.deletedAt)
+    const phone10 = parsed.data.claimantPhone.replace(/\D/g, '').slice(-10);
+    const claimResult = await db.transaction(async (tx) => {
+      const [prop] = await tx
+        .select()
+        .from(schema.properties)
+        .where(
+          and(
+            eq(schema.properties.slug, req.params.slug),
+            eq(schema.properties.isPublic, true),
+            eq(schema.properties.recordStatus, 'ACTIVE'),
+            isNull(schema.properties.deletedAt)
+          )
         )
-      )
-      .limit(1);
+        .for('update')
+        .limit(1);
 
-    if (!prop) {
+      if (!prop) return { kind: 'NOT_FOUND' as const };
+      if (prop.ownerClaimStatus !== 'UNCLAIMED') return { kind: 'ALREADY_CLAIMED' as const };
+
+      if (idempotencyKey) {
+        const [replayClaim] = await tx
+          .select()
+          .from(schema.hostelClaimRequests)
+          .where(
+            and(
+              eq(schema.hostelClaimRequests.propertyId, prop.id),
+              eq(schema.hostelClaimRequests.idempotencyKey, idempotencyKey)
+            )
+          )
+          .limit(1);
+        if (replayClaim) return { kind: 'REPLAY' as const, claim: replayClaim };
+      }
+
+      const [existingClaim] = await tx
+        .select()
+        .from(schema.hostelClaimRequests)
+        .where(
+          and(
+            eq(schema.hostelClaimRequests.propertyId, prop.id),
+            eq(schema.hostelClaimRequests.claimantEmail, emailCheck.normalizedEmail),
+            inArray(schema.hostelClaimRequests.status, ['PENDING', 'INVITATION_SENT'])
+          )
+        )
+        .limit(1);
+      if (existingClaim) {
+        return { kind: 'DUPLICATE' as const, claim: existingClaim };
+      }
+
+      const [created] = await tx
+        .insert(schema.hostelClaimRequests)
+        .values({
+          propertyId: prop.id,
+          organizationId: prop.organizationId,
+          claimantName: parsed.data.claimantName,
+          claimantEmail: emailCheck.normalizedEmail,
+          claimantPhone: phone10,
+          requestedAccountTier: parsed.data.requestedAccountTier,
+          verificationNote: parsed.data.verificationNote,
+          idempotencyKey,
+          status: 'PENDING',
+        })
+        .returning();
+      return { kind: 'CREATED' as const, claim: created };
+    });
+
+    if (claimResult.kind === 'NOT_FOUND') {
       return res.status(404).json({ error: 'Hostel listing not found.' });
     }
-    if (prop.ownerClaimStatus !== 'UNCLAIMED') {
-      return res.status(409).json({
-        error: 'This hostel already has an active owner account. Sign in or contact support.',
-      });
+    if (claimResult.kind === 'ALREADY_CLAIMED') {
+      return res.status(409).json(
+        buildConflictPayload({
+          error: 'This hostel already has an active owner account. Sign in or contact support.',
+          code: 'HOSTEL_ALREADY_CLAIMED',
+        })
+      );
+    }
+    if (claimResult.kind === 'DUPLICATE') {
+      return res.status(409).json(
+        buildConflictPayload({
+          error: 'A verification request for this email is already pending for this hostel.',
+          code: 'DUPLICATE_CLAIM_REQUEST',
+          conflictRecord: {
+            entityType: 'CLAIM_REQUEST',
+            id: claimResult.claim.id,
+            label: claimResult.claim.claimantEmail,
+            status: claimResult.claim.status,
+          },
+        })
+      );
     }
 
-    const phone10 = parsed.data.claimantPhone.replace(/\D/g, '').slice(-10);
-    const [created] = await db
-      .insert(schema.hostelClaimRequests)
-      .values({
-        propertyId: prop.id,
-        organizationId: prop.organizationId,
-        claimantName: parsed.data.claimantName,
-        claimantEmail: emailCheck.normalizedEmail,
-        claimantPhone: phone10,
-        requestedAccountTier: parsed.data.requestedAccountTier,
-        verificationNote: parsed.data.verificationNote,
-        status: 'PENDING',
-      })
-      .returning();
-
-    return res.status(201).json({
-      claimRequest: { id: created.id, status: created.status },
+    return res.status(claimResult.kind === 'REPLAY' ? 200 : 201).json({
+      claimRequest: { id: claimResult.claim.id, status: claimResult.claim.status },
+      idempotentReplay: claimResult.kind === 'REPLAY',
       message:
         'Handover request received! Our admin team will verify your details and email your hostel activation link.',
     });
   } catch (err) {
+    if (isPgUniqueViolation(err)) {
+      return res.status(409).json(
+        buildConflictPayload({
+          error: 'A handover claim request for this hostel and email is already pending.',
+          code: 'DUPLICATE_CLAIM_REQUEST',
+        })
+      );
+    }
     logServerError('public.property_claim_failed', err, { req, res });
     return res.status(500).json({ error: 'Could not submit handover request right now.' });
   }
