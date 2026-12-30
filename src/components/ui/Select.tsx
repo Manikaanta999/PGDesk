@@ -189,7 +189,7 @@ export function Select({
         disabled={disabled}
         onClick={() => (open ? setOpen(false) : openMenu())}
         onKeyDown={handleTriggerKeyDown}
-        className={`flex min-h-11 w-full items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-3 py-2 text-left text-sm text-slate-900 shadow-2xs transition-colors hover:border-[#087BFA]/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087BFA] disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700/80 dark:bg-[#0B132B] dark:text-slate-100 dark:hover:border-[#00D9E8]/45 dark:focus-visible:text-slate-100 dark:active:text-slate-100 ${className}`}
+        className={`flex min-h-11 w-full items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-3 py-2 text-left text-sm text-slate-900 shadow-2xs transition-colors hover:border-emerald-500/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700/80 dark:bg-[#0B1220] dark:text-slate-100 dark:hover:border-emerald-400/45 dark:focus-visible:text-slate-100 dark:active:text-slate-100 ${className}`}
       >
         <span className="min-w-0 truncate">
           {multiple ? (
@@ -219,7 +219,7 @@ export function Select({
         aria-labelledby={ariaProps['aria-labelledby']}
         aria-hidden={!open}
         aria-multiselectable={multiple || undefined}
-        className={`${open ? 'pg-modal-panel absolute left-0 top-full z-50 mt-1.5' : 'hidden'} max-h-64 w-max min-w-full max-w-[90vw] overflow-y-auto rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700/80 dark:bg-[#0B132B]`}
+        className={`${open ? 'pg-modal-panel absolute left-0 top-full z-50 mt-1.5' : 'hidden'} max-h-64 w-max min-w-full max-w-[90vw] overflow-y-auto rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700/80 dark:bg-[#0B1220]`}
       >
         {options.map((option, index) => (
           <button
@@ -239,7 +239,7 @@ export function Select({
           >
             <span className="truncate">{option.label}</span>
             {selectedValues.includes(option.value) && (
-              <Check aria-hidden="true" className="h-4 w-4 shrink-0 text-[#087BFA] dark:text-[#00D9E8]" />
+              <Check aria-hidden="true" className="h-4 w-4 shrink-0 text-[#065F46] dark:text-emerald-400" />
             )}
           </button>
         ))}

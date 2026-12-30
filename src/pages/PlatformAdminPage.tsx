@@ -707,9 +707,9 @@ function OrganizationDetailsView({
         busy={modalBusy}
         onClose={() => setEditModalOpen(false)}
         ariaLabel="Edit organization details"
-        className="fixed inset-0 z-50 flex items-end justify-center bg-[#050B24]/65 p-0 backdrop-blur-md sm:items-center sm:p-4"
+        className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/65 p-0 backdrop-blur-md sm:items-center sm:p-4"
       >
-        <div className="pg-modal-panel max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-t-2xl border border-slate-200 bg-white p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl sm:rounded-2xl sm:p-6 dark:border-white/10 dark:bg-[#0B132B]">
+        <div className="pg-modal-panel max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-t-2xl border border-slate-200 bg-white p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl sm:rounded-2xl sm:p-6 dark:border-white/10 dark:bg-[#0B1220]">
           <div className="flex items-center justify-between border-b border-slate-200 pb-3 dark:border-white/10">
             <h3 className="font-display text-lg font-bold text-slate-900 dark:text-white">
               Edit organization details

@@ -143,7 +143,7 @@ export function TenantComplaintsTab({ data, onRefresh, onOpenNewComplaint }: Ten
               >
                 <div className="min-w-0 space-y-1">
                   <div className="flex flex-wrap items-center gap-2 text-xs">
-                    <span className="font-semibold text-[#087BFA] dark:text-[#00D9E8]">
+                    <span className="font-semibold text-[#065F46] dark:text-emerald-400">
                       {formatStudentComplaintCategory(c.category)}
                     </span>
                     <span className="text-slate-400">·</span>
@@ -194,12 +194,12 @@ export function TenantComplaintsTab({ data, onRefresh, onOpenNewComplaint }: Ten
           busy={postingComment}
           onClose={() => setSelectedComplaint(null)}
           ariaLabel={activeComplaint.title}
-          className="fixed inset-0 z-50 flex items-end justify-center bg-[#050B24]/65 p-0 backdrop-blur-md sm:items-center sm:p-4"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/65 p-0 backdrop-blur-md sm:items-center sm:p-4"
         >
-          <div className="pg-modal-panel max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-t-2xl border border-slate-200 bg-white p-6 shadow-xl sm:rounded-2xl dark:border-white/10 dark:bg-[#0B132B]">
+          <div className="pg-modal-panel max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-t-2xl border border-slate-200 bg-white p-6 shadow-xl sm:rounded-2xl dark:border-white/10 dark:bg-[#0B1220]">
             <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-4 dark:border-white/10">
               <div>
-                <p className="text-xs font-semibold text-[#087BFA] dark:text-[#00D9E8]">
+                <p className="text-xs font-semibold text-[#065F46] dark:text-emerald-400">
                   {formatStudentComplaintCategory(activeComplaint.category)} ·{' '}
                   {formatPriorityLabel(activeComplaint.priority)} ·{' '}
                   {getStudentComplaintStatusLabel(activeComplaint.status)}
@@ -222,7 +222,7 @@ export function TenantComplaintsTab({ data, onRefresh, onOpenNewComplaint }: Ten
             </div>
 
             <div className="mt-4 space-y-4">
-              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-xs leading-relaxed text-slate-700 dark:border-white/10 dark:bg-[#070E28] dark:text-slate-300">
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-xs leading-relaxed text-slate-700 dark:border-white/10 dark:bg-[#050A14] dark:text-slate-300">
                 {activeComplaint.description}
               </div>
 
@@ -381,11 +381,11 @@ export function RaiseComplaintModal({ open, onClose, onSubmitted }: RaiseComplai
       busy={submitting}
       onClose={handleClose}
       ariaLabel="Raise Maintenance Complaint"
-      className="fixed inset-0 z-50 flex items-end justify-center bg-[#050B24]/65 p-0 backdrop-blur-md sm:items-center sm:p-4"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/65 p-0 backdrop-blur-md sm:items-center sm:p-4"
     >
       <form
         onSubmit={handleSubmit}
-        className="pg-modal-panel max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-2xl border border-slate-200 bg-white p-6 shadow-xl sm:rounded-2xl dark:border-white/10 dark:bg-[#0B132B]"
+        className="pg-modal-panel max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-2xl border border-slate-200 bg-white p-6 shadow-xl sm:rounded-2xl dark:border-white/10 dark:bg-[#0B1220]"
       >
         <div className="flex items-center justify-between pb-4">
           <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">Raise Maintenance Complaint</h3>

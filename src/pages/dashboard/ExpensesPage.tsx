@@ -745,7 +745,7 @@ export function ExpensesPage() {
           onClose={() => setAdjustingExpense(null)}
           ariaLabelledBy="expense-adjustment-title"
         >
-          <form onSubmit={handleAdjustment} className="pg-modal-panel max-h-[90vh] w-full max-w-md space-y-4 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B132B]">
+          <form onSubmit={handleAdjustment} className="pg-modal-panel max-h-[90vh] w-full max-w-md space-y-4 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B1220]">
             <div>
               <h3 id="expense-adjustment-title" className="font-display text-lg font-semibold text-slate-900 dark:text-white">
                 {adjustmentType === 'CORRECTION' ? 'Correct expense' : 'Reverse expense'}

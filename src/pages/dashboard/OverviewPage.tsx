@@ -550,7 +550,7 @@ export function OverviewPage() {
       aria-label="Filter dashboard by hostel"
       value={selectedPropertyId}
       onChange={(e) => setSelectedPropertyId(e.target.value)}
-      className="min-h-[44px] max-w-[116px] rounded-xl border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-semibold text-slate-800 focus:border-[#087BFA] focus:outline-none sm:min-h-[38px] sm:max-w-[180px] sm:px-3 sm:text-xs dark:border-slate-700/80 dark:bg-[#0B132B] dark:text-slate-100"
+      className="min-h-[44px] max-w-[116px] rounded-xl border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-semibold text-slate-800 focus:border-emerald-500 focus:outline-none sm:min-h-[38px] sm:max-w-[180px] sm:px-3 sm:text-xs dark:border-slate-700/80 dark:bg-[#0B1220] dark:text-slate-100"
     >
       <option value="">All Hostels</option>
       {data?.properties.map((p) => (
@@ -601,9 +601,9 @@ export function OverviewPage() {
             <div className="grid grid-cols-4 gap-1.5 sm:gap-3">
               <Link
                 to="/dashboard/tenants"
-                className="pg-card-static flex min-h-[76px] flex-col items-center justify-center px-1.5 py-2.5 text-center transition-colors hover:border-[#087BFA]/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087BFA]"
+                className="pg-card-static flex min-h-[76px] flex-col items-center justify-center px-1.5 py-2.5 text-center transition-colors hover:border-emerald-500/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
               >
-                <Users className="h-4 w-4 text-[#087BFA] dark:text-[#00D9E8]" aria-hidden="true" />
+                <Users className="h-4 w-4 text-[#065F46] dark:text-emerald-400" aria-hidden="true" />
                 <span className="mt-1 font-mono text-sm font-bold tabular-nums text-slate-950 sm:text-base dark:text-white">
                   {data.kpis.occupiedBeds}/{data.kpis.totalBeds}
                 </span>
@@ -614,7 +614,7 @@ export function OverviewPage() {
 
               <Link
                 to="/dashboard/properties?tab=rooms"
-                className="flex min-h-[76px] flex-col items-center justify-center rounded-2xl border border-emerald-500/35 bg-emerald-50/75 px-1.5 py-2.5 text-center transition-colors hover:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087BFA] dark:border-emerald-500/35 dark:bg-emerald-950/35"
+                className="flex min-h-[76px] flex-col items-center justify-center rounded-2xl border border-emerald-500/35 bg-emerald-50/75 px-1.5 py-2.5 text-center transition-colors hover:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:border-emerald-500/35 dark:bg-emerald-950/35"
               >
                 <BedDouble className="h-4 w-4 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
                 <span className="mt-1 font-mono text-sm font-bold tabular-nums text-emerald-900 sm:text-base dark:text-emerald-300">
@@ -627,7 +627,7 @@ export function OverviewPage() {
 
               <Link
                 to="/dashboard/billing"
-                className={`flex min-h-[76px] flex-col items-center justify-center rounded-2xl border px-1.5 py-2.5 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087BFA] ${
+                className={`flex min-h-[76px] flex-col items-center justify-center rounded-2xl border px-1.5 py-2.5 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                   data.kpis.pendingThisMonth > 0
                     ? 'border-rose-400/50 bg-rose-50/75 dark:border-rose-500/35 dark:bg-rose-950/30'
                     : 'pg-card-static'
@@ -657,7 +657,7 @@ export function OverviewPage() {
 
               <Link
                 to="/dashboard/complaints?status=OPEN"
-                className={`flex min-h-[76px] flex-col items-center justify-center rounded-2xl border px-1.5 py-2.5 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087BFA] ${
+                className={`flex min-h-[76px] flex-col items-center justify-center rounded-2xl border px-1.5 py-2.5 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                   data.kpis.openComplaints > 0
                     ? 'border-amber-400/60 bg-amber-50/75 dark:border-amber-500/40 dark:bg-amber-950/30'
                     : 'pg-card-static'
@@ -695,7 +695,7 @@ export function OverviewPage() {
                     : pill.tone === 'emerald'
                       ? 'border-emerald-500/50 bg-emerald-500/12 text-emerald-900 dark:border-emerald-400/40 dark:text-emerald-200'
                       : pill.tone === 'cyan'
-                        ? 'border-[#00D9E8]/50 bg-[#00D9E8]/12 text-cyan-900 dark:border-[#00D9E8]/40 dark:text-[#00D9E8]'
+                        ? 'border-emerald-400/50 bg-emerald-500/12 text-cyan-900 dark:border-emerald-400/40 dark:text-emerald-400'
                         : 'border-amber-400/60 bg-amber-500/14 text-amber-950 dark:border-amber-500/45 dark:text-amber-200';
                 const PillIcon =
                   pill.category === 'rent'
@@ -710,7 +710,7 @@ export function OverviewPage() {
                     key={pill.id}
                     type="button"
                     onClick={() => openNotifSheet(pill.category)}
-                    className={`inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087BFA] ${pillToneClass}`}
+                    className={`inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${pillToneClass}`}
                   >
                     <PillIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                     <span className="whitespace-nowrap">{pill.pillLabel}</span>
@@ -774,7 +774,7 @@ export function OverviewPage() {
               <button
                 type="button"
                 onClick={() => setPilotModalOpen(true)}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border border-[#087BFA]/35 bg-[#087BFA]/10 px-3 py-1 text-xs font-semibold text-[#087BFA] hover:bg-[#087BFA]/18 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087BFA] dark:border-[#00D9E8]/35 dark:text-[#00D9E8]"
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-3 py-1 text-xs font-semibold text-[#065F46] hover:bg-emerald-500/18 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:border-emerald-400/35 dark:text-emerald-400"
               >
                 <Star className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
                 <span>{copy.pilotFreeChip.replace(/^★\s*/, '')}</span>
@@ -808,7 +808,7 @@ export function OverviewPage() {
               <button
                 type="button"
                 onClick={() => openNotifSheet('all')}
-                className="inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-[#087BFA] hover:bg-[#087BFA]/10 dark:text-[#00D9E8]"
+                className="inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-[#065F46] hover:bg-emerald-500/10 dark:text-emerald-400"
               >
                 <span>{copy.manageAlertsBtn}</span>
                 <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -918,7 +918,7 @@ export function OverviewPage() {
               {newEnquiries.slice(0, 2).map((eq) => (
                 <div key={`alert-enq-${eq.id}`} className="flex items-center justify-between gap-2 px-3.5 py-2.5">
                   <div className="flex min-w-0 items-center gap-2.5">
-                    <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#087BFA]/12 text-[#087BFA] dark:bg-[#087BFA]/20 dark:text-[#00D9E8]">
+                    <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-emerald-500/12 text-[#065F46] dark:bg-emerald-500/20 dark:text-emerald-400">
                       <Inbox className="h-4 w-4" aria-hidden="true" />
                     </span>
                     <div className="min-w-0">
@@ -996,7 +996,7 @@ export function OverviewPage() {
                     <span
                       className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
                         row.status === 'UNREAD'
-                          ? 'bg-[#087BFA]/12 text-[#087BFA] dark:bg-[#00D9E8]/15 dark:text-[#00D9E8]'
+                          ? 'bg-emerald-500/12 text-[#065F46] dark:bg-emerald-500/15 dark:text-emerald-400'
                           : 'bg-slate-100 text-slate-500 dark:bg-white/10 dark:text-slate-400'
                       }`}
                     >
@@ -1038,7 +1038,7 @@ export function OverviewPage() {
                 hasZeroStudents ? (
                   <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
                     <div className="flex min-w-0 items-center gap-2.5">
-                      <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#00D9E8]/14 text-cyan-700 dark:text-[#00D9E8]">
+                      <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-emerald-500/14 text-cyan-700 dark:text-emerald-400">
                         <Camera className="h-4 w-4" aria-hidden="true" />
                       </span>
                       <span className="truncate text-xs font-semibold text-slate-900 dark:text-white">
@@ -1073,12 +1073,12 @@ export function OverviewPage() {
                 {overviewPeriod}
               </span>
               <div className="flex items-center gap-2 text-xs font-semibold">
-                <Link to="/dashboard/expenses" className="inline-flex items-center gap-1 text-[#087BFA] hover:underline dark:text-[#00D9E8]">
+                <Link to="/dashboard/expenses" className="inline-flex items-center gap-1 text-[#065F46] hover:underline dark:text-emerald-400">
                   <span>{copy.expensesLink}</span>
                   <ArrowRight className="h-3 w-3" aria-hidden="true" />
                 </Link>
                 <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
-                <Link to="/dashboard/expenses#monthly-pnl" className="inline-flex items-center gap-1 text-[#087BFA] hover:underline dark:text-[#00D9E8]">
+                <Link to="/dashboard/expenses#monthly-pnl" className="inline-flex items-center gap-1 text-[#065F46] hover:underline dark:text-emerald-400">
                   <span>{copy.reportsLink}</span>
                   <ArrowRight className="h-3 w-3" aria-hidden="true" />
                 </Link>
@@ -1086,19 +1086,19 @@ export function OverviewPage() {
             </div>
 
             <div className="grid grid-cols-3 gap-2">
-              <div className="rounded-xl border border-slate-200/80 bg-slate-50/80 px-2.5 py-2 text-center dark:border-slate-800 dark:bg-[#070E28]">
+              <div className="rounded-xl border border-slate-200/80 bg-slate-50/80 px-2.5 py-2 text-center dark:border-slate-800 dark:bg-[#050A14]">
                 <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">{copy.inLabel}</p>
                 <p className="mt-0.5 font-mono text-sm font-bold tabular-nums text-emerald-700 sm:text-base dark:text-emerald-400">
                   {formatCompactRupee(monthlyIncome)}
                 </p>
               </div>
-              <div className="rounded-xl border border-slate-200/80 bg-slate-50/80 px-2.5 py-2 text-center dark:border-slate-800 dark:bg-[#070E28]">
+              <div className="rounded-xl border border-slate-200/80 bg-slate-50/80 px-2.5 py-2 text-center dark:border-slate-800 dark:bg-[#050A14]">
                 <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">{copy.outLabel}</p>
                 <p className="mt-0.5 font-mono text-sm font-bold tabular-nums text-slate-900 sm:text-base dark:text-white">
                   {formatCompactRupee(monthlyExpenses)}
                 </p>
               </div>
-              <div className="rounded-xl border border-slate-200/80 bg-slate-50/80 px-2.5 py-2 text-center dark:border-slate-800 dark:bg-[#070E28]">
+              <div className="rounded-xl border border-slate-200/80 bg-slate-50/80 px-2.5 py-2 text-center dark:border-slate-800 dark:bg-[#050A14]">
                 <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">{copy.netLabel}</p>
                 <p
                   className={`mt-0.5 font-mono text-sm font-bold tabular-nums sm:text-base ${
@@ -1128,7 +1128,7 @@ export function OverviewPage() {
                       contentStyle={{ borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '12px' }}
                     />
                     <Legend verticalAlign="bottom" height={28} wrapperStyle={{ fontSize: '12px' }} />
-                    <Bar dataKey="collected" name="Collected" fill="#087BFA" radius={[4, 4, 0, 0]} isAnimationActive={false} />
+                    <Bar dataKey="collected" name="Collected" fill="#059669" radius={[4, 4, 0, 0]} isAnimationActive={false} />
                     <Bar dataKey="expense" name="Expenses" fill="#64748B" radius={[4, 4, 0, 0]} isAnimationActive={false} />
                   </BarChart>
                 </ResponsiveContainer>
@@ -1183,9 +1183,9 @@ export function OverviewPage() {
           </div>
 
           {/* 7. Compact Icon-First PG Assistant Strip */}
-          <div className="pg-card-static border-[#00D9E8]/30 p-3 dark:border-[#00D9E8]/25">
+          <div className="pg-card-static border-emerald-400/30 p-3 dark:border-emerald-400/25">
             <div className="flex items-center gap-2">
-              <Sparkles className="h-4 w-4 shrink-0 text-[#087BFA] dark:text-[#00D9E8]" aria-hidden="true" />
+              <Sparkles className="h-4 w-4 shrink-0 text-[#065F46] dark:text-emerald-400" aria-hidden="true" />
               <span className="text-xs font-bold text-slate-900 dark:text-white">{copy.assistantLabel}</span>
               <div className="flex flex-1 items-center gap-1.5 overflow-x-auto no-scrollbar">
                 {(
@@ -1206,8 +1206,8 @@ export function OverviewPage() {
                       }
                       className={`inline-flex min-h-[34px] shrink-0 items-center rounded-full border px-2.5 text-[11px] font-semibold transition-colors ${
                         selected
-                          ? 'border-[#087BFA] bg-[#087BFA]/15 text-[#087BFA] dark:border-[#00D9E8] dark:text-[#00D9E8]'
-                          : 'border-slate-200 bg-slate-50 text-slate-800 hover:border-[#087BFA]/50 dark:border-slate-700/80 dark:bg-[#070E28] dark:text-slate-200'
+                          ? 'border-[#065F46] bg-emerald-500/15 text-[#065F46] dark:border-emerald-400 dark:text-emerald-400'
+                          : 'border-slate-200 bg-slate-50 text-slate-800 hover:border-emerald-500/50 dark:border-slate-700/80 dark:bg-[#050A14] dark:text-slate-200'
                       }`}
                     >
                       {prompt.label}
@@ -1218,7 +1218,7 @@ export function OverviewPage() {
             </div>
 
             {assistantResponse && (
-              <div className="mt-2.5 rounded-xl border border-slate-200 bg-slate-50/80 p-3 dark:border-slate-800 dark:bg-[#070E28]">
+              <div className="mt-2.5 rounded-xl border border-slate-200 bg-slate-50/80 p-3 dark:border-slate-800 dark:bg-[#050A14]">
                 <p className="text-xs font-semibold text-slate-900 dark:text-white">{assistantResponse.summary}</p>
                 {assistantResponse.bullets.length > 0 && (
                   <ul className="mt-1 list-inside list-disc space-y-0.5 text-xs text-slate-600 dark:text-slate-300">
@@ -1275,7 +1275,7 @@ export function OverviewPage() {
           ariaLabel={copy.notificationsTitle}
           className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60 p-0 backdrop-blur-xs sm:items-center sm:p-4"
         >
-          <div className="flex max-h-[85vh] w-full max-w-lg flex-col rounded-t-3xl border-t border-slate-200 bg-white pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl sm:rounded-2xl sm:border sm:pb-4 dark:border-slate-800 dark:bg-[#0B132B]">
+          <div className="flex max-h-[85vh] w-full max-w-lg flex-col rounded-t-3xl border-t border-slate-200 bg-white pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl sm:rounded-2xl sm:border sm:pb-4 dark:border-slate-800 dark:bg-[#0B1220]">
             <div className="flex justify-center pt-2.5 sm:hidden">
               <span className="h-1 w-10 rounded-full bg-slate-300 dark:bg-white/20" aria-hidden="true" />
             </div>
@@ -1299,7 +1299,7 @@ export function OverviewPage() {
                     type="button"
                     disabled={markingAllRead}
                     onClick={() => void handleMarkAllNotificationsRead()}
-                    className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-[#087BFA]/35 bg-[#087BFA]/10 px-2.5 text-xs font-semibold text-[#087BFA] hover:bg-[#087BFA]/18 disabled:opacity-50 dark:border-[#00D9E8]/35 dark:text-[#00D9E8]"
+                    className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2.5 text-xs font-semibold text-[#065F46] hover:bg-emerald-500/18 disabled:opacity-50 dark:border-emerald-400/35 dark:text-emerald-400"
                   >
                     <Check className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>{copy.markAllReadBtn}</span>
@@ -1352,8 +1352,8 @@ export function OverviewPage() {
                     onClick={() => setNotifSheetTab(tab.id)}
                     className={`inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition-colors ${
                       selected
-                        ? 'border-[#087BFA] bg-[#087BFA]/12 text-[#087BFA] dark:border-[#00D9E8] dark:text-[#00D9E8]'
-                        : 'border-slate-200 bg-slate-50 text-slate-600 hover:text-slate-900 dark:border-slate-800 dark:bg-[#070E28] dark:text-slate-300'
+                        ? 'border-[#065F46] bg-emerald-500/12 text-[#065F46] dark:border-emerald-400 dark:text-emerald-400'
+                        : 'border-slate-200 bg-slate-50 text-slate-600 hover:text-slate-900 dark:border-slate-800 dark:bg-[#050A14] dark:text-slate-300'
                     }`}
                   >
                     <span>{tab.label}</span>
@@ -1463,7 +1463,7 @@ export function OverviewPage() {
               <Link
                 to="/dashboard/inbox"
                 onClick={() => setNotifSheetOpen(false)}
-                className="inline-flex min-h-[38px] items-center gap-1 text-xs font-semibold text-[#087BFA] hover:underline dark:text-[#00D9E8]"
+                className="inline-flex min-h-[38px] items-center gap-1 text-xs font-semibold text-[#065F46] hover:underline dark:text-emerald-400"
               >
                 <span>{copy.viewAllAlerts}</span>
                 <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />

@@ -476,7 +476,7 @@ export function LandingPage() {
                     <button
                       type="button"
                       onClick={() => setHeroMode('STANDARD')}
-                      className="inline-flex items-center gap-1 font-semibold text-[#087BFA] hover:underline dark:text-[#00D9E8]"
+                      className="inline-flex items-center gap-1 font-semibold text-[#065F46] hover:underline dark:text-emerald-400"
                     >
                       <span>New to PGMantra? View full product overview</span>
                       <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -485,8 +485,8 @@ export function LandingPage() {
                 </div>
               ) : role === 'OWNER' ? (
                 <div className="pg-stage-enter">
-                  <div className="inline-flex items-center gap-2 rounded-full border border-[#087BFA]/30 bg-[#087BFA]/10 px-3.5 py-1 text-xs font-semibold text-[#087BFA] backdrop-blur-md dark:border-[#00D9E8]/30 dark:text-[#00D9E8]">
-                    <span className="h-2 w-2 rounded-full bg-[#087BFA] dark:bg-[#00D9E8]" />
+                  <div className="inline-flex items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-1 text-xs font-semibold text-[#065F46] backdrop-blur-md dark:border-emerald-400/30 dark:text-emerald-400">
+                    <span className="h-2 w-2 rounded-full bg-[#065F46] dark:bg-emerald-500" />
                     <span>{copy.searchKicker} · India</span>
                   </div>
 
@@ -495,7 +495,7 @@ export function LandingPage() {
                   </h1>
                   <svg
                     viewBox="0 0 240 12"
-                    className="mt-1 h-3 w-48 text-[#087BFA] dark:text-[#00D9E8]"
+                    className="mt-1 h-3 w-48 text-[#065F46] dark:text-emerald-400"
                     fill="none"
                     aria-hidden="true"
                   >
@@ -656,7 +656,7 @@ export function LandingPage() {
       <section className="py-8 sm:py-14">
         <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
           <div className="max-w-2xl">
-            <p className="text-xs font-bold uppercase tracking-wider text-[#087BFA] dark:text-[#00D9E8]">
+            <p className="text-xs font-bold uppercase tracking-wider text-[#065F46] dark:text-emerald-400">
               {copy.promises.eyebrow}
             </p>
             <h2 className="mt-1.5 font-display text-2xl font-bold text-slate-900 sm:text-4xl dark:text-white">
@@ -666,7 +666,7 @@ export function LandingPage() {
 
           {/* Mobile: Interactive 3-promise switcher + full-width readable preview */}
           <div className="mt-5 md:hidden">
-            <div className="grid grid-cols-1 gap-1.5 rounded-xl border border-slate-200 bg-white p-1 sm:grid-cols-3 dark:border-white/10 dark:bg-[#0B132B]">
+            <div className="grid grid-cols-1 gap-1.5 rounded-xl border border-slate-200 bg-white p-1 sm:grid-cols-3 dark:border-white/10 dark:bg-[#0B1220]">
               {promises.map((card, idx) => (
                 <button
                   key={card.title}
@@ -674,7 +674,7 @@ export function LandingPage() {
                   onClick={() => setPromiseIndex(idx)}
                   className={`min-h-[44px] rounded-lg px-2.5 py-2 text-center text-xs leading-tight font-bold transition-colors ${
                     promiseIndex === idx
-                      ? 'bg-[#087BFA] text-white'
+                      ? 'bg-[#065F46] text-white'
                       : 'text-slate-700 dark:text-slate-200'
                   }`}
                 >
@@ -749,17 +749,17 @@ export function LandingPage() {
                     onClick={() => setPromiseIndex(idx)}
                     className={`pg-card-static flex w-full flex-1 flex-col justify-center p-5 text-left transition-all ${
                       selected
-                        ? 'border-2 border-[#087BFA] bg-[#087BFA]/5 shadow-[0_8px_24px_-8px_rgba(8,123,250,0.2)] dark:border-[#00D9E8] dark:bg-[#00D9E8]/10'
-                        : 'hover:border-[#087BFA]/50'
+                        ? 'border-2 border-[#065F46] bg-emerald-500/5 shadow-[0_8px_24px_-8px_rgba(8,123,250,0.2)] dark:border-emerald-400 dark:bg-emerald-500/10'
+                        : 'hover:border-emerald-500/50'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#087BFA] text-xs font-extrabold text-white">
+                      <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#065F46] text-xs font-extrabold text-white">
                         {idx + 1}
                       </span>
                       <span
                         className={`text-xs font-bold ${
-                          selected ? 'text-[#087BFA] dark:text-[#00D9E8]' : 'text-slate-400'
+                          selected ? 'text-[#065F46] dark:text-emerald-400' : 'text-slate-400'
                         }`}
                       >
                         {selected ? (
@@ -856,10 +856,10 @@ export function LandingPage() {
               <div className="flex items-center gap-2 text-xs font-bold">
                 <span className="text-rose-700 dark:text-rose-400">{copy.promises.beforeTitle}</span>
                 <span className="text-slate-400">/</span>
-                <span className="text-[#087BFA] dark:text-[#00D9E8]">{copy.promises.afterTitle}</span>
+                <span className="text-[#065F46] dark:text-emerald-400">{copy.promises.afterTitle}</span>
               </div>
             </div>
-            <div className="relative aspect-[920/595] w-full overflow-hidden border-y border-slate-200 bg-white dark:border-white/10 dark:bg-[#050B24]">
+            <div className="relative aspect-[920/595] w-full overflow-hidden border-y border-slate-200 bg-white dark:border-white/10 dark:bg-[#030712]">
               <img
                 src="/images/showcase/owner-dashboard.webp"
                 alt="PGMantra organised owner overview screen"
@@ -873,10 +873,10 @@ export function LandingPage() {
               />
               <div
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-y-0 -translate-x-1/2 w-1 bg-[#087BFA] shadow-[0_0_8px_rgba(8,123,250,0.45)]"
+                className="pointer-events-none absolute inset-y-0 -translate-x-1/2 w-1 bg-[#065F46] shadow-[0_0_8px_rgba(8,123,250,0.45)]"
                 style={{ left: `${sliderPct}%` }}
               >
-                <span className="absolute top-1/2 left-1/2 inline-flex h-8 w-8 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-white bg-[#087BFA] text-white shadow-md">
+                <span className="absolute top-1/2 left-1/2 inline-flex h-8 w-8 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-white bg-[#065F46] text-white shadow-md">
                   <MoveHorizontal className="h-4 w-4" aria-hidden="true" />
                 </span>
               </div>
@@ -889,7 +889,7 @@ export function LandingPage() {
                 value={sliderPct}
                 onChange={(e) => setSliderPct(Number(e.target.value))}
                 aria-label={copy.promises.beforeAfterLabel}
-                className="h-4 w-full cursor-pointer accent-[#087BFA]"
+                className="h-4 w-full cursor-pointer accent-[#065F46]"
               />
             </div>
           </div>
@@ -897,31 +897,31 @@ export function LandingPage() {
       </section>
 
       {/* SCREEN 3: A GOOD DAY + TELUGU DEMO VIDEO */}
-      <section className="border-y border-white/10 bg-[#050B24] py-8 text-white sm:py-14">
+      <section className="border-y border-white/10 bg-slate-950 py-8 text-white sm:py-14">
         <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
           <div className="grid items-center gap-8 lg:grid-cols-12">
             <div className="space-y-5 lg:col-span-7">
               {role === 'OWNER' ? (
                 <>
-                  <p className="text-xs font-bold uppercase tracking-wider text-[#00D9E8]">
+                  <p className="text-xs font-bold uppercase tracking-wider text-emerald-400">
                     {copy.goodDay.ownerEyebrow}
                   </p>
                   <h2 className="font-display text-3xl font-bold text-white sm:text-4xl">
                     {copy.goodDay.ownerTitle}
                   </h2>
 
-                  <div className="rounded-2xl border border-[#087BFA]/30 bg-[#0B132B] p-5 sm:p-6">
+                  <div className="rounded-2xl border border-emerald-500/30 bg-[#0B1220] p-5 sm:p-6">
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <p className="font-display text-2xl font-extrabold text-white tabular-nums">
                         {copy.goodDay.ownerCounterPrefix}{' '}
-                        <span className="text-[#00D9E8]">
+                        <span className="text-emerald-400">
                           {goodDayPaidCount} {copy.goodDay.ownerCounterSuffix}
                         </span>
                       </p>
                       <button
                         type="button"
                         onClick={replayGoodDay}
-                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border border-[#00D9E8]/40 px-3 py-1 text-xs font-semibold text-[#00D9E8] hover:bg-white/10"
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border border-emerald-400/40 px-3 py-1 text-xs font-semibold text-emerald-400 hover:bg-white/10"
                       >
                         <RotateCcw className="h-3.5 w-3.5" />
                         <span>Replay</span>
@@ -933,15 +933,15 @@ export function LandingPage() {
                       <span>{copy.goodDay.ownerPaidTick}</span>
                     </div>
 
-                    <div className="mt-4 rounded-xl border border-white/10 bg-[#070E28] p-4 text-sm text-slate-100">
-                      <p className="text-xs font-bold text-[#00D9E8]">PGMantra WhatsApp</p>
+                    <div className="mt-4 rounded-xl border border-white/10 bg-[#050A14] p-4 text-sm text-slate-100">
+                      <p className="text-xs font-bold text-emerald-400">PGMantra WhatsApp</p>
                       <p className="mt-1 leading-relaxed">{copy.goodDay.ownerWhatsappBubble}</p>
                     </div>
                   </div>
                 </>
               ) : (
                 <>
-                  <p className="text-xs font-bold uppercase tracking-wider text-[#00D9E8]">
+                  <p className="text-xs font-bold uppercase tracking-wider text-emerald-400">
                     {copy.goodDay.studentEyebrow}
                   </p>
                   <h2 className="font-display text-3xl font-bold text-white sm:text-4xl">
@@ -949,7 +949,7 @@ export function LandingPage() {
                   </h2>
 
                   <div className="grid gap-4 sm:grid-cols-2">
-                    <div className="rounded-2xl border border-[#087BFA]/30 bg-[#0B132B] p-5">
+                    <div className="rounded-2xl border border-emerald-500/30 bg-[#0B1220] p-5">
                       <div className="inline-flex items-center gap-2 rounded-full bg-emerald-500/20 px-3 py-1 text-xs font-bold text-emerald-300">
                         <CheckCircle2 className="h-4 w-4 text-emerald-400" />
                         <span>Paid</span>
@@ -958,7 +958,7 @@ export function LandingPage() {
                         {copy.goodDay.studentPaidText}
                       </p>
                     </div>
-                    <div className="overflow-hidden rounded-2xl border border-[#087BFA]/30 bg-[#0B132B]">
+                    <div className="overflow-hidden rounded-2xl border border-emerald-500/30 bg-[#0B1220]">
                       <img
                         src="/images/hostels/pg-common-dining.jpg"
                         alt="Hostel common dining and meals"
@@ -1360,9 +1360,9 @@ export function LandingPage() {
         open={videoModalOpen}
         onClose={() => setVideoModalOpen(false)}
         ariaLabel={DEMO_VIDEO_SOURCE_CONFIG.heading}
-        className="fixed inset-0 z-50 flex items-center justify-center bg-[#050B24]/80 p-4 backdrop-blur-md"
+        className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-md"
       >
-        <div className="pg-modal-panel relative w-full max-w-sm overflow-hidden rounded-3xl border border-[#087BFA]/40 bg-[#050B24] shadow-2xl">
+        <div className="pg-modal-panel relative w-full max-w-sm overflow-hidden rounded-3xl border border-emerald-500/40 bg-slate-950 shadow-2xl">
           <div className="flex items-center justify-between border-b border-white/10 px-4 py-3 text-white">
             <p className="font-display text-sm font-bold">{DEMO_VIDEO_SOURCE_CONFIG.heading}</p>
             <button
@@ -1400,9 +1400,9 @@ export function LandingPage() {
           open
           onClose={() => setZoomedImage(null)}
           ariaLabel={zoomedImage.title}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#050B24]/80 p-3 backdrop-blur-md sm:p-6"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-3 backdrop-blur-md sm:p-6"
         >
-          <div className="pg-modal-panel relative max-h-[90vh] w-full max-w-5xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-white/15 dark:bg-[#0B132B]">
+          <div className="pg-modal-panel relative max-h-[90vh] w-full max-w-5xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-white/15 dark:bg-[#0B1220]">
             <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3 dark:border-white/10">
               <p className="font-display text-sm font-bold text-slate-900 dark:text-white">
                 {zoomedImage.title}
@@ -1416,7 +1416,7 @@ export function LandingPage() {
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <div className="max-h-[calc(90vh-4rem)] overflow-auto bg-slate-50 p-3 sm:p-5 dark:bg-[#050B24]">
+            <div className="max-h-[calc(90vh-4rem)] overflow-auto bg-slate-50 p-3 sm:p-5 dark:bg-[#030712]">
               <img
                 src={zoomedImage.src}
                 alt={zoomedImage.alt}

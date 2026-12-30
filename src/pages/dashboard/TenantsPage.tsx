@@ -688,7 +688,7 @@ export function TenantsPage() {
                   type="button"
                   disabled={inviteBusyId === t.id}
                   onClick={() => void handleIssueStudentInvite(t)}
-                  className="inline-flex items-center gap-1 rounded-md border border-[#087BFA]/30 bg-[#087BFA]/10 px-2 py-1 text-[11px] font-semibold text-[#087BFA] hover:bg-[#087BFA]/15 disabled:opacity-50 dark:border-[#00D9E8]/30 dark:bg-[#00D9E8]/10 dark:text-[#00D9E8]"
+                  className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[11px] font-semibold text-[#065F46] hover:bg-emerald-500/15 disabled:opacity-50 dark:border-emerald-400/30 dark:bg-emerald-500/10 dark:text-emerald-400"
                 >
                   <Link2 className="h-3 w-3" />
                   <span>{inviteBusyId === t.id ? 'Creating...' : 'Invite Link'}</span>
@@ -712,7 +712,7 @@ export function TenantsPage() {
                     }
                     className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-white/10 dark:text-slate-200 dark:hover:bg-white/5"
                   >
-                    <MessageCircle className="h-3 w-3 text-[#087BFA] dark:text-[#00D9E8]" />
+                    <MessageCircle className="h-3 w-3 text-[#065F46] dark:text-emerald-400" />
                     <span>WhatsApp</span>
                   </button>
                 )}
@@ -792,7 +792,7 @@ export function TenantsPage() {
               <div className="min-w-0">
                 <Link
                   to={`/dashboard/tenants/${t.id}`}
-                  className="font-semibold text-slate-900 hover:text-[#087BFA] dark:text-white dark:hover:text-[#00D9E8]"
+                  className="font-semibold text-slate-900 hover:text-[#065F46] dark:text-white dark:hover:text-emerald-400"
                 >
                   {formatTitleCase(t.name)}
                 </Link>
@@ -883,14 +883,14 @@ export function TenantsPage() {
                         defaultType: t.balanceDue > 0 ? 'RENT_REMINDER' : 'TENANT_ADMISSION',
                       })
                     }
-                    className="font-medium text-[#087BFA] hover:underline whitespace-nowrap dark:text-[#00D9E8]"
+                    className="font-medium text-[#065F46] hover:underline whitespace-nowrap dark:text-emerald-400"
                   >
                     WhatsApp
                   </button>
                 )}
                 <Link
                   to={`/dashboard/tenants/${t.id}`}
-                  className="font-semibold text-[#087BFA] hover:underline whitespace-nowrap dark:text-[#00D9E8]"
+                  className="font-semibold text-[#065F46] hover:underline whitespace-nowrap dark:text-emerald-400"
                 >
                   Profile
                 </Link>
@@ -945,14 +945,14 @@ export function TenantsPage() {
         <AccessibleModal
           open
           busy={submitting}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#050B24]/65 p-4 backdrop-blur-md"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-md"
           onClose={() => {
             setWizardOpen(false);
             setSearchParams({});
           }}
           ariaLabel="Onboard New Tenant"
         >
-          <div className="pg-modal-panel flex max-h-[88vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-white/10 dark:bg-[#0B132B]">
+          <div className="pg-modal-panel flex max-h-[88vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-white/10 dark:bg-[#0B1220]">
             <div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-6 pb-4 pt-5 dark:border-white/10">
               <div>
                 <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">Onboard New Tenant</h3>
@@ -1486,7 +1486,7 @@ export function TenantsPage() {
           onClose={() => setInviteModalData(null)}
           ariaLabel="Student Portal Invitation"
         >
-          <div className="pg-modal-panel max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B132B]">
+          <div className="pg-modal-panel max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B1220]">
             <div className="flex items-center justify-between pb-3">
               <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
                 Portal Invite · {inviteModalData.tenantName}
@@ -1507,8 +1507,8 @@ export function TenantsPage() {
               </p>
             )}
             {inviteModalData.url && (
-              <div className="mt-4 space-y-2 rounded-xl border border-[#087BFA]/30 bg-[#087BFA]/5 p-3 dark:border-[#00D9E8]/25 dark:bg-[#00D9E8]/5">
-                <p className="text-[11px] font-semibold text-[#087BFA] dark:text-[#00D9E8]">
+              <div className="mt-4 space-y-2 rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3 dark:border-emerald-400/25 dark:bg-emerald-500/5">
+                <p className="text-[11px] font-semibold text-[#065F46] dark:text-emerald-400">
                   Single-use Invitation Link (Valid 24 hours)
                 </p>
                 <div className="flex gap-2">

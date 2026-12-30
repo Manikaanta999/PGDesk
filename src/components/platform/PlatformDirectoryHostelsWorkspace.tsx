@@ -798,13 +798,13 @@ export function PlatformDirectoryHostelsWorkspace() {
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 dark:border-white/10 dark:bg-[#0B132B]">
+        <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 dark:border-white/10 dark:bg-[#0B1220]">
           <button
             type="button"
             onClick={() => setActiveTab('hostels')}
             className={`min-h-[38px] rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors ${
               activeTab === 'hostels'
-                ? 'bg-[#087BFA] text-white'
+                ? 'bg-[#065F46] text-white'
                 : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
             }`}
           >
@@ -815,7 +815,7 @@ export function PlatformDirectoryHostelsWorkspace() {
             onClick={() => setActiveTab('claims')}
             className={`inline-flex min-h-[38px] items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors ${
               activeTab === 'claims'
-                ? 'bg-[#087BFA] text-white'
+                ? 'bg-[#065F46] text-white'
                 : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
             }`}
           >
@@ -831,7 +831,7 @@ export function PlatformDirectoryHostelsWorkspace() {
             onClick={() => setActiveTab('reviews')}
             className={`inline-flex min-h-[38px] items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors ${
               activeTab === 'reviews'
-                ? 'bg-[#087BFA] text-white'
+                ? 'bg-[#065F46] text-white'
                 : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
             }`}
           >
@@ -959,7 +959,7 @@ export function PlatformDirectoryHostelsWorkspace() {
                         onClick={() => void handleToggleVisibility(h)}
                         className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold disabled:opacity-60 ${
                           h.isPublic
-                            ? 'border-[#087BFA]/40 bg-[#087BFA]/10 text-[#087BFA] dark:border-[#00D9E8]/30 dark:bg-[#00D9E8]/10 dark:text-[#00D9E8]'
+                            ? 'border-emerald-500/40 bg-emerald-500/10 text-[#065F46] dark:border-emerald-400/30 dark:bg-emerald-500/10 dark:text-emerald-400'
                             : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-white/10 dark:bg-white/5 dark:text-slate-300'
                         }`}
                       >
@@ -1188,7 +1188,7 @@ export function PlatformDirectoryHostelsWorkspace() {
         onClose={() => !creating && setCreateOpen(false)}
         ariaLabel="Add Area Directory Hostel"
       >
-        <div className="pg-modal-panel max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B132B]">
+        <div className="pg-modal-panel max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B1220]">
           <div className="mb-4">
             <h3 className="font-display text-lg font-bold text-slate-900 dark:text-white">
               Add Area Directory Hostel
@@ -1573,7 +1573,7 @@ export function PlatformDirectoryHostelsWorkspace() {
         ariaLabel="Edit Directory Hostel and Media"
       >
         {editingHostel && (
-          <div className="pg-modal-panel max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B132B]">
+          <div className="pg-modal-panel max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B1220]">
             <div className="mb-4">
               <h3 className="font-display text-lg font-bold text-slate-900 dark:text-white">
                 Edit Directory Hostel &amp; Gallery
@@ -1821,7 +1821,7 @@ export function PlatformDirectoryHostelsWorkspace() {
         onClose={() => !sendingActivation && setActivationTarget(null)}
         ariaLabel="Send Hostel Activation Link"
       >
-        <div className="pg-modal-panel max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B132B]">
+        <div className="pg-modal-panel max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B1220]">
           <div className="mb-4">
             <h3 className="font-display text-lg font-bold text-slate-900 dark:text-white">
               Send Hostel Activation Link

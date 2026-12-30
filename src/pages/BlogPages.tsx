@@ -224,7 +224,7 @@ function GuideDetailView({ article }: { article: GuideArticleConfig }) {
           </div>
         </section>
 
-        <section className="rounded-2xl border border-[#087BFA]/25 bg-[#050B24] p-6 text-white sm:p-8">
+        <section className="rounded-2xl border border-emerald-500/25 bg-slate-950 p-6 text-white sm:p-8">
           <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
             <div>
               <h2 className="font-display text-xl font-bold">

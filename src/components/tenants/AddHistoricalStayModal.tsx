@@ -179,7 +179,7 @@ export function AddHistoricalStayModal({
       onClose={onClose}
       ariaLabel={isEdit ? 'Edit Previous Stay' : 'Add Previous Stay'}
     >
-      <div className="flex max-h-[90vh] w-full max-w-xl flex-col overflow-hidden rounded-t-3xl border border-slate-200 bg-white shadow-2xl sm:rounded-2xl dark:border-slate-800 dark:bg-[#0B132B]">
+      <div className="flex max-h-[90vh] w-full max-w-xl flex-col overflow-hidden rounded-t-3xl border border-slate-200 bg-white shadow-2xl sm:rounded-2xl dark:border-slate-800 dark:bg-[#0B1220]">
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 px-6 py-4 dark:border-slate-800">
           <div className="flex items-center gap-2.5">
             <History className="h-5 w-5 text-emerald-700 dark:text-emerald-400" />

@@ -135,7 +135,7 @@ export function PricingVersionDetailView({
               <button
                 type="button"
                 onClick={onBackToList}
-                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#087BFA] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087BFA] dark:text-[#00D9E8]"
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#065F46] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:text-emerald-400"
               >
                 <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>All pricing versions</span>

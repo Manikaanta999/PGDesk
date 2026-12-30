@@ -315,7 +315,7 @@ export function TenantPortalPage() {
   const renderNoActiveStayCard = (contextLabel: string) => (
     <div className="mx-auto max-w-2xl space-y-5">
       <div className="pg-card-static p-6 sm:p-8">
-        <p className="text-xs font-semibold text-[#087BFA] dark:text-[#00D9E8]">
+        <p className="text-xs font-semibold text-[#065F46] dark:text-emerald-400">
           Student Portal · {contextLabel}
         </p>
         <h1 className="mt-1.5 font-display text-2xl font-bold text-slate-900 dark:text-slate-100">
@@ -348,7 +348,7 @@ export function TenantPortalPage() {
   const renderUnassignedWelcome = () => (
     <div className="mx-auto max-w-2xl space-y-6">
       <div className="pg-card-static p-6 text-center sm:p-8">
-        <p className="text-xs font-semibold text-[#087BFA] dark:text-[#00D9E8]">Resident Portal · Account Active</p>
+        <p className="text-xs font-semibold text-[#065F46] dark:text-emerald-400">Resident Portal · Account Active</p>
         <h1 className="mt-2 font-display text-2xl font-bold text-slate-900 dark:text-slate-100">
           Welcome, {displayName}
         </h1>
@@ -376,7 +376,7 @@ export function TenantPortalPage() {
 
       <div className="pg-card-static p-6">
         <div className="flex items-center gap-2 pb-2">
-          <Link2 className="h-4 w-4 text-[#087BFA] dark:text-[#00D9E8]" />
+          <Link2 className="h-4 w-4 text-[#065F46] dark:text-emerald-400" />
           <h2 className="font-display text-base font-semibold">Link your resident record</h2>
         </div>
         <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -390,7 +390,7 @@ export function TenantPortalPage() {
         className="pg-card-static p-6"
       >
         <div className="flex items-center gap-2 pb-4">
-          <UserCheck className="h-4 w-4 text-[#087BFA] dark:text-[#00D9E8]" />
+          <UserCheck className="h-4 w-4 text-[#065F46] dark:text-emerald-400" />
           <h2 className="font-display text-base font-semibold">Your Contact Profile</h2>
         </div>
         <p className="mb-4 text-xs text-slate-500 dark:text-slate-400">
@@ -434,7 +434,7 @@ export function TenantPortalPage() {
     <div
       role="group"
       aria-label="My Stay sections"
-      className="inline-flex w-fit items-center gap-1 rounded-xl border border-slate-200 bg-white p-1 dark:border-white/10 dark:bg-[#0B132B]"
+      className="inline-flex w-fit items-center gap-1 rounded-xl border border-slate-200 bg-white p-1 dark:border-white/10 dark:bg-[#0B1220]"
     >
       {[
         { id: 'room' as const, label: 'Current Hostel', icon: BedDouble },
@@ -450,7 +450,7 @@ export function TenantPortalPage() {
             onClick={() => setActiveTab(item.id)}
             className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-colors ${
               selected
-                ? 'bg-[#087BFA] text-white'
+                ? 'bg-[#065F46] text-white'
                 : 'text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-white/5'
             }`}
           >
@@ -470,7 +470,7 @@ export function TenantPortalPage() {
         robots="noindex,nofollow"
       />
       {/* Compact Header (non-sticky on mobile so bottom bar stays within sticky height budget) */}
-      <header className="border-b border-slate-200/80 bg-white/80 backdrop-blur-xl lg:sticky lg:top-0 lg:z-20 dark:border-white/10 dark:bg-[#050B24]/85">
+      <header className="border-b border-slate-200/80 bg-white/80 backdrop-blur-xl lg:sticky lg:top-0 lg:z-20 dark:border-white/10 dark:bg-[#030712]/85">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-3 py-2.5 sm:px-6 sm:py-3">
           <Link to="/" className="flex shrink-0 items-center gap-2 whitespace-nowrap">
             <span className="sm:hidden">
@@ -498,12 +498,12 @@ export function TenantPortalPage() {
               >
                 <Bell className="h-4 w-4" />
                 {notificationItems.length > 0 && (
-                  <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-[#087BFA] dark:bg-[#00D9E8]" />
+                  <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-[#065F46] dark:bg-emerald-500" />
                 )}
               </button>
 
               {notifOpen && (
-                <div className="absolute right-0 z-30 mt-2 w-72 rounded-xl border border-slate-200 bg-white p-3 shadow-lg dark:border-white/10 dark:bg-[#0B132B]">
+                <div className="absolute right-0 z-30 mt-2 w-72 rounded-xl border border-slate-200 bg-white p-3 shadow-lg dark:border-white/10 dark:bg-[#0B1220]">
                   <div className="flex items-center justify-between border-b border-slate-100 pb-2 dark:border-white/10">
                     <p className="text-xs font-semibold text-slate-900 dark:text-white">Notifications</p>
                     <span className="text-[11px] text-slate-400">{notificationItems.length} updates</span>
@@ -517,7 +517,7 @@ export function TenantPortalPage() {
                           key={item.id}
                           type="button"
                           onClick={item.onClick}
-                          className="w-full rounded-lg border border-slate-100 bg-slate-50 p-2.5 text-left hover:bg-slate-100 dark:border-white/10 dark:bg-[#070E28] dark:hover:bg-white/5"
+                          className="w-full rounded-lg border border-slate-100 bg-slate-50 p-2.5 text-left hover:bg-slate-100 dark:border-white/10 dark:bg-[#050A14] dark:hover:bg-white/5"
                         >
                           <p className="text-xs font-semibold text-slate-900 dark:text-white">{item.title}</p>
                           <p className="mt-0.5 line-clamp-2 text-[11px] text-slate-500 dark:text-slate-400">
@@ -548,9 +548,9 @@ export function TenantPortalPage() {
                 aria-label={`Open account menu for ${displayName}`}
                 aria-expanded={accountMenuOpen}
                 aria-haspopup="menu"
-                className="flex h-10 w-10 items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 sm:h-11 sm:w-auto sm:min-w-[44px] sm:justify-start sm:px-2.5 dark:border-white/10 dark:bg-[#0B132B] dark:text-slate-200 dark:hover:bg-white/5"
+                className="flex h-10 w-10 items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 sm:h-11 sm:w-auto sm:min-w-[44px] sm:justify-start sm:px-2.5 dark:border-white/10 dark:bg-[#0B1220] dark:text-slate-200 dark:hover:bg-white/5"
               >
-                <span className="flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[#087BFA]/15 text-[11px] font-bold text-[#087BFA] dark:bg-[#00D9E8]/15 dark:text-[#00D9E8]">
+                <span className="flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded-full bg-emerald-500/15 text-[11px] font-bold text-[#065F46] dark:bg-emerald-500/15 dark:text-emerald-400">
                   <AuthorizedImage
                     src={avatarUrl}
                     alt={displayName}
@@ -565,7 +565,7 @@ export function TenantPortalPage() {
               {accountMenuOpen && (
                 <div
                   role="menu"
-                  className="absolute right-0 z-30 mt-2 w-56 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg dark:border-white/10 dark:bg-[#0B132B]"
+                  className="absolute right-0 z-30 mt-2 w-56 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg dark:border-white/10 dark:bg-[#0B1220]"
                 >
                   <div className="border-b border-slate-100 px-3 py-2 dark:border-slate-800">
                     <p className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">{displayName}</p>
@@ -619,7 +619,7 @@ export function TenantPortalPage() {
         </div>
 
         {/* Desktop Top Navigation Strip (hidden on mobile/tablet where bottom nav is primary) */}
-        <div className="hidden border-t border-slate-100 bg-white md:block dark:border-white/10 dark:bg-[#050B24]/90">
+        <div className="hidden border-t border-slate-100 bg-white md:block dark:border-white/10 dark:bg-[#030712]/90">
           <nav aria-label="Student Portal Navigation" className="mx-auto flex max-w-6xl items-center gap-1 px-6 py-2">
             {desktopTabs.map((tab) => {
               const Icon = tab.icon;
@@ -631,7 +631,7 @@ export function TenantPortalPage() {
                   onClick={() => setActiveTab(tab.id)}
                   className={`inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors ${
                     isActive
-                      ? 'bg-[#087BFA] text-white'
+                      ? 'bg-[#065F46] text-white'
                       : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-white/5 dark:hover:text-slate-100'
                   }`}
                 >
@@ -669,7 +669,7 @@ export function TenantPortalPage() {
           /* ACCOUNT HUB */
           <div className="mx-auto max-w-2xl space-y-5">
             <div className="pg-card-static flex items-center gap-3.5 p-5">
-              <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[#087BFA]/15 text-sm font-bold text-[#087BFA] dark:bg-[#00D9E8]/15 dark:text-[#00D9E8]">
+              <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-full bg-emerald-500/15 text-sm font-bold text-[#065F46] dark:bg-emerald-500/15 dark:text-emerald-400">
                 <AuthorizedImage
                   src={avatarUrl}
                   alt={displayName}
@@ -695,7 +695,7 @@ export function TenantPortalPage() {
                 className="flex min-h-[56px] w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-slate-50 dark:hover:bg-white/[0.03]"
               >
                 <span className="flex items-center gap-3">
-                  <User className="h-5 w-5 text-[#087BFA] dark:text-[#00D9E8]" />
+                  <User className="h-5 w-5 text-[#065F46] dark:text-emerald-400" />
                   <span>
                     <span className="block text-sm font-semibold text-slate-900 dark:text-slate-100">My Profile</span>
                     <span className="block text-xs text-slate-600 dark:text-slate-300">
@@ -712,7 +712,7 @@ export function TenantPortalPage() {
                 className="flex min-h-[56px] w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-slate-50 dark:hover:bg-white/[0.03]"
               >
                 <span className="flex items-center gap-3">
-                  <UserCheck className="h-5 w-5 text-[#087BFA] dark:text-[#00D9E8]" />
+                  <UserCheck className="h-5 w-5 text-[#065F46] dark:text-emerald-400" />
                   <span>
                     <span className="block text-sm font-semibold text-slate-900 dark:text-slate-100">KYC</span>
                     <span className="block text-xs text-slate-600 dark:text-slate-300">
@@ -729,7 +729,7 @@ export function TenantPortalPage() {
                 className="flex min-h-[56px] w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-slate-50 dark:hover:bg-white/[0.03]"
               >
                 <span className="flex items-center gap-3">
-                  <BedDouble className="h-5 w-5 text-[#087BFA] dark:text-[#00D9E8]" />
+                  <BedDouble className="h-5 w-5 text-[#065F46] dark:text-emerald-400" />
                   <span>
                     <span className="block text-sm font-semibold text-slate-900 dark:text-slate-100">My Stay</span>
                     <span className="block text-xs text-slate-600 dark:text-slate-300">
@@ -748,7 +748,7 @@ export function TenantPortalPage() {
                 className="flex min-h-[56px] w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-slate-50 dark:hover:bg-white/[0.03]"
               >
                 <span className="flex items-center gap-3">
-                  <Settings className="h-5 w-5 text-[#087BFA] dark:text-[#00D9E8]" />
+                  <Settings className="h-5 w-5 text-[#065F46] dark:text-emerald-400" />
                   <span>
                     <span className="block text-sm font-semibold text-slate-900 dark:text-slate-100">Account Settings</span>
                     <span className="block text-xs text-slate-600 dark:text-slate-300">
@@ -765,7 +765,7 @@ export function TenantPortalPage() {
                 className="flex min-h-[56px] w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-slate-50 dark:hover:bg-white/[0.03]"
               >
                 <span className="flex items-center gap-3">
-                  <HelpCircle className="h-5 w-5 text-[#087BFA] dark:text-[#00D9E8]" />
+                  <HelpCircle className="h-5 w-5 text-[#065F46] dark:text-emerald-400" />
                   <span>
                     <span className="block text-sm font-semibold text-slate-900 dark:text-slate-100">Help</span>
                     <span className="block text-xs text-slate-600 dark:text-slate-300">
@@ -782,7 +782,7 @@ export function TenantPortalPage() {
                 className="flex min-h-[56px] w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-slate-50 dark:hover:bg-white/[0.03]"
               >
                 <span className="flex items-center gap-3">
-                  <Info className="h-5 w-5 text-[#087BFA] dark:text-[#00D9E8]" />
+                  <Info className="h-5 w-5 text-[#065F46] dark:text-emerald-400" />
                   <span>
                     <span className="block text-sm font-semibold text-slate-900 dark:text-slate-100">About PGMantra</span>
                     <span className="block text-xs text-slate-600 dark:text-slate-300">
@@ -800,7 +800,7 @@ export function TenantPortalPage() {
             <button
               type="button"
               onClick={() => setActiveTab('account')}
-              className="inline-flex min-h-[44px] items-center gap-1.5 text-xs font-semibold text-[#087BFA] hover:underline dark:text-[#00D9E8]"
+              className="inline-flex min-h-[44px] items-center gap-1.5 text-xs font-semibold text-[#065F46] hover:underline dark:text-emerald-400"
             >
               <ArrowLeft className="h-4 w-4" />
               <span>Back to Account</span>
@@ -825,7 +825,7 @@ export function TenantPortalPage() {
             <button
               type="button"
               onClick={() => setActiveTab('account')}
-              className="inline-flex min-h-[44px] items-center gap-1.5 text-xs font-semibold text-[#087BFA] hover:underline dark:text-[#00D9E8]"
+              className="inline-flex min-h-[44px] items-center gap-1.5 text-xs font-semibold text-[#065F46] hover:underline dark:text-emerald-400"
             >
               <ArrowLeft className="h-4 w-4" />
               <span>Back to Account</span>
@@ -867,7 +867,7 @@ export function TenantPortalPage() {
                     {data.property?.contactName || data.organization?.name}:{' '}
                     <a
                       href={`tel:${data.property?.contactPhone || data.organization?.phone || ''}`}
-                      className="font-mono font-semibold text-[#087BFA] hover:underline dark:text-[#00D9E8]"
+                      className="font-mono font-semibold text-[#065F46] hover:underline dark:text-emerald-400"
                     >
                       {formatIndianPhone(data.property?.contactPhone || data.organization?.phone || '')}
                     </a>
@@ -881,13 +881,13 @@ export function TenantPortalPage() {
             <button
               type="button"
               onClick={() => setActiveTab('account')}
-              className="inline-flex min-h-[44px] items-center gap-1.5 text-xs font-semibold text-[#087BFA] hover:underline dark:text-[#00D9E8]"
+              className="inline-flex min-h-[44px] items-center gap-1.5 text-xs font-semibold text-[#065F46] hover:underline dark:text-emerald-400"
             >
               <ArrowLeft className="h-4 w-4" />
               <span>Back to Account</span>
             </button>
             {activeTab === 'kyc' && (
-              <div className="rounded-xl border border-[#087BFA]/30 bg-[#087BFA]/5 px-4 py-3 text-xs text-[#087BFA] dark:border-[#00D9E8]/25 dark:bg-[#00D9E8]/10 dark:text-[#00D9E8]">
+              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 px-4 py-3 text-xs text-[#065F46] dark:border-emerald-400/25 dark:bg-emerald-500/10 dark:text-emerald-400">
                 Review or upload your ID verification document below under <strong>KYC &amp; ID Verification</strong>.
               </div>
             )}
@@ -970,7 +970,7 @@ export function TenantPortalPage() {
                       </div>
                       <div className="flex justify-between gap-3">
                         <dt className="shrink-0 text-slate-500 dark:text-slate-400">Current Stay Status</dt>
-                        <dd className="min-w-0 break-words text-right font-semibold text-[#087BFA] dark:text-[#00D9E8]">
+                        <dd className="min-w-0 break-words text-right font-semibold text-[#065F46] dark:text-emerald-400">
                           {getStudentOccupancyLabel(activeTenant.status)}
                         </dd>
                       </div>
@@ -1005,7 +1005,7 @@ export function TenantPortalPage() {
                       </h2>
                       <div className="mt-4 space-y-3 text-xs">
                         <div className="flex items-center gap-2.5">
-                          <Building2 className="h-4 w-4 text-[#087BFA] dark:text-[#00D9E8]" />
+                          <Building2 className="h-4 w-4 text-[#065F46] dark:text-emerald-400" />
                           <span className="font-semibold text-slate-900 dark:text-white">
                             {data.property?.contactName || data.organization?.name}
                           </span>
@@ -1014,7 +1014,7 @@ export function TenantPortalPage() {
                           <Phone className="h-4 w-4 text-slate-400" />
                           <a
                             href={`tel:${data.property?.contactPhone || data.organization?.phone || ''}`}
-                            className="font-mono font-medium text-[#087BFA] hover:underline dark:text-[#00D9E8]"
+                            className="font-mono font-medium text-[#065F46] hover:underline dark:text-emerald-400"
                           >
                             {formatIndianPhone(data.property?.contactPhone || data.organization?.phone || '')}
                           </a>
@@ -1023,13 +1023,13 @@ export function TenantPortalPage() {
                           <div className="flex items-center gap-2.5">
                             <Mail className="h-4 w-4 text-slate-400" />
                             {isExternalMessagingDisabled() ? (
-                              <span className="font-medium text-[#087BFA] dark:text-[#00D9E8]">
+                              <span className="font-medium text-[#065F46] dark:text-emerald-400">
                                 {data.organization.email}
                               </span>
                             ) : (
                               <a
                                 href={`mailto:${data.organization.email}`}
-                                className="font-medium text-[#087BFA] hover:underline dark:text-[#00D9E8]"
+                                className="font-medium text-[#065F46] hover:underline dark:text-emerald-400"
                               >
                                 {data.organization.email}
                               </a>
@@ -1054,7 +1054,7 @@ export function TenantPortalPage() {
                           {data.moveOutRequests.map((req) => (
                             <div
                               key={req.id}
-                              className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs dark:border-white/10 dark:bg-[#070E28]"
+                              className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs dark:border-white/10 dark:bg-[#050A14]"
                             >
                               <div className="flex items-center justify-between gap-2">
                                 <span className="font-semibold text-slate-900 dark:text-white">
@@ -1083,7 +1083,7 @@ export function TenantPortalPage() {
             <button
               type="button"
               onClick={() => setActiveTab('dashboard')}
-              className="inline-flex min-h-[44px] items-center gap-1.5 text-xs font-semibold text-[#087BFA] hover:underline dark:text-[#00D9E8]"
+              className="inline-flex min-h-[44px] items-center gap-1.5 text-xs font-semibold text-[#065F46] hover:underline dark:text-emerald-400"
             >
               <ArrowLeft className="h-4 w-4" />
               <span>Back to Home</span>
@@ -1123,7 +1123,7 @@ export function TenantPortalPage() {
             <button
               type="button"
               onClick={() => setActiveTab('dashboard')}
-              className="inline-flex min-h-[44px] items-center gap-1.5 text-xs font-semibold text-[#087BFA] hover:underline dark:text-[#00D9E8]"
+              className="inline-flex min-h-[44px] items-center gap-1.5 text-xs font-semibold text-[#065F46] hover:underline dark:text-emerald-400"
             >
               <ArrowLeft className="h-4 w-4" />
               <span>Back to Home</span>
@@ -1148,10 +1148,10 @@ export function TenantPortalPage() {
                   {data.notices.map((n) => (
                     <div
                       key={n.id}
-                      className="rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-white/10 dark:bg-[#070E28]"
+                      className="rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-white/10 dark:bg-[#050A14]"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <span className="font-semibold text-[#087BFA] dark:text-[#00D9E8]">
+                        <span className="font-semibold text-[#065F46] dark:text-emerald-400">
                           {formatDateIN(n.createdAt)}
                           {n.pinned ? ' · Important Notice' : ''}
                         </span>
@@ -1178,7 +1178,7 @@ export function TenantPortalPage() {
             <div className="pg-card-static p-5 sm:p-6">
               <div className="flex flex-col justify-between gap-4 md:flex-row md:items-center">
                 <div>
-                  <p className="text-xs font-semibold text-[#087BFA] dark:text-[#00D9E8]">
+                  <p className="text-xs font-semibold text-[#065F46] dark:text-emerald-400">
                     {tHeading('heading.pageTenantDashboard')} · {getStudentOccupancyLabel(activeTenant.status)}
                   </p>
                   <h1 className="mt-1 font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
@@ -1317,7 +1317,7 @@ export function TenantPortalPage() {
                   <button
                     type="button"
                     onClick={() => setActiveTab('payments')}
-                    className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-[#087BFA] hover:underline dark:text-[#00D9E8]"
+                    className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-[#065F46] hover:underline dark:text-emerald-400"
                   >
                     <span>Open My Rent</span>
                     <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1347,26 +1347,26 @@ export function TenantPortalPage() {
               <button
                 type="button"
                 onClick={() => setActiveTab('notices')}
-                className="pg-card-static flex min-h-[54px] flex-col items-start justify-center gap-1 px-3.5 py-2.5 text-left text-xs font-semibold text-slate-800 hover:border-[#087BFA]/50 dark:text-slate-200 dark:hover:border-[#00D9E8]/50"
+                className="pg-card-static flex min-h-[54px] flex-col items-start justify-center gap-1 px-3.5 py-2.5 text-left text-xs font-semibold text-slate-800 hover:border-emerald-500/50 dark:text-slate-200 dark:hover:border-emerald-400/50"
               >
-                <Megaphone className="h-4 w-4 text-[#087BFA] dark:text-[#00D9E8]" />
+                <Megaphone className="h-4 w-4 text-[#065F46] dark:text-emerald-400" />
                 <span>Hostel Updates</span>
               </button>
               <button
                 type="button"
                 onClick={() => setShowContactModal(true)}
-                className="pg-card-static flex min-h-[54px] flex-col items-start justify-center gap-1 px-3.5 py-2.5 text-left text-xs font-semibold text-slate-800 hover:border-[#087BFA]/50 dark:text-slate-200 dark:hover:border-[#00D9E8]/50"
+                className="pg-card-static flex min-h-[54px] flex-col items-start justify-center gap-1 px-3.5 py-2.5 text-left text-xs font-semibold text-slate-800 hover:border-emerald-500/50 dark:text-slate-200 dark:hover:border-emerald-400/50"
               >
-                <Phone className="h-4 w-4 text-[#087BFA] dark:text-[#00D9E8]" />
+                <Phone className="h-4 w-4 text-[#065F46] dark:text-emerald-400" />
                 <span>Contact Owner</span>
               </button>
               <button
                 type="button"
                 disabled={Boolean(activeMoveOutReq)}
                 onClick={() => setShowMoveOutModal(true)}
-                className="pg-card-static flex min-h-[54px] flex-col items-start justify-center gap-1 px-3.5 py-2.5 text-left text-xs font-semibold text-slate-800 hover:border-[#087BFA]/50 disabled:cursor-not-allowed disabled:opacity-50 dark:text-slate-200 dark:hover:border-[#00D9E8]/50"
+                className="pg-card-static flex min-h-[54px] flex-col items-start justify-center gap-1 px-3.5 py-2.5 text-left text-xs font-semibold text-slate-800 hover:border-emerald-500/50 disabled:cursor-not-allowed disabled:opacity-50 dark:text-slate-200 dark:hover:border-emerald-400/50"
               >
-                <Calendar className="h-4 w-4 text-[#087BFA] dark:text-[#00D9E8]" />
+                <Calendar className="h-4 w-4 text-[#065F46] dark:text-emerald-400" />
                 <span>{activeMoveOutReq ? 'Move-Out Pending' : 'Move-out Request'}</span>
               </button>
             </div>
@@ -1379,7 +1379,7 @@ export function TenantPortalPage() {
                   <button
                     type="button"
                     onClick={() => setActiveTab('notices')}
-                    className="text-xs font-semibold text-[#087BFA] hover:underline dark:text-[#00D9E8]"
+                    className="text-xs font-semibold text-[#065F46] hover:underline dark:text-emerald-400"
                   >
                     View All
                   </button>
@@ -1395,9 +1395,9 @@ export function TenantPortalPage() {
                     data.notices.slice(0, 3).map((n) => (
                       <div
                         key={n.id}
-                        className="rounded-lg border border-slate-100 bg-slate-50 p-3 dark:border-white/10 dark:bg-[#070E28]"
+                        className="rounded-lg border border-slate-100 bg-slate-50 p-3 dark:border-white/10 dark:bg-[#050A14]"
                       >
-                        <p className="text-[11px] font-medium text-[#087BFA] dark:text-[#00D9E8]">
+                        <p className="text-[11px] font-medium text-[#065F46] dark:text-emerald-400">
                           {formatDateIN(n.createdAt)} {n.pinned ? '· Pinned' : ''}
                         </p>
                         <p className="mt-0.5 text-xs font-semibold text-slate-900 dark:text-white">{n.title}</p>
@@ -1414,7 +1414,7 @@ export function TenantPortalPage() {
                   <button
                     type="button"
                     onClick={() => setActiveTab('payments')}
-                    className="text-xs font-semibold text-[#087BFA] hover:underline dark:text-[#00D9E8]"
+                    className="text-xs font-semibold text-[#065F46] hover:underline dark:text-emerald-400"
                   >
                     View All
                   </button>
@@ -1477,7 +1477,7 @@ export function TenantPortalPage() {
                   <button
                     type="button"
                     onClick={() => setActiveTab('complaints')}
-                    className="text-xs font-semibold text-[#087BFA] hover:underline dark:text-[#00D9E8]"
+                    className="text-xs font-semibold text-[#065F46] hover:underline dark:text-emerald-400"
                   >
                     View All
                   </button>
@@ -1525,7 +1525,7 @@ export function TenantPortalPage() {
       {/* Floating Mobile Bottom Navigation Bar */}
       <nav
         aria-label="Student bottom navigation"
-        className="fixed inset-x-3 bottom-3 z-30 rounded-2xl border border-slate-200/90 bg-white/95 pb-[env(safe-area-inset-bottom)] shadow-xl backdrop-blur-xl md:hidden dark:border-white/10 dark:bg-[#0B132B]/95"
+        className="fixed inset-x-3 bottom-3 z-30 rounded-2xl border border-slate-200/90 bg-white/95 pb-[env(safe-area-inset-bottom)] shadow-xl backdrop-blur-xl md:hidden dark:border-white/10 dark:bg-[#0B1220]/95"
       >
         <div className="grid grid-cols-5">
           <button
@@ -1533,13 +1533,13 @@ export function TenantPortalPage() {
             onClick={() => setActiveTab('dashboard')}
             className={`flex min-h-[54px] flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[11px] font-semibold transition-colors ${
               activeTab === 'dashboard' || activeTab === 'notices'
-                ? 'text-[#087BFA] dark:text-[#00D9E8]'
+                ? 'text-[#065F46] dark:text-emerald-400'
                 : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
             }`}
           >
             <span
               className={`h-0.5 w-8 rounded-full transition-colors ${
-                activeTab === 'dashboard' || activeTab === 'notices' ? 'bg-[#087BFA] dark:bg-[#00D9E8]' : 'bg-transparent'
+                activeTab === 'dashboard' || activeTab === 'notices' ? 'bg-[#065F46] dark:bg-emerald-500' : 'bg-transparent'
               }`}
             />
             <Home className="mt-0.5 h-5 w-5" />
@@ -1551,13 +1551,13 @@ export function TenantPortalPage() {
             onClick={() => setActiveTab('payments')}
             className={`flex min-h-[54px] flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[11px] font-semibold transition-colors ${
               activeTab === 'payments'
-                ? 'text-[#087BFA] dark:text-[#00D9E8]'
+                ? 'text-[#065F46] dark:text-emerald-400'
                 : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
             }`}
           >
             <span
               className={`h-0.5 w-8 rounded-full transition-colors ${
-                activeTab === 'payments' ? 'bg-[#087BFA] dark:bg-[#00D9E8]' : 'bg-transparent'
+                activeTab === 'payments' ? 'bg-[#065F46] dark:bg-emerald-500' : 'bg-transparent'
               }`}
             />
             <CreditCard className="mt-0.5 h-5 w-5" />
@@ -1569,13 +1569,13 @@ export function TenantPortalPage() {
             onClick={() => setActiveTab('complaints')}
             className={`flex min-h-[54px] flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[11px] font-semibold transition-colors ${
               activeTab === 'complaints'
-                ? 'text-[#087BFA] dark:text-[#00D9E8]'
+                ? 'text-[#065F46] dark:text-emerald-400'
                 : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
             }`}
           >
             <span
               className={`h-0.5 w-8 rounded-full transition-colors ${
-                activeTab === 'complaints' ? 'bg-[#087BFA] dark:bg-[#00D9E8]' : 'bg-transparent'
+                activeTab === 'complaints' ? 'bg-[#065F46] dark:bg-emerald-500' : 'bg-transparent'
               }`}
             />
             <MessageSquareWarning className="mt-0.5 h-5 w-5" />
@@ -1587,11 +1587,11 @@ export function TenantPortalPage() {
             onClick={() => setActiveTab('inbox')}
             className={`flex min-h-[54px] flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[11px] font-semibold transition-colors ${
               activeTab === 'inbox'
-                ? 'text-[#087BFA] dark:text-[#00D9E8]'
+                ? 'text-[#065F46] dark:text-emerald-400'
                 : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
             }`}
           >
-            <span className={`h-0.5 w-8 rounded-full transition-colors ${activeTab === 'inbox' ? 'bg-[#087BFA] dark:bg-[#00D9E8]' : 'bg-transparent'}`} />
+            <span className={`h-0.5 w-8 rounded-full transition-colors ${activeTab === 'inbox' ? 'bg-[#065F46] dark:bg-emerald-500' : 'bg-transparent'}`} />
             <Bell className="mt-0.5 h-5 w-5" />
             <span>Inbox</span>
           </button>
@@ -1601,13 +1601,13 @@ export function TenantPortalPage() {
             onClick={() => setActiveTab('room')}
             className={`flex min-h-[54px] flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[11px] font-semibold transition-colors ${
               isStayTab
-                ? 'text-[#087BFA] dark:text-[#00D9E8]'
+                ? 'text-[#065F46] dark:text-emerald-400'
                 : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
             }`}
           >
             <span
               className={`h-0.5 w-8 rounded-full transition-colors ${
-                isStayTab ? 'bg-[#087BFA] dark:bg-[#00D9E8]' : 'bg-transparent'
+                isStayTab ? 'bg-[#065F46] dark:bg-emerald-500' : 'bg-transparent'
               }`}
             />
             <BedDouble className="mt-0.5 h-5 w-5" />
@@ -1629,9 +1629,9 @@ export function TenantPortalPage() {
           open
           onClose={() => setShowContactModal(false)}
           ariaLabel="Contact Hostel Owner"
-          className="fixed inset-0 z-50 flex items-end justify-center bg-[#050B24]/65 p-0 backdrop-blur-md sm:items-center sm:p-4"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/65 p-0 backdrop-blur-md sm:items-center sm:p-4"
         >
-          <div className="pg-modal-panel max-h-[90vh] w-full max-w-sm overflow-y-auto rounded-t-2xl border border-slate-200 bg-white p-6 shadow-xl sm:rounded-2xl dark:border-white/10 dark:bg-[#0B132B]">
+          <div className="pg-modal-panel max-h-[90vh] w-full max-w-sm overflow-y-auto rounded-t-2xl border border-slate-200 bg-white p-6 shadow-xl sm:rounded-2xl dark:border-white/10 dark:bg-[#0B1220]">
             <div className="flex items-center justify-between pb-4">
               <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">Contact Hostel Owner</h3>
               <button
@@ -1644,15 +1644,15 @@ export function TenantPortalPage() {
               </button>
             </div>
             <div className="space-y-3 text-xs">
-              <div className="space-y-2.5 rounded-lg border border-slate-200 bg-slate-50 p-4 dark:border-white/10 dark:bg-[#070E28]">
+              <div className="space-y-2.5 rounded-lg border border-slate-200 bg-slate-50 p-4 dark:border-white/10 dark:bg-[#050A14]">
                 <p className="text-sm font-semibold text-slate-900 dark:text-white">
                   {data.property?.contactName || data.organization?.name || 'Hostel Management'}
                 </p>
                 <div className="flex items-center gap-2">
-                  <Phone className="h-3.5 w-3.5 text-[#087BFA] dark:text-[#00D9E8]" />
+                  <Phone className="h-3.5 w-3.5 text-[#065F46] dark:text-emerald-400" />
                   <a
                     href={`tel:${data.property?.contactPhone || data.organization?.phone || ''}`}
-                    className="font-mono font-semibold text-[#087BFA] hover:underline dark:text-[#00D9E8]"
+                    className="font-mono font-semibold text-[#065F46] hover:underline dark:text-emerald-400"
                   >
                     {formatIndianPhone(data.property?.contactPhone || data.organization?.phone || '')}
                   </a>
@@ -1661,13 +1661,13 @@ export function TenantPortalPage() {
                   <div className="flex items-center gap-2">
                     <Mail className="h-3.5 w-3.5 text-slate-400" />
                     {isExternalMessagingDisabled() ? (
-                      <span className="font-medium text-[#087BFA] dark:text-[#00D9E8]">
+                      <span className="font-medium text-[#065F46] dark:text-emerald-400">
                         {data.organization.email}
                       </span>
                     ) : (
                       <a
                         href={`mailto:${data.organization.email}`}
-                        className="font-medium text-[#087BFA] hover:underline dark:text-[#00D9E8]"
+                        className="font-medium text-[#065F46] hover:underline dark:text-emerald-400"
                       >
                         {data.organization.email}
                       </a>
@@ -1703,11 +1703,11 @@ export function TenantPortalPage() {
           busy={submittingMoveOut}
           onClose={() => setShowMoveOutModal(false)}
           ariaLabel="Submit Move-Out Request"
-          className="fixed inset-0 z-50 flex items-end justify-center bg-[#050B24]/65 p-0 backdrop-blur-md sm:items-center sm:p-4"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/65 p-0 backdrop-blur-md sm:items-center sm:p-4"
         >
           <form
             onSubmit={handleRequestMoveOut}
-            className="pg-modal-panel max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-2xl border border-slate-200 bg-white p-6 shadow-xl sm:rounded-2xl dark:border-white/10 dark:bg-[#0B132B]"
+            className="pg-modal-panel max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-2xl border border-slate-200 bg-white p-6 shadow-xl sm:rounded-2xl dark:border-white/10 dark:bg-[#0B1220]"
           >
             <div className="flex items-center justify-between pb-3">
               <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">Submit Move-Out Request</h3>

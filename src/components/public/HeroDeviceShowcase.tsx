@@ -206,7 +206,7 @@ export function HeroDeviceShowcase({
                     </p>
                   </div>
                   <div className="rounded-xl border border-slate-200/80 bg-white/85 p-2.5 shadow-2xs dark:border-white/10 dark:bg-white/[0.04]">
-                    <Users className="h-3.5 w-3.5 text-[#087BFA] dark:text-[#00D9E8]" />
+                    <Users className="h-3.5 w-3.5 text-[#065F46] dark:text-emerald-400" />
                     <p className="mt-1 font-mono text-sm font-extrabold text-slate-900 sm:text-base dark:text-white">
                       118
                     </p>
@@ -214,9 +214,9 @@ export function HeroDeviceShowcase({
                       Occupied
                     </p>
                   </div>
-                  <div className="rounded-xl border border-[#087BFA]/25 bg-[#087BFA]/8 p-2.5 shadow-2xs dark:border-[#00D9E8]/25 dark:bg-[#087BFA]/15">
-                    <TrendingUp className="h-3.5 w-3.5 text-[#087BFA] dark:text-[#00D9E8]" aria-hidden="true" />
-                    <p className="mt-1 font-mono text-sm font-extrabold text-[#087BFA] sm:text-base dark:text-[#00D9E8]">
+                  <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/8 p-2.5 shadow-2xs dark:border-emerald-400/25 dark:bg-emerald-500/15">
+                    <TrendingUp className="h-3.5 w-3.5 text-[#065F46] dark:text-emerald-400" aria-hidden="true" />
+                    <p className="mt-1 font-mono text-sm font-extrabold text-[#065F46] sm:text-base dark:text-emerald-400">
                       ₹48,750
                     </p>
                     <p className="text-[10px] font-medium text-slate-600 dark:text-slate-300">
@@ -231,15 +231,15 @@ export function HeroDeviceShowcase({
                     <span className="text-[11px] font-bold text-slate-800 dark:text-slate-200">
                       Occupancy Trend
                     </span>
-                    <span className="rounded-full bg-[#087BFA]/12 px-2 py-0.5 font-mono text-[10px] font-bold text-[#087BFA] dark:bg-[#00D9E8]/15 dark:text-[#00D9E8]">
+                    <span className="rounded-full bg-emerald-500/12 px-2 py-0.5 font-mono text-[10px] font-bold text-[#065F46] dark:bg-emerald-500/15 dark:text-emerald-400">
                       92%
                     </span>
                   </div>
                   <svg viewBox="0 0 260 54" className="mt-1.5 h-12 w-full" aria-hidden="true">
                     <defs>
                       <linearGradient id="pg-occ-fill" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor="#087BFA" stopOpacity="0.32" />
-                        <stop offset="100%" stopColor="#00D9E8" stopOpacity="0" />
+                        <stop offset="0%" stopColor="#10B981" stopOpacity="0.32" />
+                        <stop offset="100%" stopColor="#059669" stopOpacity="0" />
                       </linearGradient>
                     </defs>
                     <path
@@ -249,7 +249,7 @@ export function HeroDeviceShowcase({
                     <path
                       d="M4 44 C 36 42, 48 20, 82 28 C 110 34, 136 12, 174 22 C 206 30, 232 24, 256 16"
                       fill="none"
-                      stroke="#087BFA"
+                      stroke="#059669"
                       strokeWidth="2.4"
                       strokeLinecap="round"
                     />
@@ -292,7 +292,7 @@ export function HeroDeviceShowcase({
                         onClick={() => setBedFilter(f)}
                         className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold transition-colors ${
                           bedFilter === f
-                            ? 'bg-[#087BFA] text-white'
+                            ? 'bg-[#065F46] text-white'
                             : 'border border-slate-200 bg-white text-slate-600 dark:border-white/10 dark:bg-white/5 dark:text-slate-300'
                         }`}
                       >
@@ -303,7 +303,7 @@ export function HeroDeviceShowcase({
                   <button
                     type="button"
                     onClick={() => setBedFilter('ALL')}
-                    className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#087BFA] dark:text-[#00D9E8]"
+                    className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#065F46] dark:text-emerald-400"
                   >
                     <RotateCcw className="h-3 w-3" />
                     <span>Reset</span>
@@ -332,8 +332,8 @@ export function HeroDeviceShowcase({
 
             {tabletTab === 'whatsapp' && (
               <div className="pg-stage-enter mt-3 space-y-2.5">
-                <div className="rounded-xl border border-[#087BFA]/30 bg-[#087BFA]/8 p-3 dark:border-[#00D9E8]/25 dark:bg-[#087BFA]/15">
-                  <div className="flex items-center justify-between text-[11px] font-bold text-[#087BFA] dark:text-[#00D9E8]">
+                <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/8 p-3 dark:border-emerald-400/25 dark:bg-emerald-500/15">
+                  <div className="flex items-center justify-between text-[11px] font-bold text-[#065F46] dark:text-emerald-400">
                     <span>Automated Rent Receipt · Central WhatsApp</span>
                     <span>150 Free/Mo</span>
                   </div>

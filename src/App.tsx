@@ -123,8 +123,8 @@ const TenantPortalPage = lazy(() =>
 
 function RouteLoadingFallback() {
   return (
-    <div className="flex min-h-screen items-center justify-center bg-[#F8FAFC] dark:bg-[#050B24]">
-      <div className="h-8 w-8 animate-spin rounded-full border-2 border-[#087BFA] border-t-transparent dark:border-[#00D9E8]" />
+    <div className="flex min-h-screen items-center justify-center bg-[#FAFCFB] dark:bg-slate-950">
+      <div className="h-8 w-8 animate-spin rounded-full border-2 border-[#065F46] border-t-transparent dark:border-emerald-400" />
     </div>
   );
 }

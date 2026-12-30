@@ -311,7 +311,7 @@ export function LeadsPage() {
                     )}
                   </span>
                   {leadSummary.leadMonetizationEnabled && leadSummary.accountTier === 'LISTING_ONLY' && (
-                    <span className="inline-flex items-center rounded-full bg-[#00D9E8]/15 px-2.5 py-0.5 font-mono text-xs font-semibold text-cyan-800 dark:text-[#00D9E8]">
+                    <span className="inline-flex items-center rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-mono text-xs font-semibold text-cyan-800 dark:text-emerald-400">
                       Pack Credits: {leadSummary.paidLeadCreditsRemaining}
                     </span>
                   )}
@@ -365,8 +365,8 @@ export function LeadsPage() {
                 onClick={() => setStatusFilter((prev) => (prev === stage ? 'ALL' : stage))}
                 className={`pg-card-static p-4 text-left transition-colors ${
                   active
-                    ? 'border-[#087BFA] ring-2 ring-[#087BFA]/15 dark:border-[#00D9E8]'
-                    : 'hover:border-[#087BFA]/40'
+                    ? 'border-[#065F46] ring-2 ring-emerald-500/15 dark:border-emerald-400'
+                    : 'hover:border-emerald-500/40'
                 }`}
               >
                 <p className="text-xs font-medium text-slate-500 dark:text-slate-400">

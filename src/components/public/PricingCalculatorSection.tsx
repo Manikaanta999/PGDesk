@@ -203,9 +203,9 @@ export function PricingCalculatorSection() {
             </div>
           </div>
 
-          <div className="flex flex-col justify-between rounded-2xl border border-[#087BFA]/25 bg-[#050B24] p-6 text-white lg:col-span-5">
+          <div className="flex flex-col justify-between rounded-2xl border border-emerald-500/25 bg-slate-950 p-6 text-white lg:col-span-5">
             <div>
-              <p className="text-xs font-semibold uppercase tracking-wider text-[#00D9E8]">
+              <p className="text-xs font-semibold uppercase tracking-wider text-emerald-400">
                 Estimated Monthly Breakdown
               </p>
               <div className="mt-4 space-y-3 border-b border-white/15 pb-4 text-sm">
@@ -218,7 +218,7 @@ export function PricingCalculatorSection() {
                   </span>
                 </div>
                 {calcBilling === 'ANNUAL' && (
-                  <div className="flex items-center justify-between text-xs text-[#00D9E8]">
+                  <div className="flex items-center justify-between text-xs text-emerald-400">
                     <span>Annual plan savings ({pricingEstimate.annualDiscountPct}% off)</span>
                     <span className="font-mono">
                       -{formatINR(pricingEstimate.monthlySubtotal - pricingEstimate.effectiveMonthlySub)}/mo
@@ -244,7 +244,7 @@ export function PricingCalculatorSection() {
 
             <div className="mt-4">
               <div className="flex items-baseline justify-between">
-                <span className="text-xs font-semibold uppercase tracking-wider text-[#00D9E8]">
+                <span className="text-xs font-semibold uppercase tracking-wider text-emerald-400">
                   Estimated Total / Month
                 </span>
                 <span className="font-mono text-3xl font-extrabold text-white">

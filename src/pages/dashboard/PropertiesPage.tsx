@@ -897,8 +897,8 @@ export function PropertiesPage() {
                     key={p.id}
                     className={`pg-card-static flex flex-col justify-between p-5 transition-colors ${
                       selected
-                        ? 'border-[#087BFA] ring-2 ring-[#087BFA]/15 dark:border-[#00D9E8]/70'
-                        : 'hover:border-[#087BFA]/40'
+                        ? 'border-[#065F46] ring-2 ring-emerald-500/15 dark:border-emerald-400/70'
+                        : 'hover:border-emerald-500/40'
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
@@ -1207,7 +1207,7 @@ export function PropertiesPage() {
           ariaLabel={`${selectedBed.bed.bedLabel} · Room ${selectedBed.room.roomNumber}`}
           className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/65 p-0 backdrop-blur-md focus:outline-none sm:items-center sm:p-4"
         >
-          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-3xl border border-slate-200 bg-white px-5 pt-3 pb-[max(1.5rem,env(safe-area-inset-bottom))] shadow-2xl sm:rounded-2xl sm:p-6 dark:border-slate-800 dark:bg-[#0B132B]">
+          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-3xl border border-slate-200 bg-white px-5 pt-3 pb-[max(1.5rem,env(safe-area-inset-bottom))] shadow-2xl sm:rounded-2xl sm:p-6 dark:border-slate-800 dark:bg-[#0B1220]">
             <div className="mx-auto mb-3 h-1.5 w-12 rounded-full bg-slate-300 sm:hidden dark:bg-slate-700" aria-hidden="true" />
             <div className="flex items-start justify-between gap-3">
               <div>
@@ -1268,7 +1268,7 @@ export function PropertiesPage() {
                   )}
                   <Link
                     to={`/dashboard/billing?search=${encodeURIComponent(selectedBed.bed.tenant.name)}`}
-                    className="flex min-h-[68px] flex-col items-center justify-center gap-1.5 rounded-2xl border border-[#087BFA]/35 bg-[#087BFA]/10 px-2 py-2.5 text-xs font-semibold text-[#087BFA] hover:bg-[#087BFA]/18 dark:border-[#00D9E8]/35 dark:text-[#00D9E8]"
+                    className="flex min-h-[68px] flex-col items-center justify-center gap-1.5 rounded-2xl border border-emerald-500/35 bg-emerald-500/10 px-2 py-2.5 text-xs font-semibold text-[#065F46] hover:bg-emerald-500/18 dark:border-emerald-400/35 dark:text-emerald-400"
                   >
                     <IndianRupee className="h-5 w-5" />
                     <span>{bedMapCopy.recordRent}</span>
@@ -1684,8 +1684,8 @@ export function PropertiesPage() {
                             }
                             className={`min-h-[34px] min-w-[40px] rounded-lg border px-2.5 py-1 font-mono text-xs font-bold transition-colors ${
                               selected
-                                ? 'border-[#087BFA] bg-[#087BFA] text-white'
-                                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-white/10 dark:bg-[#0B132B] dark:text-slate-200 dark:hover:bg-white/5'
+                                ? 'border-[#065F46] bg-[#065F46] text-white'
+                                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-white/10 dark:bg-[#0B1220] dark:text-slate-200 dark:hover:bg-white/5'
                             }`}
                           >
                             {val === 10 ? '10+' : val}
@@ -1781,7 +1781,7 @@ export function PropertiesPage() {
         >
           <form
             onSubmit={handleSaveRoomEdit}
-            className="pg-modal-panel max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B132B]"
+            className="pg-modal-panel max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B1220]"
           >
             <div className="flex items-center justify-between pb-4">
               <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">Edit Room {editingRoom.roomNumber}</h3>
@@ -1875,7 +1875,7 @@ export function PropertiesPage() {
         >
           <form
             onSubmit={handleSaveRoomCapacity}
-            className="pg-modal-panel max-h-[90vh] w-full max-w-sm overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B132B]"
+            className="pg-modal-panel max-h-[90vh] w-full max-w-sm overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B1220]"
           >
             <div className="flex items-center justify-between pb-3">
               <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">Room {capacityRoom.roomNumber} Capacity</h3>
@@ -1933,7 +1933,7 @@ export function PropertiesPage() {
         >
           <form
             onSubmit={handleCreateProperty}
-            className="pg-modal-panel max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B132B]"
+            className="pg-modal-panel max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B1220]"
           >
             <div className="flex items-center justify-between pb-4">
               <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">Add New Hostel</h3>
@@ -2149,8 +2149,8 @@ export function PropertiesPage() {
                           onClick={() => setPropForm({ ...propForm, manualVacantBeds: val })}
                           className={`min-h-[34px] min-w-[40px] rounded-lg border px-2.5 py-1 font-mono text-xs font-bold transition-colors ${
                             selected
-                              ? 'border-[#087BFA] bg-[#087BFA] text-white'
-                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-white/10 dark:bg-[#0B132B] dark:text-slate-200 dark:hover:bg-white/5'
+                              ? 'border-[#065F46] bg-[#065F46] text-white'
+                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-white/10 dark:bg-[#0B1220] dark:text-slate-200 dark:hover:bg-white/5'
                           }`}
                         >
                           {val === 10 ? '10+' : val}
@@ -2252,7 +2252,7 @@ export function PropertiesPage() {
         >
           <form
             onSubmit={handleAddFloor}
-            className="pg-modal-panel max-h-[90vh] w-full max-w-sm overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B132B]"
+            className="pg-modal-panel max-h-[90vh] w-full max-w-sm overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B1220]"
           >
             <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">Add Floor</h3>
             {floorConflict && (
@@ -2330,7 +2330,7 @@ export function PropertiesPage() {
           >
             <form
               onSubmit={handleAddRoom}
-              className="pg-modal-panel max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-xl sm:p-6 dark:border-white/10 dark:bg-[#0B132B]"
+              className="pg-modal-panel max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-xl sm:p-6 dark:border-white/10 dark:bg-[#0B1220]"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
@@ -2523,7 +2523,7 @@ export function PropertiesPage() {
         >
           <form
             onSubmit={(e) => void handleCreateArchivedProperty(e)}
-            className="pg-modal-panel max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B132B]"
+            className="pg-modal-panel max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B1220]"
           >
             <div className="flex items-center justify-between pb-3">
               <div>

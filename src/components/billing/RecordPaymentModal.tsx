@@ -161,10 +161,10 @@ export function RecordPaymentModal({
       onClose={onClose}
       ariaLabel={step === 'CONFIRM' ? 'Confirm Payment' : 'Record Payment'}
     >
-      <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-t-3xl border border-slate-200 bg-white p-6 shadow-2xl sm:rounded-2xl dark:border-slate-800 dark:bg-[#0B132B]">
+      <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-t-3xl border border-slate-200 bg-white p-6 shadow-2xl sm:rounded-2xl dark:border-slate-800 dark:bg-[#0B1220]">
         <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-4 dark:border-slate-800">
           <div>
-            <p className="text-[11px] font-semibold uppercase tracking-wide text-[#087BFA] dark:text-[#00D9E8]">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-[#065F46] dark:text-emerald-400">
               {step === 'CONFIRM' ? 'Step 2 of 2 · Confirm Payment' : 'Step 1 of 2 · Payment Details'}
             </p>
             <h3 className="mt-0.5 font-display text-lg font-semibold text-slate-900 dark:text-slate-100">

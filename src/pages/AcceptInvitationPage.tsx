@@ -133,9 +133,9 @@ export function AcceptInvitationPage() {
           ) : (
             <form onSubmit={handleSubmit} className="mt-6 space-y-4">
               {preview && preview.valid && (
-                <div className="rounded-xl border border-[#087BFA]/30 bg-[#087BFA]/5 p-3.5 text-xs text-slate-900 dark:border-[#00D9E8]/25 dark:bg-[#00D9E8]/10 dark:text-slate-100">
+                <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3.5 text-xs text-slate-900 dark:border-emerald-400/25 dark:bg-emerald-500/10 dark:text-slate-100">
                   <div className="flex items-center gap-1.5 font-semibold">
-                    <CheckCircle2 className="h-4 w-4 text-[#087BFA] dark:text-[#00D9E8]" />
+                    <CheckCircle2 className="h-4 w-4 text-[#065F46] dark:text-emerald-400" />
                     <span>{preview.organizationName} · {preview.role === 'TENANT' ? 'Resident Portal' : preview.role === 'MANAGER' ? 'Manager Access' : 'Owner Account'}</span>
                   </div>
                   <p className="mt-1">

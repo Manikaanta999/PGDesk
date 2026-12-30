@@ -238,7 +238,7 @@ export function RoommateExpenseSplitterPage() {
                 <button
                   type="button"
                   onClick={addExpense}
-                  className="mt-2.5 inline-flex items-center gap-1.5 rounded-xl border border-dashed border-[#087BFA]/50 px-3 py-1.5 text-xs font-semibold text-[#087BFA] hover:bg-[#087BFA]/5 dark:border-[#00D9E8]/40 dark:text-[#00D9E8]"
+                  className="mt-2.5 inline-flex items-center gap-1.5 rounded-xl border border-dashed border-emerald-500/50 px-3 py-1.5 text-xs font-semibold text-[#065F46] hover:bg-emerald-500/5 dark:border-emerald-400/40 dark:text-emerald-400"
                 >
                   <Plus className="h-3.5 w-3.5" />
                   <span>Add Expense</span>
@@ -246,9 +246,9 @@ export function RoommateExpenseSplitterPage() {
               </div>
             </div>
 
-            <div className="flex flex-col justify-between rounded-2xl border border-[#087BFA]/25 bg-[#050B24] p-6 text-white lg:col-span-5">
+            <div className="flex flex-col justify-between rounded-2xl border border-emerald-500/25 bg-slate-950 p-6 text-white lg:col-span-5">
               <div>
-                <p className="text-xs font-semibold uppercase tracking-wider text-[#00D9E8]">
+                <p className="text-xs font-semibold uppercase tracking-wider text-emerald-400">
                   Who Owes Whom
                 </p>
                 <div className="mt-3 flex items-baseline justify-between border-b border-white/15 pb-3">
@@ -274,10 +274,10 @@ export function RoommateExpenseSplitterPage() {
                       >
                         <span className="inline-flex items-center gap-1.5 font-medium text-white">
                           <span>{transfer.fromName}</span>
-                          <ArrowRight className="h-3.5 w-3.5 text-[#00D9E8]" />
+                          <ArrowRight className="h-3.5 w-3.5 text-emerald-400" />
                           <span>{transfer.toName}</span>
                         </span>
-                        <span className="font-mono font-bold text-[#00D9E8]">
+                        <span className="font-mono font-bold text-emerald-400">
                           ₹{transfer.amount.toFixed(0)}
                         </span>
                       </div>
@@ -292,7 +292,7 @@ export function RoommateExpenseSplitterPage() {
                   onClick={copySummary}
                   className="inline-flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-white/15 px-3.5 py-2 text-xs font-semibold text-white hover:bg-white/25"
                 >
-                  {copied ? <Check className="h-4 w-4 text-[#00D9E8]" /> : <Copy className="h-4 w-4" />}
+                  {copied ? <Check className="h-4 w-4 text-emerald-400" /> : <Copy className="h-4 w-4" />}
                   <span>{copied ? 'Copied!' : 'Copy Summary'}</span>
                 </button>
                 {!isExternalMessagingDisabled() && (

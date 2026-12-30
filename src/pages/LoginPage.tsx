@@ -321,7 +321,7 @@ export function LoginPage() {
               type="button"
               onClick={toggleDarkMode}
               aria-label={darkMode ? 'Switch to light theme' : 'Switch to dark theme'}
-              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-slate-200/90 bg-white/90 text-slate-600 transition-colors hover:border-[#087BFA]/40 hover:text-[#087BFA] dark:border-white/10 dark:bg-[#0B132B] dark:text-slate-300 dark:hover:text-[#00D9E8]"
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-slate-200/90 bg-white/90 text-slate-600 transition-colors hover:border-emerald-500/40 hover:text-[#065F46] dark:border-white/10 dark:bg-[#0B1220] dark:text-slate-300 dark:hover:text-emerald-400"
             >
               {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>
@@ -329,12 +329,12 @@ export function LoginPage() {
         </div>
 
         {user && (
-          <div className="mt-4 flex items-center justify-between gap-3 rounded-2xl border border-[#087BFA]/30 bg-[#087BFA]/5 px-4 py-3 text-xs dark:border-[#00D9E8]/25 dark:bg-[#00D9E8]/10">
+          <div className="mt-4 flex items-center justify-between gap-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/5 px-4 py-3 text-xs dark:border-emerald-400/25 dark:bg-emerald-500/10">
             <div className="min-w-0">
               <p className="font-semibold text-slate-900 dark:text-white">
                 Signed in as {user.name}
               </p>
-              <p className="truncate text-[#087BFA] dark:text-[#00D9E8]">
+              <p className="truncate text-[#065F46] dark:text-emerald-400">
                 {user.role} · {user.email}
               </p>
             </div>
@@ -446,7 +446,7 @@ export function LoginPage() {
                 <button
                   type="submit"
                   disabled={loginForm.formState.isSubmitting}
-                  className="pg-btn-primary min-h-[44px] w-full rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700 dark:bg-emerald-500 dark:text-slate-950 dark:hover:bg-emerald-400"
+                  className="pg-btn-primary min-h-[44px] w-full px-4 py-2.5 text-sm"
                 >
                   {loginForm.formState.isSubmitting ? 'Signing in...' : 'Sign In'}
                 </button>
@@ -760,7 +760,7 @@ export function LoginPage() {
               New to PGMantra?{' '}
               <Link
                 to="/#demo"
-                className="inline-flex items-center gap-1 font-semibold text-[#087BFA] hover:underline dark:text-[#00D9E8]"
+                className="inline-flex items-center gap-1 font-semibold text-[#065F46] hover:underline dark:text-emerald-400"
               >
                 <span>Request account / list hostel</span>
                 <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />

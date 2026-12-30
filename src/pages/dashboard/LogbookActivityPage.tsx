@@ -135,7 +135,7 @@ const CATEGORY_BADGES: Record<string, { label: string; style: string }> = {
   },
   UPDATE: {
     label: 'Updated',
-    style: 'border-[#087BFA]/30 bg-[#087BFA]/10 text-[#087BFA] dark:text-[#00D9E8]',
+    style: 'border-emerald-500/30 bg-emerald-500/10 text-[#065F46] dark:text-emerald-400',
   },
   STATUS_CHANGE: {
     label: 'Status Change',
@@ -550,7 +550,7 @@ export function LogbookActivityPage() {
           <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-[#087BFA]/30 bg-[#087BFA]/10 px-2.5 py-0.5 text-[11px] font-semibold text-[#087BFA] dark:border-[#00D9E8]/30 dark:bg-[#00D9E8]/10 dark:text-[#00D9E8]">
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-[#065F46] dark:border-emerald-400/30 dark:bg-emerald-500/10 dark:text-emerald-400">
                   <Activity className="h-3 w-3" aria-hidden="true" />
                   <span>{activeTotal.toLocaleString('en-IN')} {activeTab === 'activity' ? 'events' : 'entries'}</span>
                 </span>
@@ -566,7 +566,7 @@ export function LogbookActivityPage() {
             <div
               role="tablist"
               aria-label="Logbook views"
-              className="inline-flex rounded-xl border border-slate-200 bg-slate-100/80 p-1 dark:border-white/10 dark:bg-[#070E28]"
+              className="inline-flex rounded-xl border border-slate-200 bg-slate-100/80 p-1 dark:border-white/10 dark:bg-[#050A14]"
             >
               <button
                 type="button"
@@ -575,7 +575,7 @@ export function LogbookActivityPage() {
                 onClick={() => switchTab('activity')}
                 className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
                   activeTab === 'activity'
-                    ? 'bg-white text-slate-900 shadow-sm dark:bg-[#0E1B3E] dark:text-[#00D9E8]'
+                    ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-emerald-400'
                     : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
                 }`}
               >
@@ -589,7 +589,7 @@ export function LogbookActivityPage() {
                 onClick={() => switchTab('entries')}
                 className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
                   activeTab === 'entries'
-                    ? 'bg-white text-slate-900 shadow-sm dark:bg-[#0E1B3E] dark:text-[#00D9E8]'
+                    ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-emerald-400'
                     : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
                 }`}
               >
@@ -617,7 +617,7 @@ export function LogbookActivityPage() {
                   }}
                   className={`min-h-[32px] rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
                     datePreset === preset.id
-                      ? 'border-[#087BFA] bg-[#087BFA] text-white dark:border-[#00D9E8] dark:bg-[#00D9E8] dark:text-[#050B24]'
+                      ? 'border-[#065F46] bg-[#065F46] text-white dark:border-emerald-400 dark:bg-emerald-500 dark:text-slate-950'
                       : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-white/10 dark:bg-white/5 dark:text-slate-300 dark:hover:bg-white/10'
                   }`}
                 >
@@ -630,7 +630,7 @@ export function LogbookActivityPage() {
               <button
                 type="button"
                 onClick={resetAllFilters}
-                className="inline-flex min-h-[32px] items-center gap-1 text-xs font-semibold text-[#087BFA] hover:underline dark:text-[#00D9E8]"
+                className="inline-flex min-h-[32px] items-center gap-1 text-xs font-semibold text-[#065F46] hover:underline dark:text-emerald-400"
               >
                 <X className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Reset filters</span>
@@ -639,7 +639,7 @@ export function LogbookActivityPage() {
           </div>
 
           {datePreset === 'CUSTOM' && (
-            <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200/80 bg-slate-50/70 p-3 dark:border-white/10 dark:bg-[#070E28]">
+            <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200/80 bg-slate-50/70 p-3 dark:border-white/10 dark:bg-[#050A14]">
               <label className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300">
                 <span>From</span>
                 <input
@@ -879,7 +879,7 @@ export function LogbookActivityPage() {
                               {ev.entityUrl ? (
                                 <Link
                                   to={ev.entityUrl}
-                                  className="inline-flex items-center gap-1 font-medium text-[#087BFA] hover:underline dark:text-[#00D9E8]"
+                                  className="inline-flex items-center gap-1 font-medium text-[#065F46] hover:underline dark:text-emerald-400"
                                 >
                                   <span>
                                     {ev.entityType} #{ev.entityId}
@@ -920,7 +920,7 @@ export function LogbookActivityPage() {
                         </div>
 
                         {expanded && (
-                          <div className="mt-3 space-y-3 rounded-xl border border-slate-200/80 bg-slate-50/80 p-3.5 text-xs dark:border-white/10 dark:bg-[#070E28]">
+                          <div className="mt-3 space-y-3 rounded-xl border border-slate-200/80 bg-slate-50/80 p-3.5 text-xs dark:border-white/10 dark:bg-[#050A14]">
                             <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-600 dark:text-slate-400">
                               <span>
                                 <strong>Event ID:</strong> #{ev.id}
@@ -968,7 +968,7 @@ export function LogbookActivityPage() {
                                 {Object.entries(ev.metadata).map(([k, v]) => (
                                   <span
                                     key={k}
-                                    className="rounded-md border border-slate-200 bg-white px-2 py-0.5 font-mono text-[11px] text-slate-700 dark:border-white/10 dark:bg-[#0B132B] dark:text-slate-300"
+                                    className="rounded-md border border-slate-200 bg-white px-2 py-0.5 font-mono text-[11px] text-slate-700 dark:border-white/10 dark:bg-[#0B1220] dark:text-slate-300"
                                   >
                                     {k}: {typeof v === 'object' ? JSON.stringify(v) : String(v)}
                                   </span>
@@ -1082,7 +1082,7 @@ export function LogbookActivityPage() {
 
         {/* Pagination */}
         {activeTotal > 25 && (
-          <div className="flex flex-col items-center justify-between gap-3 rounded-xl border border-slate-200/80 bg-white px-4 py-3 text-xs sm:flex-row dark:border-white/10 dark:bg-[#0B132B]">
+          <div className="flex flex-col items-center justify-between gap-3 rounded-xl border border-slate-200/80 bg-white px-4 py-3 text-xs sm:flex-row dark:border-white/10 dark:bg-[#0B1220]">
             <span className="text-slate-500 tabular-nums dark:text-slate-400">
               Page {currentPage} of {totalPages} · {activeTotal.toLocaleString('en-IN')} total records
             </span>
@@ -1128,7 +1128,7 @@ export function LogbookActivityPage() {
         >
           <form
             onSubmit={handleSaveEntry}
-            className="pg-modal-panel max-h-[90vh] w-full max-w-md space-y-4 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B132B]"
+            className="pg-modal-panel max-h-[90vh] w-full max-w-md space-y-4 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B1220]"
           >
             <div className="flex items-center justify-between">
               <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
@@ -1284,7 +1284,7 @@ export function LogbookActivityPage() {
         >
           <form
             onSubmit={handleVoidEntry}
-            className="pg-modal-panel max-h-[90vh] w-full max-w-md space-y-4 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B132B]"
+            className="pg-modal-panel max-h-[90vh] w-full max-w-md space-y-4 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B1220]"
           >
             <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
               Void Log Entry #{voidTarget.id}

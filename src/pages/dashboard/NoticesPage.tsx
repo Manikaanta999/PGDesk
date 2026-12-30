@@ -194,14 +194,14 @@ export function NoticesPage() {
                 key={n.id}
                 className={`pg-card-static flex flex-col justify-between p-5 ${
                   n.pinned
-                    ? 'border-[#087BFA]/50 ring-1 ring-[#087BFA]/15 dark:border-[#00D9E8]/50'
+                    ? 'border-emerald-500/50 ring-1 ring-emerald-500/15 dark:border-emerald-400/50'
                     : ''
                 }`}
               >
                 <div>
                   <div className="flex items-start justify-between gap-3">
                     <div>
-                      <p className="text-xs font-medium text-[#087BFA] dark:text-[#00D9E8]">
+                      <p className="text-xs font-medium text-[#065F46] dark:text-emerald-400">
                         {n.propertyName} · {formatDateIN(n.createdAt)} {n.pinned ? '· Pinned' : ''}
                       </p>
                       <h2 className="mt-1 font-display text-base font-semibold text-slate-900 dark:text-white">
@@ -283,7 +283,7 @@ export function NoticesPage() {
         >
           <form
             onSubmit={handleSave}
-            className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-3xl border border-slate-200 bg-white p-6 shadow-2xl sm:rounded-2xl dark:border-slate-800 dark:bg-[#0B132B]"
+            className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-3xl border border-slate-200 bg-white p-6 shadow-2xl sm:rounded-2xl dark:border-slate-800 dark:bg-[#0B1220]"
           >
             <div className="flex items-center justify-between pb-4">
               <h3 className="font-display text-lg font-semibold">

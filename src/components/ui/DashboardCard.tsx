@@ -36,7 +36,7 @@ export function DashboardCard({
             {icon && (
               <span
                 aria-hidden="true"
-                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#087BFA]/10 text-[#087BFA] dark:bg-[#087BFA]/20 dark:text-[#00D9E8]"
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-emerald-500/12 text-[#065F46] dark:bg-emerald-500/18 dark:text-emerald-400"
               >
                 {icon}
               </span>

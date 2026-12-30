@@ -481,7 +481,7 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
   };
 
   const inputClass =
-    'mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#087BFA] focus:outline-none focus:ring-2 focus:ring-[#087BFA]/15 dark:border-slate-700/80 dark:bg-[#070E28] dark:text-slate-100';
+    'mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/15 dark:border-slate-700/80 dark:bg-[#050A14] dark:text-slate-100';
 
   if (loading) {
     return <PageSkeleton variant="detail" rows={4} label="Loading account settings" />;
@@ -516,7 +516,7 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
           onClick={() => setSection('profile')}
           className={`inline-flex min-h-[38px] items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors ${
             section === 'profile'
-              ? 'bg-[#087BFA] text-white'
+              ? 'bg-[#065F46] text-white'
               : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
           }`}
         >

@@ -54,7 +54,7 @@ export function DuplicateConflictBanner({
               <button
                 type="button"
                 onClick={() => onViewExisting(record)}
-                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-amber-400/70 bg-white px-2.5 py-1 text-xs font-semibold text-amber-900 transition-colors hover:bg-amber-100 dark:border-amber-500/40 dark:bg-[#0B132B] dark:text-amber-100 dark:hover:bg-amber-950/60"
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-amber-400/70 bg-white px-2.5 py-1 text-xs font-semibold text-amber-900 transition-colors hover:bg-amber-100 dark:border-amber-500/40 dark:bg-[#0B1220] dark:text-amber-100 dark:hover:bg-amber-950/60"
               >
                 <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
                 View existing record
@@ -63,7 +63,7 @@ export function DuplicateConflictBanner({
             {record && !onViewExisting && record.viewUrl && (
               <Link
                 to={record.viewUrl}
-                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-amber-400/70 bg-white px-2.5 py-1 text-xs font-semibold text-amber-900 transition-colors hover:bg-amber-100 dark:border-amber-500/40 dark:bg-[#0B132B] dark:text-amber-100 dark:hover:bg-amber-950/60"
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-amber-400/70 bg-white px-2.5 py-1 text-xs font-semibold text-amber-900 transition-colors hover:bg-amber-100 dark:border-amber-500/40 dark:bg-[#0B1220] dark:text-amber-100 dark:hover:bg-amber-950/60"
               >
                 <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
                 View existing record
@@ -73,7 +73,7 @@ export function DuplicateConflictBanner({
               <button
                 type="button"
                 onClick={() => onEditExisting(record)}
-                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-[#087BFA] px-2.5 py-1 text-xs font-semibold text-white transition-colors hover:bg-[#0669DA]"
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-[#065F46] px-2.5 py-1 text-xs font-semibold text-white transition-colors hover:bg-[#0669DA]"
               >
                 <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                 Edit existing record
@@ -82,7 +82,7 @@ export function DuplicateConflictBanner({
             {record && !onEditExisting && record.editUrl && (
               <Link
                 to={record.editUrl}
-                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-[#087BFA] px-2.5 py-1 text-xs font-semibold text-white transition-colors hover:bg-[#0669DA]"
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-[#065F46] px-2.5 py-1 text-xs font-semibold text-white transition-colors hover:bg-[#0669DA]"
               >
                 <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                 Edit existing record

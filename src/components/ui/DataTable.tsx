@@ -74,7 +74,7 @@ export function DataTable<TData>({
             onChange={(e) => handleSearch(e.target.value)}
             placeholder={searchPlaceholder}
             aria-label={searchPlaceholder}
-            className="min-h-[42px] w-full rounded-xl border border-slate-200 bg-slate-50/70 py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:border-[#087BFA] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#087BFA]/20 dark:border-slate-700/80 dark:bg-[#070E28] dark:text-slate-100 dark:focus:border-[#00D9E8]"
+            className="min-h-[42px] w-full rounded-xl border border-slate-200 bg-slate-50/70 py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:border-emerald-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 dark:border-slate-700/80 dark:bg-[#050A14] dark:text-slate-100 dark:focus:border-emerald-400"
           />
         </div>
         {toolbarExtra && <div className="flex flex-wrap items-center gap-2">{toolbarExtra}</div>}
@@ -104,7 +104,7 @@ export function DataTable<TData>({
                 {table.getHeaderGroups().map((hg) => (
                   <tr
                     key={hg.id}
-                    className="border-b border-slate-200/80 bg-slate-50/80 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:bg-[#070E28]/80 dark:text-slate-400"
+                    className="border-b border-slate-200/80 bg-slate-50/80 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:bg-[#050A14]/80 dark:text-slate-400"
                   >
                     {hg.headers.map((header) => {
                       const stickyRight = Boolean((header.column.columnDef.meta as any)?.stickyRight);
@@ -113,7 +113,7 @@ export function DataTable<TData>({
                           key={header.id}
                           className={`whitespace-nowrap px-4 py-3 ${
                             stickyRight
-                              ? 'md:sticky md:right-0 md:z-10 md:border-l md:border-slate-200 md:bg-slate-50 md:shadow-[-6px_0_12px_-6px_rgba(15,23,42,0.08)] dark:md:border-slate-800 dark:md:bg-[#070E28]'
+                              ? 'md:sticky md:right-0 md:z-10 md:border-l md:border-slate-200 md:bg-slate-50 md:shadow-[-6px_0_12px_-6px_rgba(15,23,42,0.08)] dark:md:border-slate-800 dark:md:bg-[#050A14]'
                               : ''
                           }`}
                         >
@@ -148,7 +148,7 @@ export function DataTable<TData>({
                           key={cell.id}
                           className={`px-4 py-3.5 text-slate-700 dark:text-slate-300 ${
                             stickyRight
-                              ? 'md:sticky md:right-0 md:z-10 md:border-l md:border-slate-100 md:bg-white md:shadow-[-6px_0_12px_-6px_rgba(15,23,42,0.08)] md:group-hover:bg-slate-50 dark:md:border-slate-800 dark:md:bg-[#0B132B] dark:md:group-hover:bg-slate-900'
+                              ? 'md:sticky md:right-0 md:z-10 md:border-l md:border-slate-100 md:bg-white md:shadow-[-6px_0_12px_-6px_rgba(15,23,42,0.08)] md:group-hover:bg-slate-50 dark:md:border-slate-800 dark:md:bg-[#0B1220] dark:md:group-hover:bg-slate-900'
                               : ''
                           }`}
                         >

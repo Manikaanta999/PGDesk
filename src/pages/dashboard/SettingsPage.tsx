@@ -381,8 +381,8 @@ export function SettingsPage() {
             onClick={() => setActiveTab('help')}
             className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition-colors ${
               activeTab === 'help'
-                ? 'bg-[#087BFA] text-white'
-                : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-[#0B132B] dark:text-slate-300 dark:hover:bg-slate-800'
+                ? 'bg-[#065F46] text-white'
+                : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-[#0B1220] dark:text-slate-300 dark:hover:bg-slate-800'
             }`}
           >
             <HelpCircle className="h-3.5 w-3.5" />
@@ -398,7 +398,7 @@ export function SettingsPage() {
               </h2>
               <Link
                 to="/dashboard/subscription-billing"
-                className="text-xs font-semibold text-[#087BFA] hover:underline dark:text-[#00D9E8]"
+                className="text-xs font-semibold text-[#065F46] hover:underline dark:text-emerald-400"
               >
                 {isOwnerPilotTester ? 'Subscription Billing (Coming Soon)' : 'Manage Billing'}
               </Link>
@@ -737,7 +737,7 @@ export function SettingsPage() {
                 </div>
               )}
               {quota && (
-                <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs dark:border-slate-800 dark:bg-[#070E28]">
+                <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs dark:border-slate-800 dark:bg-[#050A14]">
                   <span className="font-medium text-slate-700 dark:text-slate-300">
                     Account Quota:{' '}
                     <strong>{isOwnerPilotTester ? 'Pilot Tester (Free Access)' : subscription?.status ?? 'ACTIVE'}</strong>
@@ -816,7 +816,7 @@ export function SettingsPage() {
                       <h2 className="font-display text-base font-semibold">Recent Activity &amp; Audit Log</h2>
                       <Link
                         to="/dashboard/logbook"
-                        className="text-xs font-semibold text-[#087BFA] hover:underline dark:text-[#00D9E8]"
+                        className="text-xs font-semibold text-[#065F46] hover:underline dark:text-emerald-400"
                       >
                         Open Full Activity Logbook &rarr;
                       </Link>

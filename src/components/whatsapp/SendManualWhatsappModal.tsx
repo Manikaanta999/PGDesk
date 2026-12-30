@@ -182,10 +182,10 @@ export function SendManualWhatsappModal({
       ariaLabelledBy="manual-whatsapp-modal-title"
       busy={sending}
     >
-      <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-t-3xl bg-white p-6 shadow-2xl sm:rounded-2xl dark:border dark:border-slate-800 dark:bg-[#0B132B]">
+      <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-t-3xl bg-white p-6 shadow-2xl sm:rounded-2xl dark:border dark:border-slate-800 dark:bg-[#0B1220]">
       <div className="mb-4 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#087BFA]/10 text-[#087BFA] dark:bg-[#087BFA]/20 dark:text-[#00D9E8]">
+          <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-500/10 text-[#065F46] dark:bg-emerald-500/20 dark:text-emerald-400">
             <MessageCircle className="h-4 w-4" aria-hidden="true" />
           </span>
           <div>

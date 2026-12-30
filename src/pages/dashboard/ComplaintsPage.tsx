@@ -269,8 +269,8 @@ export function ComplaintsPage() {
                     onClick={() => handleSelectComplaint(c.id)}
                     className={`pg-card-static w-full p-4 text-left transition-colors ${
                       selected
-                        ? 'border-[#087BFA] ring-2 ring-[#087BFA]/15 dark:border-[#00D9E8]'
-                        : 'hover:border-[#087BFA]/40'
+                        ? 'border-[#065F46] ring-2 ring-emerald-500/15 dark:border-emerald-400'
+                        : 'hover:border-emerald-500/40'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2 text-xs">

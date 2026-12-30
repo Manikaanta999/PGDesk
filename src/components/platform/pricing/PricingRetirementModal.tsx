@@ -270,12 +270,12 @@ export function PricingRetirementModal({
       onClose={onClose}
       ariaLabelledBy="retire-modal-title"
       ariaDescribedBy="retire-modal-description"
-      className="fixed inset-0 z-50 flex items-end justify-center bg-[#050B24]/65 p-0 backdrop-blur-md sm:items-center sm:p-4"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/65 p-0 backdrop-blur-md sm:items-center sm:p-4"
     >
       <p id="retire-modal-description" className="sr-only">
         Review the pricing version and confirm retirement with a single-use email verification code.
       </p>
-      <div className="pg-modal-panel max-h-[92dvh] w-full max-w-lg overflow-y-auto rounded-t-2xl border border-slate-200 bg-white p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-xl sm:rounded-2xl sm:p-6 dark:border-white/10 dark:bg-[#0B132B]">
+      <div className="pg-modal-panel max-h-[92dvh] w-full max-w-lg overflow-y-auto rounded-t-2xl border border-slate-200 bg-white p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-xl sm:rounded-2xl sm:p-6 dark:border-white/10 dark:bg-[#0B1220]">
         <div className="flex items-start justify-between gap-4 border-b border-slate-200 pb-4 dark:border-white/10">
           <div>
             <p className="text-xs font-semibold uppercase tracking-wide text-red-700 dark:text-red-400">

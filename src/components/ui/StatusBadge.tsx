@@ -16,7 +16,7 @@ const TONE_CLASSES: Record<StatusTone, string> = {
   danger:
     'border-red-500/30 bg-red-50 text-red-700 dark:border-red-500/35 dark:bg-red-500/12 dark:text-red-300',
   info:
-    'border-[#087BFA]/30 bg-sky-50 text-[#0659B8] dark:border-[#00D9E8]/35 dark:bg-[#087BFA]/15 dark:text-[#67E8F9]',
+    'border-emerald-500/30 bg-emerald-50 text-[#065F46] dark:border-emerald-500/35 dark:bg-emerald-950/50 dark:text-emerald-300',
   neutral:
     'border-slate-200 bg-slate-100/80 text-slate-700 dark:border-slate-700/70 dark:bg-slate-800/70 dark:text-slate-300',
 };

@@ -110,7 +110,7 @@ export function NotificationInbox({ audience }: { audience: 'owner' | 'tenant' }
                 {row.linkUrl && (
                   <Link
                     to={row.linkUrl}
-                    className="mt-2 inline-block text-sm font-medium text-[#087BFA] hover:underline dark:text-[#00D9E8]"
+                    className="mt-2 inline-block text-sm font-medium text-[#065F46] hover:underline dark:text-emerald-400"
                   >
                     View details
                   </Link>

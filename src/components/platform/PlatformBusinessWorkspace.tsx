@@ -136,16 +136,16 @@ export function PlatformBusinessDashboard() {
   const vacantBeds = Math.max(0, data.beds.total - data.beds.occupied);
 
   const orgStatusChartData = [
-    { label: 'Active', count: data.organizations.active, color: '#087BFA' },
-    { label: 'Trialing', count: data.organizations.trialing, color: '#00D9E8' },
+    { label: 'Active', count: data.organizations.active, color: '#10B981' },
+    { label: 'Trialing', count: data.organizations.trialing, color: '#14B8A6' },
     { label: 'Expired', count: data.organizations.expired, color: '#F59E0B' },
     { label: 'Suspended', count: data.organizations.suspended, color: '#EF4444' },
   ];
 
   const capacityFunnelChartData = [
-    { label: 'Occupied', count: data.beds.occupied, color: '#087BFA' },
+    { label: 'Occupied', count: data.beds.occupied, color: '#059669' },
     { label: 'Vacant', count: vacantBeds, color: '#94A3B8' },
-    { label: 'Leads', count: data.demoLeads.total, color: '#00D9E8' },
+    { label: 'Leads', count: data.demoLeads.total, color: '#14B8A6' },
     { label: 'Converted', count: data.demoLeads.converted, color: '#10B981' },
   ];
 

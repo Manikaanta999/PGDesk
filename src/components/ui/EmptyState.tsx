@@ -13,7 +13,7 @@ export function EmptyState({ icon, title, description, action }: EmptyStateProps
       {icon && (
         <div
           aria-hidden="true"
-          className="mb-3 flex h-11 w-11 items-center justify-center rounded-2xl bg-[#087BFA]/10 text-[#087BFA] dark:bg-[#087BFA]/20 dark:text-[#00D9E8]"
+          className="mb-3 flex h-11 w-11 items-center justify-center rounded-2xl bg-emerald-500/10 text-[#065F46] dark:bg-emerald-500/20 dark:text-emerald-400"
         >
           {icon}
         </div>

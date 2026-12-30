@@ -639,7 +639,7 @@ export function LogbookSetupPage() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <Link
             to="/dashboard/properties"
-            className="inline-flex min-h-10 items-center gap-2 text-sm font-medium text-[#087BFA] hover:underline dark:text-[#00D9E8]"
+            className="inline-flex min-h-10 items-center gap-2 text-sm font-medium text-[#065F46] hover:underline dark:text-emerald-400"
           >
             <ArrowLeft className="h-4 w-4" />
             <span>{copy.backToHostels}</span>
@@ -787,7 +787,7 @@ export function LogbookSetupPage() {
                       <div className="flex flex-wrap items-center gap-2">
                         <h2 className="text-base font-semibold text-slate-900 dark:text-white">{copy.studentsHeading}</h2>
                         {totalAssignableBeds > 0 && (
-                          <span className="inline-flex items-center rounded-full border border-[#087BFA]/30 bg-[#087BFA]/10 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[#087BFA] dark:border-[#00D9E8]/30 dark:bg-[#00D9E8]/10 dark:text-[#00D9E8]">
+                          <span className="inline-flex items-center rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[#065F46] dark:border-emerald-400/30 dark:bg-emerald-500/10 dark:text-emerald-400">
                             {copy.assignedProgress(assignedFreeBedsCount, totalAssignableBeds)}
                           </span>
                         )}

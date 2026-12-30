@@ -17,17 +17,17 @@ interface StatCardProps {
 
 const ICON_BG: Record<StatTone, string> = {
   default: 'bg-slate-100 text-slate-700 dark:bg-slate-800/80 dark:text-slate-200',
-  blue: 'bg-[#087BFA]/12 text-[#087BFA] dark:bg-[#087BFA]/20 dark:text-[#60A5FA]',
-  cyan: 'bg-[#00D9E8]/14 text-cyan-700 dark:bg-[#00D9E8]/18 dark:text-[#00D9E8]',
-  emerald: 'bg-emerald-500/12 text-emerald-700 dark:bg-emerald-500/18 dark:text-emerald-300',
+  blue: 'bg-slate-100 text-slate-700 dark:bg-slate-800/80 dark:text-slate-200',
+  cyan: 'bg-teal-500/12 text-teal-700 dark:bg-teal-500/18 dark:text-teal-300',
+  emerald: 'bg-emerald-500/12 text-[#065F46] dark:bg-emerald-500/18 dark:text-emerald-300',
   amber: 'bg-amber-500/14 text-amber-700 dark:bg-amber-500/18 dark:text-amber-300',
   rose: 'bg-red-500/12 text-red-600 dark:bg-red-500/18 dark:text-red-300',
 };
 
 const ACTIVE_RING: Record<StatTone, string> = {
-  default: 'border-[#087BFA] ring-2 ring-[#087BFA]/20',
-  blue: 'border-[#087BFA] ring-2 ring-[#087BFA]/25',
-  cyan: 'border-[#00D9E8] ring-2 ring-[#00D9E8]/25',
+  default: 'border-[#065F46] ring-2 ring-emerald-500/20',
+  blue: 'border-[#065F46] ring-2 ring-emerald-500/20',
+  cyan: 'border-teal-500 ring-2 ring-teal-500/20',
   emerald: 'border-emerald-500 ring-2 ring-emerald-500/20',
   amber: 'border-amber-500 ring-2 ring-amber-500/20',
   rose: 'border-red-500 ring-2 ring-red-500/20',
@@ -47,7 +47,7 @@ export function StatCard({
   const interactive = Boolean(to || onClick);
   const baseClass = `pg-card-static flex flex-col justify-between p-4 text-left ${
     interactive
-      ? 'cursor-pointer transition-all hover:border-[#087BFA]/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087BFA]'
+      ? 'cursor-pointer transition-all hover:border-emerald-500/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500'
       : ''
   } ${active ? ACTIVE_RING[tone] : ''} ${className}`;
 

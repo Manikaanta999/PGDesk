@@ -133,10 +133,10 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
       </div>
 
       {/* Quick Payment Verification Request Banner */}
-      <div className="rounded-2xl border border-[#087BFA]/30 bg-[#087BFA]/5 p-4 dark:border-[#00D9E8]/25 dark:bg-[#00D9E8]/5">
+      <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/5 p-4 dark:border-emerald-400/25 dark:bg-emerald-500/5">
         <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
           <div>
-            <p className="text-xs font-semibold text-[#087BFA] dark:text-[#00D9E8]">
+            <p className="text-xs font-semibold text-[#065F46] dark:text-emerald-400">
               Already paid via UPI, PhonePe, GPay, or Bank Transfer?
             </p>
             <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
@@ -167,7 +167,7 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
         <div className="grid gap-4 md:grid-cols-3">
           <div className="pg-card-static p-5">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs font-semibold text-[#087BFA] dark:text-[#00D9E8]">
+              <div className="flex items-center gap-2 text-xs font-semibold text-[#065F46] dark:text-emerald-400">
                 <QrCode className="h-4 w-4" />
                 <span>UPI Payment</span>
               </div>
@@ -190,7 +190,7 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
 
           <div className="pg-card-static p-5">
             <div className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300">
-              <Landmark className="h-4 w-4 text-[#087BFA] dark:text-[#00D9E8]" />
+              <Landmark className="h-4 w-4 text-[#065F46] dark:text-emerald-400" />
               <span>Bank Transfer</span>
             </div>
             <p className="mt-2 whitespace-pre-line text-xs leading-relaxed text-slate-600 dark:text-slate-300">
@@ -202,7 +202,7 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
 
           <div className="pg-card-static p-5">
             <div className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300">
-              <Banknote className="h-4 w-4 text-[#087BFA] dark:text-[#00D9E8]" />
+              <Banknote className="h-4 w-4 text-[#065F46] dark:text-emerald-400" />
               <span>Cash &amp; Office Timing</span>
             </div>
             <p className="mt-2 whitespace-pre-line text-xs leading-relaxed text-slate-600 dark:text-slate-300">
@@ -316,7 +316,7 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
             {/* Desktop Table */}
             <div className="hidden overflow-x-auto md:block">
               <table className="w-full text-left text-sm">
-                <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase tracking-wide text-slate-500 dark:border-white/10 dark:bg-[#070E28] dark:text-slate-400">
+                <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase tracking-wide text-slate-500 dark:border-white/10 dark:bg-[#050A14] dark:text-slate-400">
                   <tr>
                     <th className="px-4 py-3">Invoice</th>
                     <th className="px-4 py-3">Billing Period</th>
@@ -445,7 +445,7 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
                     <button
                       type="button"
                       onClick={() => setPreviewScreenshotUrl(p.screenshotUrl!)}
-                      className="text-xs font-medium text-[#087BFA] hover:underline dark:text-[#00D9E8]"
+                      className="text-xs font-medium text-[#065F46] hover:underline dark:text-emerald-400"
                     >
                       View Screenshot
                     </button>
@@ -481,12 +481,12 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
           open
           onClose={() => setSelectedInvoice(null)}
           ariaLabel={`${selectedInvoice.periodLabel} Rent Bill`}
-          className="fixed inset-0 z-50 flex items-end justify-center bg-[#050B24]/65 p-0 backdrop-blur-md sm:items-center sm:p-4"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/65 p-0 backdrop-blur-md sm:items-center sm:p-4"
         >
-          <div className="pg-modal-panel max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-t-2xl border border-slate-200 bg-white p-6 shadow-xl sm:rounded-2xl dark:border-white/10 dark:bg-[#0B132B]">
+          <div className="pg-modal-panel max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-t-2xl border border-slate-200 bg-white p-6 shadow-xl sm:rounded-2xl dark:border-white/10 dark:bg-[#0B1220]">
             <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-4 dark:border-white/10">
               <div>
-                <p className="font-mono text-xs font-semibold text-[#087BFA] dark:text-[#00D9E8]">
+                <p className="font-mono text-xs font-semibold text-[#065F46] dark:text-emerald-400">
                   {selectedInvoice.invoiceNumber}
                 </p>
                 <h3 className="mt-0.5 font-display text-lg font-bold text-slate-900 dark:text-white">
@@ -626,11 +626,11 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
           busy={submittingUpi}
           onClose={closePayModal}
           ariaLabel="Pay via UPI"
-          className="fixed inset-0 z-50 flex items-end justify-center bg-[#050B24]/65 p-0 backdrop-blur-md sm:items-center sm:p-4"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/65 p-0 backdrop-blur-md sm:items-center sm:p-4"
         >
           <form
             onSubmit={handleSubmitUpi}
-            className="pg-modal-panel max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-2xl border border-slate-200 bg-white p-6 shadow-xl sm:rounded-2xl dark:border-white/10 dark:bg-[#0B132B]"
+            className="pg-modal-panel max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-2xl border border-slate-200 bg-white p-6 shadow-xl sm:rounded-2xl dark:border-white/10 dark:bg-[#0B1220]"
           >
             <div className="flex items-center justify-between pb-4">
               <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">Pay via UPI</h3>
@@ -644,11 +644,11 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs dark:border-white/10 dark:bg-[#070E28]">
+            <div className="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs dark:border-white/10 dark:bg-[#050A14]">
               <p>
                 Pay balance <span className="font-mono font-bold text-slate-900 dark:text-white">{formatINR(upiInv.balanceDue)}</span> to:
               </p>
-              <p className="font-mono text-sm font-bold text-[#087BFA] dark:text-[#00D9E8]">
+              <p className="font-mono text-sm font-bold text-[#065F46] dark:text-emerald-400">
                 {data.organization.upiId}
               </p>
               <p className="text-slate-500">Payee: {data.organization.upiPayeeName} (GPay / PhonePe / Paytm)</p>
@@ -741,9 +741,9 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
           open
           onClose={() => setPreviewScreenshotUrl(null)}
           ariaLabel="Uploaded Payment Proof"
-          className="fixed inset-0 z-50 flex items-end justify-center bg-[#050B24]/70 p-0 backdrop-blur-md sm:items-center sm:p-4"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/70 p-0 backdrop-blur-md sm:items-center sm:p-4"
         >
-          <div className="pg-modal-panel max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-2xl border border-slate-200 bg-white p-4 sm:rounded-2xl dark:border-white/10 dark:bg-[#0B132B]">
+          <div className="pg-modal-panel max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-2xl border border-slate-200 bg-white p-4 sm:rounded-2xl dark:border-white/10 dark:bg-[#0B1220]">
             <div className="flex items-center justify-between pb-3">
               <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-white">Uploaded Payment Proof</h3>
               <button

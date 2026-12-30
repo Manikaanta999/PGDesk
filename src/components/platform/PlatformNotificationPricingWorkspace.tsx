@@ -184,9 +184,9 @@ export function PlatformNotificationPricingWorkspace() {
   return (
     <div className="space-y-5">
       {!loading && rules.length === 0 && (
-        <div className="flex flex-col gap-3 rounded-xl border border-[#087BFA]/30 bg-[#087BFA]/5 p-4 text-sm sm:flex-row sm:items-center sm:justify-between dark:border-[#00D9E8]/25 dark:bg-[#00D9E8]/10">
+        <div className="flex flex-col gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-4 text-sm sm:flex-row sm:items-center sm:justify-between dark:border-emerald-400/25 dark:bg-emerald-500/10">
           <div className="min-w-0">
-            <p className="font-semibold text-[#087BFA] dark:text-[#00D9E8]">
+            <p className="font-semibold text-[#065F46] dark:text-emerald-400">
               No global notification pricing rules published yet
             </p>
             <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">

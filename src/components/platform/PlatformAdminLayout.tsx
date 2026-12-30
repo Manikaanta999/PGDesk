@@ -277,7 +277,7 @@ export function PlatformAdminLayout({
       {/* Desktop Collapsible Sidebar */}
       <aside
         aria-label="Platform administration sidebar"
-        className={`hidden shrink-0 border-r border-slate-200/80 bg-white/90 backdrop-blur-xl transition-[width] duration-200 md:sticky md:top-0 md:flex md:h-screen md:flex-col dark:border-white/10 dark:bg-[#050B24]/92 ${
+        className={`hidden shrink-0 border-r border-slate-200/80 bg-white/90 backdrop-blur-xl transition-[width] duration-200 md:sticky md:top-0 md:flex md:h-screen md:flex-col dark:border-white/10 dark:bg-[#030712]/92 ${
           sidebarCollapsed ? 'w-[76px]' : 'w-64'
         }`}
       >
@@ -289,7 +289,7 @@ export function PlatformAdminLayout({
           ) : (
             <Link to="/platform-admin" className="inline-flex min-w-0 items-center gap-2 pl-1">
               <PgMantraaLogo variant="full" size="sm" />
-              <span className="rounded bg-[#087BFA]/12 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#087BFA] dark:bg-[#00D9E8]/15 dark:text-[#00D9E8]">
+              <span className="rounded bg-emerald-500/12 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#065F46] dark:bg-emerald-500/15 dark:text-emerald-400">
                 Admin
               </span>
             </Link>
@@ -299,7 +299,7 @@ export function PlatformAdminLayout({
             onClick={toggleSidebar}
             aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
             title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087BFA] md:inline-flex dark:border-slate-700/80 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
+            className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 md:inline-flex dark:border-slate-700/80 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
           >
             {sidebarCollapsed ? (
               <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
@@ -310,9 +310,9 @@ export function PlatformAdminLayout({
         </div>
 
         {user && !sidebarCollapsed && (
-          <div className="mx-3 mt-3 rounded-xl border border-slate-200/80 bg-slate-50/90 px-3 py-2.5 dark:border-slate-800/80 dark:bg-[#0B132B]">
+          <div className="mx-3 mt-3 rounded-xl border border-slate-200/80 bg-slate-50/90 px-3 py-2.5 dark:border-slate-800/80 dark:bg-[#0B1220]">
             <div className="flex items-center gap-2">
-              <UserCheck className="h-3.5 w-3.5 shrink-0 text-[#087BFA] dark:text-[#00D9E8]" aria-hidden="true" />
+              <UserCheck className="h-3.5 w-3.5 shrink-0 text-[#065F46] dark:text-emerald-400" aria-hidden="true" />
               <p className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
                 {user.name}
               </p>
@@ -348,17 +348,17 @@ export function PlatformAdminLayout({
                         aria-label={item.label}
                         aria-current={active ? 'page' : undefined}
                         onClick={(e) => handleSectionClick(e, item.id)}
-                        className={`flex min-h-[40px] items-center rounded-xl px-3 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087BFA] ${
+                        className={`flex min-h-[40px] items-center rounded-xl px-3 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                           sidebarCollapsed ? 'justify-center px-2' : 'gap-3'
                         } ${
                           active
-                            ? 'bg-[#087BFA]/12 font-semibold text-[#087BFA] dark:bg-[#087BFA]/20 dark:text-[#00D9E8]'
+                            ? 'bg-emerald-500/12 font-semibold text-[#065F46] dark:bg-emerald-500/20 dark:text-emerald-400'
                             : 'text-slate-600 hover:bg-slate-100/80 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-100'
                         }`}
                       >
                         <Icon
                           className={`h-4 w-4 shrink-0 ${
-                            active ? 'text-[#087BFA] dark:text-[#00D9E8]' : ''
+                            active ? 'text-[#065F46] dark:text-emerald-400' : ''
                           }`}
                           aria-hidden="true"
                         />
@@ -408,12 +408,12 @@ export function PlatformAdminLayout({
 
       {/* Main Content Shell */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-20 border-b border-slate-200/80 bg-white/85 px-4 py-3 backdrop-blur-xl sm:px-6 dark:border-white/10 dark:bg-[#050B24]/85">
+        <header className="sticky top-0 z-20 border-b border-slate-200/80 bg-white/85 px-4 py-3 backdrop-blur-xl sm:px-6 dark:border-white/10 dark:bg-[#030712]/85">
           <div className="mx-auto flex max-w-7xl items-center justify-between gap-3">
             <div className="min-w-0 flex-1">
               <div className="mb-0.5 flex items-center gap-2 md:hidden">
                 <PgMantraaLogo variant="icon-only" size="sm" />
-                <span className="rounded bg-[#087BFA]/12 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#087BFA] dark:bg-[#00D9E8]/15 dark:text-[#00D9E8]">
+                <span className="rounded bg-emerald-500/12 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#065F46] dark:bg-emerald-500/15 dark:text-emerald-400">
                   Platform Admin
                 </span>
               </div>
@@ -435,9 +435,9 @@ export function PlatformAdminLayout({
                   aria-label="Open platform admin menu"
                   aria-expanded={accountMenuOpen}
                   aria-haspopup="menu"
-                  className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087BFA] dark:border-slate-700/80 dark:bg-[#0B132B] dark:text-slate-200 dark:hover:bg-slate-800"
+                  className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:border-slate-700/80 dark:bg-[#0B1220] dark:text-slate-200 dark:hover:bg-slate-800"
                 >
-                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#087BFA]/15 text-[11px] font-bold text-[#087BFA] dark:bg-[#00D9E8]/20 dark:text-[#00D9E8]">
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-emerald-500/15 text-[11px] font-bold text-[#065F46] dark:bg-emerald-500/20 dark:text-emerald-400">
                     {initials}
                   </span>
                   <span className="hidden max-w-[120px] truncate sm:inline">
@@ -449,7 +449,7 @@ export function PlatformAdminLayout({
                 {accountMenuOpen && (
                   <div
                     role="menu"
-                    className="pg-modal-panel absolute right-0 z-30 mt-2 w-56 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700/80 dark:bg-[#0B132B]"
+                    className="pg-modal-panel absolute right-0 z-30 mt-2 w-56 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700/80 dark:bg-[#0B1220]"
                   >
                     {user && (
                       <div className="border-b border-slate-100 px-3 py-2 dark:border-slate-800">
@@ -512,11 +512,11 @@ export function PlatformAdminLayout({
           aria-label="More platform admin sections"
         >
           <div
-            className="fixed inset-0 bg-[#050B24]/60 backdrop-blur-xs"
+            className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs"
             onClick={() => setMoreOpen(false)}
             aria-hidden="true"
           />
-          <div className="relative z-50 w-full max-w-lg rounded-t-3xl border-t border-slate-200 bg-white pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl dark:border-slate-800 dark:bg-[#0B132B]">
+          <div className="relative z-50 w-full max-w-lg rounded-t-3xl border-t border-slate-200 bg-white pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl dark:border-slate-800 dark:bg-[#0B1220]">
             <div className="flex justify-center pt-2.5">
               <span className="h-1 w-10 rounded-full bg-slate-300 dark:bg-slate-700" aria-hidden="true" />
             </div>
@@ -554,11 +554,11 @@ export function PlatformAdminLayout({
                       onClick={(e) => handleSectionClick(e, item.id)}
                       className={`flex min-h-[54px] items-center gap-3 rounded-xl border px-3.5 py-2.5 transition-colors ${
                         active
-                          ? 'border-[#087BFA] bg-[#087BFA]/10 text-[#087BFA] dark:border-[#00D9E8]/50 dark:bg-[#087BFA]/20 dark:text-[#00D9E8]'
-                          : 'border-slate-200 bg-slate-50/70 text-slate-800 hover:bg-slate-100 dark:border-slate-800 dark:bg-[#070E28] dark:text-slate-200 dark:hover:bg-slate-800'
+                          ? 'border-[#065F46] bg-emerald-500/10 text-[#065F46] dark:border-emerald-400/50 dark:bg-emerald-500/20 dark:text-emerald-400'
+                          : 'border-slate-200 bg-slate-50/70 text-slate-800 hover:bg-slate-100 dark:border-slate-800 dark:bg-[#050A14] dark:text-slate-200 dark:hover:bg-slate-800'
                       }`}
                     >
-                      <Icon className="h-5 w-5 shrink-0 text-[#087BFA] dark:text-[#00D9E8]" aria-hidden="true" />
+                      <Icon className="h-5 w-5 shrink-0 text-[#065F46] dark:text-emerald-400" aria-hidden="true" />
                       <div className="min-w-0">
                         <p className="text-sm font-semibold leading-tight">{item.label}</p>
                         <p className="truncate text-xs text-slate-500 dark:text-slate-400">
@@ -598,7 +598,7 @@ export function PlatformAdminLayout({
       {/* Floating Mobile Bottom Navigation Pill */}
       <nav
         aria-label="Platform admin bottom navigation"
-        className="fixed inset-x-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-30 mx-auto max-w-md rounded-2xl border border-slate-200/90 bg-white/95 p-1.5 shadow-[0_12px_30px_rgba(5,11,36,0.16)] backdrop-blur-xl md:hidden dark:border-slate-800 dark:bg-[#0B132B]/95"
+        className="fixed inset-x-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-30 mx-auto max-w-md rounded-2xl border border-slate-200/90 bg-white/95 p-1.5 shadow-[0_12px_30px_rgba(5,11,36,0.16)] backdrop-blur-xl md:hidden dark:border-slate-800 dark:bg-[#0B1220]/95"
       >
         <div className="grid grid-cols-4">
           {primaryBottomItems.map((item) => {
@@ -612,7 +612,7 @@ export function PlatformAdminLayout({
                 onClick={(e) => handleSectionClick(e, item.id)}
                 className={`flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-semibold transition-colors ${
                   active
-                    ? 'bg-[#087BFA]/12 text-[#087BFA] dark:bg-[#087BFA]/20 dark:text-[#00D9E8]'
+                    ? 'bg-emerald-500/12 text-[#065F46] dark:bg-emerald-500/20 dark:text-emerald-400'
                     : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
                 }`}
               >
@@ -629,7 +629,7 @@ export function PlatformAdminLayout({
             aria-label="Open more platform admin sections"
             className={`flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-semibold transition-colors ${
               moreOpen || isBottomMoreActive
-                ? 'bg-[#087BFA]/12 text-[#087BFA] dark:bg-[#087BFA]/20 dark:text-[#00D9E8]'
+                ? 'bg-emerald-500/12 text-[#065F46] dark:bg-emerald-500/20 dark:text-emerald-400'
                 : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
             }`}
           >

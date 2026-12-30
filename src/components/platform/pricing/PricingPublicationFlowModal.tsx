@@ -232,16 +232,16 @@ export function PricingPublicationFlowModal({
       onClose={onClose}
       ariaLabelledBy="publish-modal-title"
       ariaDescribedBy="publish-modal-description"
-      className="fixed inset-0 z-50 flex items-end justify-center bg-[#050B24]/65 p-0 backdrop-blur-md sm:items-center sm:p-4"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/65 p-0 backdrop-blur-md sm:items-center sm:p-4"
     >
       <p id="publish-modal-description" className="sr-only">
         Review the pricing version and confirm publication with a single-use email verification code.
       </p>
-      <div className="pg-modal-panel max-h-[92dvh] w-full max-w-xl overflow-y-auto rounded-t-2xl border border-slate-200 bg-white p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-xl sm:rounded-2xl sm:p-6 dark:border-white/10 dark:bg-[#0B132B]">
+      <div className="pg-modal-panel max-h-[92dvh] w-full max-w-xl overflow-y-auto rounded-t-2xl border border-slate-200 bg-white p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-xl sm:rounded-2xl sm:p-6 dark:border-white/10 dark:bg-[#0B1220]">
         {/* Header */}
         <div className="flex items-start justify-between gap-4 border-b border-slate-200 pb-4 dark:border-white/10">
           <div>
-            <p className="text-xs font-semibold uppercase tracking-wide text-[#087BFA] dark:text-[#00D9E8]">
+            <p className="text-xs font-semibold uppercase tracking-wide text-[#065F46] dark:text-emerald-400">
               Step-Up Verified Publication
             </p>
             <h2
@@ -256,7 +256,7 @@ export function PricingPublicationFlowModal({
             disabled={busy}
             onClick={onClose}
             aria-label="Close publication dialog"
-            className="flex min-h-10 min-w-10 items-center justify-center rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087BFA] dark:hover:bg-white/10 dark:hover:text-slate-200"
+            className="flex min-h-10 min-w-10 items-center justify-center rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:hover:bg-white/10 dark:hover:text-slate-200"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -267,7 +267,7 @@ export function PricingPublicationFlowModal({
           <li
             className={`rounded-lg border px-2.5 py-2 text-center font-semibold ${
               step === 'review'
-                ? 'border-[#087BFA] bg-[#087BFA]/10 text-[#087BFA] dark:border-[#00D9E8]/40 dark:bg-[#00D9E8]/10 dark:text-[#00D9E8]'
+                ? 'border-[#065F46] bg-emerald-500/10 text-[#065F46] dark:border-emerald-400/40 dark:bg-emerald-500/10 dark:text-emerald-400'
                 : 'border-slate-200 text-slate-600 dark:border-white/10 dark:text-slate-400'
             }`}
           >
@@ -276,7 +276,7 @@ export function PricingPublicationFlowModal({
           <li
             className={`rounded-lg border px-2.5 py-2 text-center font-semibold ${
               step === 'otp'
-                ? 'border-[#087BFA] bg-[#087BFA]/10 text-[#087BFA] dark:border-[#00D9E8]/40 dark:bg-[#00D9E8]/10 dark:text-[#00D9E8]'
+                ? 'border-[#065F46] bg-emerald-500/10 text-[#065F46] dark:border-emerald-400/40 dark:bg-emerald-500/10 dark:text-emerald-400'
                 : 'border-slate-200 text-slate-600 dark:border-slate-800 dark:text-slate-400'
             }`}
           >

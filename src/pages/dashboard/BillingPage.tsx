@@ -511,7 +511,7 @@ export function BillingPage() {
               to="/dashboard/notification-billing#campaign-preview-title"
               className="pg-btn-secondary min-h-[40px] px-3.5 py-2 text-xs whitespace-nowrap"
             >
-              <MessageCircle className="h-3.5 w-3.5 text-[#087BFA] dark:text-[#00D9E8]" />
+              <MessageCircle className="h-3.5 w-3.5 text-[#065F46] dark:text-emerald-400" />
               <span>Bulk WhatsApp</span>
             </Link>
           )}
@@ -569,7 +569,7 @@ export function BillingPage() {
             className={`rounded-2xl border p-4 text-left transition-colors ${
               statusFilter === 'OVERDUE'
                 ? 'border-red-500 bg-red-50/40 dark:border-red-700 dark:bg-red-950/20'
-                : 'border-slate-200/80 bg-white hover:border-slate-300 dark:border-white/10 dark:bg-[#0B132B]'
+                : 'border-slate-200/80 bg-white hover:border-slate-300 dark:border-white/10 dark:bg-[#0B1220]'
             }`}
           >
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Overdue Invoices</p>
@@ -756,7 +756,7 @@ export function BillingPage() {
                     }
                     className="pg-btn-secondary min-h-[38px] px-3 py-1.5 text-xs"
                   >
-                    <MessageCircle className="h-3.5 w-3.5 text-[#087BFA] dark:text-[#00D9E8]" />
+                    <MessageCircle className="h-3.5 w-3.5 text-[#065F46] dark:text-emerald-400" />
                     <span>WhatsApp</span>
                   </button>
                 )}
@@ -830,7 +830,7 @@ export function BillingPage() {
         >
           <form
             onSubmit={handleReversePayment}
-            className="pg-modal-panel max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B132B]"
+            className="pg-modal-panel max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B1220]"
           >
             <h3 className="font-display text-lg font-semibold">Reverse payment</h3>
             <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">
@@ -874,7 +874,7 @@ export function BillingPage() {
           onClose={() => setViewTarget(null)}
           ariaLabel={`Invoice details for ${viewTarget.invoiceNumber}`}
         >
-          <div className="pg-modal-panel max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B132B]">
+          <div className="pg-modal-panel max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B1220]">
             {viewTarget.source === 'OPENING_BALANCE' && (
               <p className="mb-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-100">
                 This is the imported opening ledger, separate from normal monthly invoices.
@@ -882,7 +882,7 @@ export function BillingPage() {
             )}
             <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-4 dark:border-white/10">
               <div>
-                <p className="font-mono text-xs font-semibold text-[#087BFA] dark:text-[#00D9E8]">
+                <p className="font-mono text-xs font-semibold text-[#065F46] dark:text-emerald-400">
                   {viewTarget.invoiceNumber} · {formatInvoiceStatus(viewTarget.status)}
                 </p>
                 <h3 className="mt-1 font-display text-lg font-semibold text-slate-900 dark:text-white">
@@ -1068,7 +1068,7 @@ export function BillingPage() {
         >
           <form
             onSubmit={handleGenerate}
-            className="pg-modal-panel max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B132B]"
+            className="pg-modal-panel max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B1220]"
           >
             <div className="flex items-center justify-between pb-4">
               <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">Generate Monthly Rent Invoices</h3>

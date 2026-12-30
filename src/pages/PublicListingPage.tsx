@@ -519,7 +519,7 @@ export function PublicListingPage() {
         {property.isOwnerConfigured === false && property.photos.length === 0 ? (
           <div className="pg-card-static mt-6 p-6">
             <div className="flex items-start gap-3">
-              <span className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#087BFA]/10 text-[#087BFA] dark:bg-[#00D9E8]/15 dark:text-[#00D9E8]">
+              <span className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-emerald-500/10 text-[#065F46] dark:bg-emerald-500/15 dark:text-emerald-400">
                 <MapPin className="h-5 w-5" />
               </span>
               <div>
@@ -648,7 +648,7 @@ export function PublicListingPage() {
               </h2>
               <div className="pg-card-static mt-3 overflow-x-auto">
                 <table className="w-full min-w-[520px] text-left text-sm">
-                  <thead className="border-b border-slate-200 bg-slate-50 text-xs font-medium uppercase tracking-wide text-slate-500 dark:border-white/10 dark:bg-[#070E28] dark:text-slate-400">
+                  <thead className="border-b border-slate-200 bg-slate-50 text-xs font-medium uppercase tracking-wide text-slate-500 dark:border-white/10 dark:bg-[#050A14] dark:text-slate-400">
                     <tr>
                       <th className="px-4 py-3">Sharing Type</th>
                       <th className="px-4 py-3">AC / Non-AC</th>

@@ -63,11 +63,11 @@ export function PublicToolLayout({
 
       <main className="mx-auto max-w-5xl space-y-10 px-4 py-10 sm:px-6 lg:px-8">
         <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-          <Link to="/" className="hover:text-[#087BFA] dark:hover:text-[#00D9E8]">
+          <Link to="/" className="hover:text-[#065F46] dark:hover:text-emerald-400">
             Home
           </Link>
           <span>/</span>
-          <Link to="/tools" className="hover:text-[#087BFA] dark:hover:text-[#00D9E8]">
+          <Link to="/tools" className="hover:text-[#065F46] dark:hover:text-emerald-400">
             Free Tools
           </Link>
           <span>/</span>
@@ -75,7 +75,7 @@ export function PublicToolLayout({
         </nav>
 
         <header className="space-y-3">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-[#087BFA]/30 bg-[#087BFA]/8 px-3 py-1 text-xs font-semibold text-[#087BFA] dark:border-[#00D9E8]/30 dark:bg-[#00D9E8]/10 dark:text-[#00D9E8]">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/8 px-3 py-1 text-xs font-semibold text-[#065F46] dark:border-emerald-400/30 dark:bg-emerald-500/10 dark:text-emerald-400">
             <Calculator className="h-3.5 w-3.5" />
             <span>{badgeText}</span>
           </span>
@@ -90,10 +90,10 @@ export function PublicToolLayout({
         <section aria-label="Interactive Tool">{calculatorSlot}</section>
 
         {/* Soft Contextual Conversion Banner */}
-        <section className="overflow-hidden rounded-2xl border border-[#087BFA]/25 bg-[#050B24] p-6 text-white sm:p-8">
+        <section className="overflow-hidden rounded-2xl border border-emerald-500/25 bg-slate-950 p-6 text-white sm:p-8">
           <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
             <div className="max-w-2xl space-y-1.5">
-              <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-[#00D9E8]">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-emerald-400">
                 <Sparkles className="h-3.5 w-3.5" />
                 <span>PGMantra Automation</span>
               </span>

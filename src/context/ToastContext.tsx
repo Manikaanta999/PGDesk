@@ -43,14 +43,14 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
               t.type === 'error'
                 ? 'border-red-200 bg-red-50/95 text-red-900 dark:border-red-900/60 dark:bg-[#1E0B14]/95 dark:text-red-100'
                 : t.type === 'info'
-                  ? 'border-[#087BFA]/30 bg-white/95 text-slate-900 dark:border-[#00D9E8]/35 dark:bg-[#0B132B]/95 dark:text-slate-100'
-                  : 'border-emerald-500/30 bg-white/95 text-slate-900 dark:border-emerald-500/35 dark:bg-[#0B132B]/95 dark:text-slate-100'
+                  ? 'border-emerald-500/30 bg-white/95 text-slate-900 dark:border-emerald-500/35 dark:bg-slate-900/95 dark:text-slate-100'
+                  : 'border-emerald-500/30 bg-white/95 text-slate-900 dark:border-emerald-500/35 dark:bg-slate-900/95 dark:text-slate-100'
             }`}
           >
             {t.type === 'error' ? (
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600 dark:text-red-400" aria-hidden="true" />
             ) : t.type === 'info' ? (
-              <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#087BFA] dark:text-[#00D9E8]" aria-hidden="true" />
+              <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#065F46] dark:text-emerald-400" aria-hidden="true" />
             ) : (
               <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
             )}

@@ -3,7 +3,7 @@ import { PgMantraaLogo } from '../brand/PgMantraaLogo';
 
 export function PublicFooter() {
   return (
-    <footer className="border-t border-slate-200/80 bg-white/85 py-12 backdrop-blur-xl dark:border-white/10 dark:bg-[#050B24]/90">
+    <footer className="border-t border-slate-200/80 bg-white/85 py-12 backdrop-blur-xl dark:border-white/10 dark:bg-[#030712]/90">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         <div className="grid gap-8 md:grid-cols-12">
           <div className="md:col-span-4">
@@ -23,14 +23,14 @@ export function PublicFooter() {
               AP, TS &amp; Pan-India Cities
             </p>
             <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 text-sm text-slate-600 dark:text-slate-300">
-              <Link to="/hostels/guntur" className="hover:text-[#087BFA] dark:hover:text-[#00D9E8]">Hostels in Guntur</Link>
-              <Link to="/hostels/vijayawada" className="hover:text-[#087BFA] dark:hover:text-[#00D9E8]">Hostels in Vijayawada</Link>
-              <Link to="/hostels/visakhapatnam" className="hover:text-[#087BFA] dark:hover:text-[#00D9E8]">Hostels in Vizag</Link>
-              <Link to="/hostels/tirupati" className="hover:text-[#087BFA] dark:hover:text-[#00D9E8]">Hostels in Tirupati</Link>
-              <Link to="/hostels/hyderabad" className="hover:text-[#087BFA] dark:hover:text-[#00D9E8]">Hostels in Hyderabad</Link>
-              <Link to="/hostels/bengaluru" className="hover:text-[#087BFA] dark:hover:text-[#00D9E8]">Hostels in Bengaluru</Link>
-              <Link to="/hostels/pune" className="hover:text-[#087BFA] dark:hover:text-[#00D9E8]">Hostels in Pune</Link>
-              <Link to="/hostels/delhi-ncr" className="hover:text-[#087BFA] dark:hover:text-[#00D9E8]">Hostels in Delhi NCR</Link>
+              <Link to="/hostels/guntur" className="hover:text-[#065F46] dark:hover:text-emerald-400">Hostels in Guntur</Link>
+              <Link to="/hostels/vijayawada" className="hover:text-[#065F46] dark:hover:text-emerald-400">Hostels in Vijayawada</Link>
+              <Link to="/hostels/visakhapatnam" className="hover:text-[#065F46] dark:hover:text-emerald-400">Hostels in Vizag</Link>
+              <Link to="/hostels/tirupati" className="hover:text-[#065F46] dark:hover:text-emerald-400">Hostels in Tirupati</Link>
+              <Link to="/hostels/hyderabad" className="hover:text-[#065F46] dark:hover:text-emerald-400">Hostels in Hyderabad</Link>
+              <Link to="/hostels/bengaluru" className="hover:text-[#065F46] dark:hover:text-emerald-400">Hostels in Bengaluru</Link>
+              <Link to="/hostels/pune" className="hover:text-[#065F46] dark:hover:text-emerald-400">Hostels in Pune</Link>
+              <Link to="/hostels/delhi-ncr" className="hover:text-[#065F46] dark:hover:text-emerald-400">Hostels in Delhi NCR</Link>
             </div>
           </div>
 
@@ -39,27 +39,27 @@ export function PublicFooter() {
               Free Tools &amp; Owner Resources
             </p>
             <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 text-sm text-slate-600 dark:text-slate-300">
-              <Link to="/tools" className="hover:text-[#087BFA] dark:hover:text-[#00D9E8]">Free Owner Tools</Link>
-              <Link to="/tools/electricity-bill-splitter" className="hover:text-[#087BFA] dark:hover:text-[#00D9E8]">Electricity Splitter</Link>
-              <Link to="/tools/whatsapp-rent-reminder-generator" className="hover:text-[#087BFA] dark:hover:text-[#00D9E8]">Rent Reminder Tool</Link>
-              <Link to="/tools/roommate-expense-splitter" className="hover:text-[#087BFA] dark:hover:text-[#00D9E8]">Roommate Splitter</Link>
-              <Link to="/pilot" className="hover:text-[#087BFA] dark:hover:text-[#00D9E8]">Free 30-Day Pilot</Link>
-              <Link to="/partners" className="hover:text-[#087BFA] dark:hover:text-[#00D9E8]">Vendor Partners</Link>
-              <Link to="/pricing" className="hover:text-[#087BFA] dark:hover:text-[#00D9E8]">Pricing &amp; Calculator</Link>
-              <Link to="/whatsapp" className="hover:text-[#087BFA] dark:hover:text-[#00D9E8]">WhatsApp Reminders</Link>
-              <Link to="/security" className="hover:text-[#087BFA] dark:hover:text-[#00D9E8]">Security &amp; Privacy</Link>
-              <Link to="/help" className="hover:text-[#087BFA] dark:hover:text-[#00D9E8]">Help &amp; FAQs</Link>
-              <Link to="/blog" className="hover:text-[#087BFA] dark:hover:text-[#00D9E8]">Hostel Owner Guides</Link>
-              <Link to="/hostel-management-software-vijayawada" className="hover:text-[#087BFA] dark:hover:text-[#00D9E8]">Vijayawada Software</Link>
-              <Link to="/hostel-management-software-guntur" className="hover:text-[#087BFA] dark:hover:text-[#00D9E8]">Guntur Software</Link>
-              <Link to="/te" className="hover:text-[#087BFA] dark:hover:text-[#00D9E8]">తెలుగు (Telugu)</Link>
-              <Link to="/hostels" className="hover:text-[#087BFA] dark:hover:text-[#00D9E8]">Hostel Directory</Link>
-              <Link to="/about" className="hover:text-[#087BFA] dark:hover:text-[#00D9E8]">About</Link>
-              <Link to="/contact" className="hover:text-[#087BFA] dark:hover:text-[#00D9E8]">Contact</Link>
-              <Link to="/privacy" className="hover:text-[#087BFA] dark:hover:text-[#00D9E8]">Privacy Policy</Link>
-              <Link to="/terms" className="hover:text-[#087BFA] dark:hover:text-[#00D9E8]">Terms &amp; Conditions</Link>
-              <Link to="/login" className="hover:text-[#087BFA] dark:hover:text-[#00D9E8]">Owner Login</Link>
-              <Link to="/login?role=tenant" className="hover:text-[#087BFA] dark:hover:text-[#00D9E8]">Resident Login</Link>
+              <Link to="/tools" className="hover:text-[#065F46] dark:hover:text-emerald-400">Free Owner Tools</Link>
+              <Link to="/tools/electricity-bill-splitter" className="hover:text-[#065F46] dark:hover:text-emerald-400">Electricity Splitter</Link>
+              <Link to="/tools/whatsapp-rent-reminder-generator" className="hover:text-[#065F46] dark:hover:text-emerald-400">Rent Reminder Tool</Link>
+              <Link to="/tools/roommate-expense-splitter" className="hover:text-[#065F46] dark:hover:text-emerald-400">Roommate Splitter</Link>
+              <Link to="/pilot" className="hover:text-[#065F46] dark:hover:text-emerald-400">Free 30-Day Pilot</Link>
+              <Link to="/partners" className="hover:text-[#065F46] dark:hover:text-emerald-400">Vendor Partners</Link>
+              <Link to="/pricing" className="hover:text-[#065F46] dark:hover:text-emerald-400">Pricing &amp; Calculator</Link>
+              <Link to="/whatsapp" className="hover:text-[#065F46] dark:hover:text-emerald-400">WhatsApp Reminders</Link>
+              <Link to="/security" className="hover:text-[#065F46] dark:hover:text-emerald-400">Security &amp; Privacy</Link>
+              <Link to="/help" className="hover:text-[#065F46] dark:hover:text-emerald-400">Help &amp; FAQs</Link>
+              <Link to="/blog" className="hover:text-[#065F46] dark:hover:text-emerald-400">Hostel Owner Guides</Link>
+              <Link to="/hostel-management-software-vijayawada" className="hover:text-[#065F46] dark:hover:text-emerald-400">Vijayawada Software</Link>
+              <Link to="/hostel-management-software-guntur" className="hover:text-[#065F46] dark:hover:text-emerald-400">Guntur Software</Link>
+              <Link to="/te" className="hover:text-[#065F46] dark:hover:text-emerald-400">తెలుగు (Telugu)</Link>
+              <Link to="/hostels" className="hover:text-[#065F46] dark:hover:text-emerald-400">Hostel Directory</Link>
+              <Link to="/about" className="hover:text-[#065F46] dark:hover:text-emerald-400">About</Link>
+              <Link to="/contact" className="hover:text-[#065F46] dark:hover:text-emerald-400">Contact</Link>
+              <Link to="/privacy" className="hover:text-[#065F46] dark:hover:text-emerald-400">Privacy Policy</Link>
+              <Link to="/terms" className="hover:text-[#065F46] dark:hover:text-emerald-400">Terms &amp; Conditions</Link>
+              <Link to="/login" className="hover:text-[#065F46] dark:hover:text-emerald-400">Owner Login</Link>
+              <Link to="/login?role=tenant" className="hover:text-[#065F46] dark:hover:text-emerald-400">Resident Login</Link>
             </div>
           </div>
         </div>
