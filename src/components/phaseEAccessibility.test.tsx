@@ -2096,7 +2096,7 @@ test('TenantsPage Onboard New Tenant (?new=1) renders responsive mobile sheet, s
   }) as typeof fetch;
 
   try {
-    await withMountedDom(async ({ container, createTrackedRoot }) => {
+    await withMountedDom(async ({ container, clickEl, createTrackedRoot }) => {
       const root = createTrackedRoot(container);
       await act(async () => {
         root.render(
@@ -2117,6 +2117,21 @@ test('TenantsPage Onboard New Tenant (?new=1) renders responsive mobile sheet, s
 
       const dialog = container.querySelector('[aria-label="Onboard New Tenant"]');
       assert.ok(dialog, 'Onboard New Tenant dialog renders on ?new=1');
+
+      // Toolbar must NOT show standalone Add Previous Stay button; keeps Download CSV and Add Student
+      assert.equal(
+        container.getElementsByTagName('button').some((b) => b.textContent.includes('Add Previous Stay')),
+        false,
+        'Standalone Add Previous Stay button must be removed from Students toolbar'
+      );
+      assert.ok(
+        container.getElementsByTagName('button').some((b) => b.textContent.includes('Download CSV')),
+        'Download CSV button remains in Students toolbar'
+      );
+      assert.ok(
+        container.getElementsByTagName('button').some((b) => b.textContent.includes('Add Student')),
+        'Add Student button remains in Students toolbar'
+      );
 
       const sheet = dialog
         .getElementsByTagName('div')
@@ -2139,9 +2154,19 @@ test('TenantsPage Onboard New Tenant (?new=1) renders responsive mobile sheet, s
       assert.ok(scrollBody, 'Scrollable body prevents scroll chaining');
       assert.ok(scrollBody.getAttribute('class')?.includes('pb-24'));
 
+      // Starter mode toggle: New Joining (default) vs Already Staying (From Book)
+      const modeGroup = scrollBody.querySelector('[aria-label="Student admission mode"]');
+      assert.ok(modeGroup, 'Admission mode selector renders inside Add Student flow');
+      const modeBtns = modeGroup.getElementsByTagName('button');
+      assert.equal(modeBtns.length, 2);
+      assert.ok(modeBtns[0].textContent.includes('New Joining'));
+      assert.ok(modeBtns[1].textContent.includes('Already Staying (From Book)'));
+      assert.equal(modeBtns[0].getAttribute('aria-pressed'), 'true');
+      assert.equal(modeBtns[1].getAttribute('aria-pressed'), 'false');
+
       const step1Grid = scrollBody
         .getElementsByTagName('div')
-        .find((d) => (d.getAttribute('class') || '').includes('grid-cols-1'));
+        .find((d) => (d.getAttribute('class') || '').includes('grid-cols-1 gap-4'));
       assert.ok(step1Grid, 'Step 1 stacks fields cleanly in single column on mobile');
 
       const inputs = step1Grid.getElementsByTagName('input');
@@ -2155,6 +2180,12 @@ test('TenantsPage Onboard New Tenant (?new=1) renders responsive mobile sheet, s
       }
       assert.equal(inputs[1].getAttribute('type'), 'tel');
       assert.equal(inputs[2].getAttribute('type'), 'email');
+
+      // Switch to Book Migration mode -> shows Existing Hostel Setup shortcut & updated title
+      await clickEl(modeBtns[1]);
+      assert.equal(modeBtns[1].getAttribute('aria-pressed'), 'true');
+      assert.ok(dialog.textContent.includes('Add Staying Student (Book Migration)'));
+      assert.ok(dialog.textContent.includes('Open Existing Hostel Setup'));
 
       const stickyFooter = sheet
         .getElementsByTagName('div')

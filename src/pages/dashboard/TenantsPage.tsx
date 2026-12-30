@@ -2,7 +2,7 @@ import { Select } from '../../components/ui/Select';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ColumnDef } from '@tanstack/react-table';
-import { Check, Copy, Download, History, Link2, MessageCircle, Pencil, Plus, Search, Upload, X } from 'lucide-react';
+import { Check, Copy, Download, Link2, MessageCircle, Pencil, Plus, Search, Upload, X } from 'lucide-react';
 import { AddHistoricalStayModal, type HistoricalPropertyOption } from '../../components/tenants/AddHistoricalStayModal';
 import { SendManualWhatsappModal, type ManualWhatsappTarget } from '../../components/whatsapp/SendManualWhatsappModal';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
@@ -109,7 +109,8 @@ export function TenantsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const { user, organization } = useAuth();
   const isOwner = user?.role === 'OWNER';
-  const { tHeading } = useLanguage();
+  const { language, tHeading } = useLanguage();
+  const isTe = language === 'te';
   const { showToast } = useToast();
 
   const [tenants, setTenants] = useState<TenantRow[]>([]);
@@ -166,8 +167,13 @@ export function TenantsPage() {
     joinDate: todayStr,
     monthlyRent: Number(searchParams.get('rent') || 6000),
     securityDeposit: 0,
+    admissionType: (searchParams.get('mode') === 'book' ? 'BOOK_MIGRATION' : 'NEW_JOINING') as
+      | 'NEW_JOINING'
+      | 'BOOK_MIGRATION',
+    bookBillingOption: 'PAID_THIS_MONTH' as 'PAID_THIS_MONTH' | 'DUE_THIS_MONTH' | 'START_NEXT_MONTH',
+    pendingAmountThisMonth: 0,
     generateJoiningInvoice: true,
-    sendWhatsappWelcome: true,
+    sendWhatsappWelcome: searchParams.get('mode') !== 'book',
   });
   const [whatsappTarget, setWhatsappTarget] = useState<ManualWhatsappTarget | null>(null);
 
@@ -183,6 +189,13 @@ export function TenantsPage() {
     if (isNew) {
       setWizardOpen(true);
       setStep(1);
+      if (searchParams.get('mode') === 'book') {
+        setForm((prev) => ({
+          ...prev,
+          admissionType: 'BOOK_MIGRATION',
+          sendWhatsappWelcome: false,
+        }));
+      }
     }
     if (propParam || bedParam || rentParam || enquiryParam || nameParam || phoneParam || emailParam) {
       setForm((prev) => ({
@@ -386,6 +399,14 @@ export function TenantsPage() {
       showToast('Monthly rent must be at least ₹1,000', 'error');
       return;
     }
+    if (
+      form.admissionType === 'BOOK_MIGRATION' &&
+      form.bookBillingOption === 'DUE_THIS_MONTH' &&
+      (!form.pendingAmountThisMonth || form.pendingAmountThisMonth < 1)
+    ) {
+      showToast('Enter pending rent due amount for this month (at least ₹1)', 'error');
+      return;
+    }
     const cleanPhone10 = normalizeFrontendPhone10(form.phone);
     const dupLocalTenant = tenants.find(
       (t) =>
@@ -415,20 +436,23 @@ export function TenantsPage() {
     try {
       const onboardedName = form.name;
       const { enquiryId, ...rest } = form;
+      const isBookMigration = form.admissionType === 'BOOK_MIGRATION';
       const admitted = await apiFetch<{
         whatsappWelcome?: { status?: string; reason?: string; error?: string };
       }>('/api/tenants', {
         method: 'POST',
         body: JSON.stringify({
           ...rest,
-          generateJoiningInvoice: true,
+          generateJoiningInvoice: !isBookMigration,
+          sendWhatsappWelcome: isBookMigration ? false : form.sendWhatsappWelcome,
           idempotencyKey: admissionIdempotencyKey,
           ...(enquiryId ? { enquiryId } : {}),
         }),
       });
       const waStatus = admitted?.whatsappWelcome?.status;
-      const waSuffix =
-        waStatus === 'SENT'
+      const waSuffix = isBookMigration
+        ? ''
+        : waStatus === 'SENT'
           ? ' WhatsApp welcome message sent.'
           : waStatus === 'QUEUED'
             ? ' WhatsApp welcome message queued.'
@@ -437,7 +461,14 @@ export function TenantsPage() {
               : form.sendWhatsappWelcome && admitted?.whatsappWelcome?.reason
                 ? ` WhatsApp welcome skipped (${admitted.whatsappWelcome.reason}).`
                 : '';
-      showToast(`${onboardedName} admitted! Rent invoice created as Unpaid.${waSuffix}`);
+      const successMsg = isBookMigration
+        ? form.bookBillingOption === 'PAID_THIS_MONTH'
+          ? `${onboardedName} added! Current month marked Paid (₹0 due); auto-bills from next month.`
+          : form.bookBillingOption === 'DUE_THIS_MONTH'
+            ? `${onboardedName} added! Pending balance ₹${form.pendingAmountThisMonth.toLocaleString('en-IN')} saved (no WhatsApp alert sent).`
+            : `${onboardedName} added! Bed marked Occupied; automatic billing starts next month.`
+        : `${onboardedName} admitted! Rent invoice created as Unpaid.${waSuffix}`;
+      showToast(successMsg);
       setWizardOpen(false);
       setStep(1);
       setSearch('');
@@ -467,6 +498,9 @@ export function TenantsPage() {
         joinDate: resetToday,
         monthlyRent: 6000,
         securityDeposit: 0,
+        admissionType: 'NEW_JOINING',
+        bookBillingOption: 'PAID_THIS_MONTH',
+        pendingAmountThisMonth: 0,
         generateJoiningInvoice: true,
         sendWhatsappWelcome: true,
       });
@@ -741,14 +775,6 @@ export function TenantsPage() {
           </button>
           <button
             type="button"
-            onClick={() => setHistoricalModalOpen(true)}
-            className="pg-btn-secondary px-3.5 py-2 text-xs whitespace-nowrap"
-          >
-            <History className="h-3.5 w-3.5" />
-            <span>Add Previous Stay</span>
-          </button>
-          <button
-            type="button"
             onClick={() => {
               setAdmissionIdempotencyKey(
                 typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `adm-${Date.now()}`
@@ -956,7 +982,13 @@ export function TenantsPage() {
             <div className="shrink-0 border-b border-slate-200 px-4 pb-3.5 pt-4 md:px-6 md:pb-4 md:pt-5 dark:border-white/10">
               <div className="flex items-center justify-between gap-3">
                 <h3 className="min-w-0 font-display text-lg font-semibold text-slate-900 dark:text-white">
-                  Onboard New Tenant
+                  {form.admissionType === 'BOOK_MIGRATION'
+                    ? isTe
+                      ? 'ఇప్పటికే ఉంటున్న విద్యార్థి (రిజిస్టర్ నుండి)'
+                      : 'Add Staying Student (Book Migration)'
+                    : isTe
+                      ? 'కొత్త విద్యార్థిని చేర్చండి'
+                      : 'Onboard New Tenant'}
                 </h3>
                 <button
                   type="button"
@@ -971,7 +1003,7 @@ export function TenantsPage() {
                 </button>
               </div>
               <p className="mt-2 text-xs font-medium text-slate-500 dark:text-slate-400">
-                Step {step} of 4 · {step === 1 ? 'Personal Details' : step === 2 ? 'KYC & Emergency Contact (Optional)' : step === 3 ? 'Bed Assignment' : 'Rent & Deposit'}
+                Step {step} of 4 · {step === 1 ? 'Personal Details' : step === 2 ? 'KYC & Emergency Contact (Optional)' : step === 3 ? 'Bed Assignment' : form.admissionType === 'BOOK_MIGRATION' ? 'Rent & This Month Status' : 'Rent & Deposit'}
               </p>
               <div
                 role="progressbar"
@@ -990,6 +1022,83 @@ export function TenantsPage() {
 
             <div className="min-h-0 flex-1 max-h-[calc(100dvh-5.5rem)] overflow-y-auto overflow-x-hidden overscroll-contain px-4 py-4 pb-24 md:px-6 md:pb-6">
             {step === 1 && (
+              <div className="space-y-4">
+                <div
+                  role="group"
+                  aria-label="Student admission mode"
+                  className="grid grid-cols-1 gap-2 sm:grid-cols-2"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={form.admissionType === 'NEW_JOINING'}
+                    onClick={() =>
+                      setForm((prev) => ({
+                        ...prev,
+                        admissionType: 'NEW_JOINING',
+                        generateJoiningInvoice: true,
+                        sendWhatsappWelcome: true,
+                      }))
+                    }
+                    className={`flex min-h-[48px] flex-col items-start justify-center rounded-xl border px-3.5 py-2.5 text-left transition-colors ${
+                      form.admissionType === 'NEW_JOINING'
+                        ? 'border-[#065F46] bg-emerald-500/12 text-[#065F46] dark:border-emerald-400 dark:bg-emerald-500/15 dark:text-emerald-300'
+                        : 'border-slate-200 bg-slate-50/80 text-slate-700 hover:border-emerald-500/40 dark:border-slate-700/80 dark:bg-[#050A14] dark:text-slate-200'
+                    }`}
+                  >
+                    <span className="text-xs font-bold">
+                      {isTe ? 'కొత్త చేరిక (New Joining)' : 'New Joining'}
+                    </span>
+                    <span className="mt-0.5 text-[11px] opacity-85">
+                      {isTe ? 'ఈ రోజే కొత్తగా చేరుతున్న విద్యార్థి' : 'Checking in now with joining invoice'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    aria-pressed={form.admissionType === 'BOOK_MIGRATION'}
+                    onClick={() =>
+                      setForm((prev) => ({
+                        ...prev,
+                        admissionType: 'BOOK_MIGRATION',
+                        generateJoiningInvoice: false,
+                        sendWhatsappWelcome: false,
+                      }))
+                    }
+                    className={`flex min-h-[48px] flex-col items-start justify-center rounded-xl border px-3.5 py-2.5 text-left transition-colors ${
+                      form.admissionType === 'BOOK_MIGRATION'
+                        ? 'border-[#065F46] bg-emerald-500/12 text-[#065F46] dark:border-emerald-400 dark:bg-emerald-500/15 dark:text-emerald-300'
+                        : 'border-slate-200 bg-slate-50/80 text-slate-700 hover:border-emerald-500/40 dark:border-slate-700/80 dark:bg-[#050A14] dark:text-slate-200'
+                    }`}
+                  >
+                    <span className="text-xs font-bold">
+                      {isTe ? 'ఇప్పటికే ఉంటున్నారు (బుక్ నుండి)' : 'Already Staying (From Book)'}
+                    </span>
+                    <span className="mt-0.5 text-[11px] opacity-85">
+                      {isTe ? 'డబుల్ బిల్ లేకుండా పుస్తకం నుండి మార్పు' : 'Book migration without double-billing'}
+                    </span>
+                  </button>
+                </div>
+
+                {form.admissionType === 'BOOK_MIGRATION' && (
+                  <div className="w-full min-w-0 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs leading-relaxed text-[#065F46] dark:border-emerald-400/30 dark:text-emerald-300">
+                    <span>
+                      {isTe
+                        ? 'పూర్తి రిజిస్టర్‌ను ఒకేసారి జోడించాలా? '
+                        : 'Moving an entire register at once? '}
+                    </span>
+                    <Link
+                      to={
+                        form.propertyId > 0
+                          ? `/dashboard/properties/${form.propertyId}/logbook`
+                          : '/dashboard/properties'
+                      }
+                      className="font-bold underline"
+                    >
+                      {isTe ? 'Existing Hostel Setup తెరవండి →' : 'Open Existing Hostel Setup →'}
+                    </Link>
+                  </div>
+                )}
+
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                 <div className="min-w-0 md:col-span-2">
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Full Name *</label>
@@ -1044,6 +1153,7 @@ export function TenantsPage() {
                     className="mt-1.5 h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3.5 text-base text-slate-900 focus:border-emerald-500 focus:outline-none md:text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                   />
                 </div>
+              </div>
               </div>
             )}
 
@@ -1358,32 +1468,134 @@ export function TenantsPage() {
                   </div>
                 </div>
 
-                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-xs dark:border-slate-800 dark:bg-slate-950">
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-slate-700 dark:text-slate-200">Joining Rent Invoice ({admissionPreview.isProRata ? `Pro-rata ${admissionPreview.billableDays}/${admissionPreview.totalDaysInMonth} days` : 'Full month'})</span>
-                    <span className="font-mono text-sm font-bold tabular-nums text-slate-900 dark:text-white">{formatINR(admissionPreview.amount)}</span>
-                  </div>
-                  <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">Due date: {formatDateIN(admissionPreview.dueDate)}{admissionPreview.gstRatePct > 0 ? ` · Includes ${admissionPreview.gstRatePct}% GST` : ''}</p>
-                  <p className="mt-3 rounded-md bg-amber-50 p-3 text-amber-900 dark:bg-amber-950/30 dark:text-amber-100">Admission creates an unpaid invoice. Record rent separately after admission so the payment can be reviewed and approved.</p>
-                  <div className="mt-3 flex items-center justify-between border-t border-slate-200 pt-3 dark:border-slate-800"><span className="text-slate-600 dark:text-slate-300">Amount paid at admission</span><span className="font-mono font-semibold text-slate-900 dark:text-white">{formatINR(0)} · Unpaid</span></div>
-                </div>
+                {form.admissionType === 'BOOK_MIGRATION' ? (
+                  <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5 dark:border-slate-800 dark:bg-slate-950">
+                    <div>
+                      <p className="text-xs font-bold text-slate-900 dark:text-white">
+                        {isTe ? 'ఈ నెల అద్దె స్థితి (పుస్తకం ప్రకారం)' : 'How should this month be billed?'}
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                        {isTe
+                          ? 'రాబోయే నెల నుండి ఆటోమేటిక్ బిల్లింగ్ కొనసాగుతుంది.'
+                          : 'Next month onwards will auto-bill normally without double-charging this month.'}
+                      </p>
+                    </div>
 
-                <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-emerald-200 bg-emerald-50/60 p-3 text-xs dark:border-emerald-900/50 dark:bg-emerald-950/20">
-                  <input
-                    type="checkbox"
-                    checked={form.sendWhatsappWelcome}
-                    onChange={(e) => setForm({ ...form, sendWhatsappWelcome: e.target.checked })}
-                    className="mt-0.5 h-4 w-4 accent-[#065F46]"
-                  />
-                  <span>
-                    <span className="block font-semibold text-slate-900 dark:text-white">
-                      Send WhatsApp welcome message &amp; enable rent alerts
-                    </span>
-                    <span className="mt-0.5 block text-[11px] text-slate-600 dark:text-slate-300">
-                      Automatically sends the official joining confirmation message on admission and enables rent reminders &amp; payment receipts.
-                    </span>
-                  </span>
-                </label>
+                    <div role="radiogroup" aria-label="Book migration billing status" className="space-y-2.5">
+                      {(
+                        [
+                          {
+                            id: 'PAID_THIS_MONTH',
+                            title: isTe ? 'ఈ నెల అద్దె చెల్లించారు' : 'Paid for this month',
+                            desc: isTe
+                              ? 'ఈ నెల paid గా నమోదు చేసి ₹0 బాకీ ఉంచుతుంది; వచ్చే నెల నుండి బిల్ మొదలవుతుంది.'
+                              : 'Marks this month paid (₹0 due) and auto-bills starting next month.',
+                          },
+                          {
+                            id: 'DUE_THIS_MONTH',
+                            title: isTe ? 'ఈ నెల బాకీ / పెండింగ్ ఉంది' : 'Due / Pending this month',
+                            desc: isTe
+                              ? 'మీరు ఇచ్చిన బాకీ మొత్తానికి ఒక్క బిల్లు మాత్రమే క్రియేట్ అవుతుంది (WhatsApp అలర్ట్ పంపబడదు).'
+                              : 'Creates one pending bill for the due amount (no WhatsApp/email alerts sent now); auto-bills next month.',
+                          },
+                          {
+                            id: 'START_NEXT_MONTH',
+                            title: isTe ? 'వచ్చే నెల నుండి బిల్లింగ్ ప్రారంభించండి' : 'Start billing next month',
+                            desc: isTe
+                              ? 'ఇప్పుడే బెడ్ కేటాయించి ఈ నెల బిల్ వదిలేస్తుంది; వచ్చే నెల నుండి బిల్లింగ్ మొదలవుతుంది.'
+                              : 'Marks the bed occupied now, skips current-month billing, and starts normal cycle next month.',
+                          },
+                        ] as const
+                      ).map((opt) => {
+                        const active = form.bookBillingOption === opt.id;
+                        return (
+                          <label
+                            key={opt.id}
+                            className={`flex cursor-pointer items-start gap-3 rounded-xl border p-3 transition-colors ${
+                              active
+                                ? 'border-[#065F46] bg-emerald-500/10 dark:border-emerald-400 dark:bg-emerald-500/12'
+                                : 'border-slate-200 bg-white hover:border-emerald-500/40 dark:border-slate-800 dark:bg-[#0B1220]'
+                            }`}
+                          >
+                            <input
+                              type="radio"
+                              name="bookBillingOption"
+                              value={opt.id}
+                              checked={active}
+                              onChange={() =>
+                                setForm((prev) => ({
+                                  ...prev,
+                                  bookBillingOption: opt.id,
+                                  pendingAmountThisMonth:
+                                    opt.id === 'DUE_THIS_MONTH' && prev.pendingAmountThisMonth <= 0
+                                      ? prev.monthlyRent
+                                      : prev.pendingAmountThisMonth,
+                                }))
+                              }
+                              className="mt-0.5 h-4 w-4 accent-[#065F46]"
+                            />
+                            <span className="min-w-0 flex-1">
+                              <span className="block text-xs font-semibold text-slate-900 dark:text-white">
+                                {opt.title}
+                              </span>
+                              <span className="mt-0.5 block text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
+                                {opt.desc}
+                              </span>
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+
+                    {form.bookBillingOption === 'DUE_THIS_MONTH' && (
+                      <div className="min-w-0 pt-1">
+                        <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                          {isTe ? 'ఈ నెల బాకీ మొత్తం (₹) *' : 'Pending Amount This Month (₹) *'}
+                        </label>
+                        <input
+                          type="number"
+                          inputMode="numeric"
+                          min={1}
+                          value={form.pendingAmountThisMonth || ''}
+                          onChange={(e) =>
+                            setForm({ ...form, pendingAmountThisMonth: Math.max(0, Number(e.target.value) || 0) })
+                          }
+                          placeholder={String(form.monthlyRent)}
+                          className="mt-1.5 h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3.5 font-mono text-base text-slate-900 focus:border-emerald-500 focus:outline-none md:text-sm dark:border-slate-700 dark:bg-[#050A14] dark:text-slate-100"
+                        />
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <>
+                    <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-xs dark:border-slate-800 dark:bg-slate-950">
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-slate-700 dark:text-slate-200">Joining Rent Invoice ({admissionPreview.isProRata ? `Pro-rata ${admissionPreview.billableDays}/${admissionPreview.totalDaysInMonth} days` : 'Full month'})</span>
+                        <span className="font-mono text-sm font-bold tabular-nums text-slate-900 dark:text-white">{formatINR(admissionPreview.amount)}</span>
+                      </div>
+                      <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">Due date: {formatDateIN(admissionPreview.dueDate)}{admissionPreview.gstRatePct > 0 ? ` · Includes ${admissionPreview.gstRatePct}% GST` : ''}</p>
+                      <p className="mt-3 rounded-md bg-amber-50 p-3 text-amber-900 dark:bg-amber-950/30 dark:text-amber-100">Admission creates an unpaid invoice. Record rent separately after admission so the payment can be reviewed and approved.</p>
+                      <div className="mt-3 flex items-center justify-between border-t border-slate-200 pt-3 dark:border-slate-800"><span className="text-slate-600 dark:text-slate-300">Amount paid at admission</span><span className="font-mono font-semibold text-slate-900 dark:text-white">{formatINR(0)} · Unpaid</span></div>
+                    </div>
+
+                    <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-emerald-200 bg-emerald-50/60 p-3 text-xs dark:border-emerald-900/50 dark:bg-emerald-950/20">
+                      <input
+                        type="checkbox"
+                        checked={form.sendWhatsappWelcome}
+                        onChange={(e) => setForm({ ...form, sendWhatsappWelcome: e.target.checked })}
+                        className="mt-0.5 h-4 w-4 accent-[#065F46]"
+                      />
+                      <span>
+                        <span className="block font-semibold text-slate-900 dark:text-white">
+                          Send WhatsApp welcome message &amp; enable rent alerts
+                        </span>
+                        <span className="mt-0.5 block text-[11px] text-slate-600 dark:text-slate-300">
+                          Automatically sends the official joining confirmation message on admission and enables rent reminders &amp; payment receipts.
+                        </span>
+                      </span>
+                    </label>
+                  </>
+                )}
               </div>
             )}
 
@@ -1498,7 +1710,13 @@ export function TenantsPage() {
                   disabled={submitting || !form.bedId}
                   className="pg-btn-primary h-11 min-h-[44px] flex-1 px-5 py-2 text-sm disabled:opacity-50 md:flex-none"
                 >
-                  {submitting ? 'Onboarding...' : 'Confirm & Assign Bed'}
+                  {submitting
+                    ? 'Saving...'
+                    : form.admissionType === 'BOOK_MIGRATION'
+                      ? isTe
+                        ? 'విద్యార్థిని సేవ్ చేయండి'
+                        : 'Save Staying Student'
+                      : 'Confirm & Assign Bed'}
                 </button>
               )}
             </div>

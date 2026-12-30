@@ -295,6 +295,10 @@ export function createAdmitTenantHandler(deps: HistoricalStayHandlersDeps = {}) 
       : '';
     const emailLower = data.email ? data.email.trim().toLowerCase() : null;
     const todayStr = new Date().toISOString().slice(0, 10);
+    const isBookMigration = data.admissionType === 'BOOK_MIGRATION';
+    const enableWhatsapp = isBookMigration
+      ? data.bookBillingOption !== 'DUE_THIS_MONTH' && data.sendWhatsappWelcome === true
+      : data.sendWhatsappWelcome !== false;
     const idDocumentFileId = data.idDocumentUrl ? parseUploadedFileId(data.idDocumentUrl) : null;
     if (data.idDocumentUrl && idDocumentFileId === null) {
       return res.status(400).json({ error: 'ID documents must be uploaded before they can be assigned' });
@@ -511,7 +515,6 @@ export function createAdmitTenantHandler(deps: HistoricalStayHandlersDeps = {}) 
       }
 
       const now = new Date();
-      const enableWhatsapp = data.sendWhatsappWelcome !== false;
       const [tenant] = await tx
         .insert(schema.tenants)
         .values({
@@ -583,7 +586,137 @@ export function createAdmitTenantHandler(deps: HistoricalStayHandlersDeps = {}) 
       });
 
       let createdInvoice: typeof schema.invoices.$inferSelect | null = null;
-      if (data.generateJoiningInvoice !== false && admissionInv.amount > 0) {
+      let createdPayment: typeof schema.payments.$inferSelect | null = null;
+
+      if (isBookMigration && data.bookBillingOption) {
+        const periodYear = Number(todayStr.slice(0, 4));
+        const periodMonth = Number(todayStr.slice(5, 7));
+        const daysInMonth = new Date(Date.UTC(periodYear, periodMonth, 0)).getUTCDate();
+        const ymPrefix = todayStr.slice(0, 7);
+        const periodStart = `${ymPrefix}-01`;
+        const periodEnd = `${ymPrefix}-${String(daysInMonth).padStart(2, '0')}`;
+        const invNum = await allocateNextFyInvoiceNumber(
+          user.organizationId,
+          periodYear,
+          periodMonth,
+          tx
+        );
+
+        if (data.bookBillingOption === 'PAID_THIS_MONTH') {
+          const settledAmt =
+            data.paidAmountThisMonth && data.paidAmountThisMonth > 0
+              ? data.paidAmountThisMonth
+              : data.monthlyRent;
+          const [inv] = await tx
+            .insert(schema.invoices)
+            .values({
+              organizationId: user.organizationId,
+              propertyId: data.propertyId,
+              tenantId: tenant.id,
+              invoiceNumber: invNum,
+              periodMonth,
+              periodYear,
+              periodStart,
+              periodEnd,
+              items: [
+                {
+                  label: 'Current month rent (migrated from book — Paid)',
+                  type: 'RENT',
+                  amount: settledAmt,
+                },
+              ],
+              amount: settledAmt,
+              paidAmount: settledAmt,
+              source: 'OPENING_BALANCE',
+              dueDate: todayStr,
+              status: 'PAID',
+              isProRata: false,
+              notes: 'Book migration: marked paid for current month.',
+            })
+            .returning();
+          createdInvoice = inv;
+
+          const [pmt] = await tx
+            .insert(schema.payments)
+            .values({
+              organizationId: user.organizationId,
+              invoiceId: inv.id,
+              tenantId: tenant.id,
+              amount: settledAmt,
+              source: 'HISTORICAL_IMPORT',
+              method: 'CASH',
+              reference: `BOOK-${inv.invoiceNumber}`,
+              approvalStatus: 'APPROVED',
+              paidAt: todayStr,
+              recordedByUserId: user.id,
+              notes: 'Book migration payment imported on admission.',
+            })
+            .returning();
+          createdPayment = pmt ?? null;
+        } else if (data.bookBillingOption === 'DUE_THIS_MONTH') {
+          const pendingAmt = Math.max(1, data.pendingAmountThisMonth ?? data.monthlyRent);
+          const [inv] = await tx
+            .insert(schema.invoices)
+            .values({
+              organizationId: user.organizationId,
+              propertyId: data.propertyId,
+              tenantId: tenant.id,
+              invoiceNumber: invNum,
+              periodMonth,
+              periodYear,
+              periodStart,
+              periodEnd,
+              items: [
+                {
+                  label: 'Pending rent due from hostel book (current month)',
+                  type: 'RENT',
+                  amount: pendingAmt,
+                },
+              ],
+              amount: pendingAmt,
+              paidAmount: 0,
+              source: 'OPENING_BALANCE',
+              dueDate: todayStr,
+              status: 'UNPAID',
+              isProRata: false,
+              notes: 'Book migration: pending current-month balance from physical register.',
+            })
+            .returning();
+          createdInvoice = inv;
+        } else {
+          // START_NEXT_MONTH: record a ₹0 settled coverage marker for this month so
+          // getTenantsWithExistingBillingCoverage prevents double-billing the current month,
+          // shows ₹0 due, and starts normal monthly billing from next month.
+          const [inv] = await tx
+            .insert(schema.invoices)
+            .values({
+              organizationId: user.organizationId,
+              propertyId: data.propertyId,
+              tenantId: tenant.id,
+              invoiceNumber: invNum,
+              periodMonth,
+              periodYear,
+              periodStart,
+              periodEnd,
+              items: [
+                {
+                  label: 'Book migration — monthly billing starts next month',
+                  type: 'RENT',
+                  amount: 0,
+                },
+              ],
+              amount: 0,
+              paidAmount: 0,
+              source: 'OPENING_BALANCE',
+              dueDate: todayStr,
+              status: 'PAID',
+              isProRata: false,
+              notes: 'Book migration: current month skipped; billing starts next month.',
+            })
+            .returning();
+          createdInvoice = inv;
+        }
+      } else if (data.generateJoiningInvoice !== false && admissionInv.amount > 0) {
         const invNum = await allocateNextFyInvoiceNumber(
           user.organizationId,
           admissionInv.periodYear,
@@ -644,14 +777,23 @@ export function createAdmitTenantHandler(deps: HistoricalStayHandlersDeps = {}) 
           enquiryId: data.enquiryId ?? null,
           invoiceId: createdInvoice?.id ?? null,
           invoiceStatus: createdInvoice?.status ?? null,
-          initialPaidAmount: 0,
+          initialPaidAmount: createdPayment?.amount ?? 0,
+          ...(isBookMigration
+            ? {
+                admissionType: data.admissionType,
+                bookBillingOption: data.bookBillingOption,
+              }
+            : {}),
           idempotencyKey: data.idempotencyKey,
         },
       });
 
-      return { tenant, bed, invoice: createdInvoice, payment: null, idempotentReplay: false };
+      return { tenant, bed, invoice: createdInvoice, payment: createdPayment, idempotentReplay: false };
     });
 
+    const whatsappEnabledForAdmission = isBookMigration
+      ? data.bookBillingOption !== 'DUE_THIS_MONTH' && data.sendWhatsappWelcome === true
+      : data.sendWhatsappWelcome !== false;
     let whatsappWelcome: {
       enabled: boolean;
       status: 'SENT' | 'QUEUED' | 'FAILED' | 'SKIPPED' | 'NOT_SENT';
@@ -659,20 +801,21 @@ export function createAdmitTenantHandler(deps: HistoricalStayHandlersDeps = {}) 
       reason: string | null;
       canRetry: boolean;
     } = {
-      enabled: data.sendWhatsappWelcome !== false,
+      enabled: whatsappEnabledForAdmission,
       status: 'NOT_SENT',
       outboxId: null,
-      reason:
-        data.sendWhatsappWelcome === false
-          ? 'WhatsApp welcome message was unchecked during admission.'
-          : null,
+      reason: !whatsappEnabledForAdmission
+        ? isBookMigration
+          ? 'WhatsApp alerts are skipped during hostel book migration.'
+          : 'WhatsApp welcome message was unchecked during admission.'
+        : null,
       canRetry: Boolean(result.tenant.phone && !result.tenant.whatsappNotificationOptOutAt),
     };
 
     if (!result.idempotentReplay && (!deps.database || deps.enqueueOutbox || deps.processOutbox)) {
       const baseKey = `tenant-admit:${result.tenant.id}`;
       const waIdempotencyKey = `${baseKey}:wa`;
-      if (data.sendWhatsappWelcome !== false && result.tenant.phone && result.tenant.whatsappNotificationConsent && !result.tenant.whatsappNotificationOptOutAt) {
+      if (whatsappEnabledForAdmission && result.tenant.phone && result.tenant.whatsappNotificationConsent && !result.tenant.whatsappNotificationOptOutAt) {
         let propName = 'Your Hostel';
         let roomLabel = result.bed.bedLabel;
         if (!deps.database) {

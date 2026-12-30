@@ -13,6 +13,7 @@ import { LogbookActivityPage } from '../pages/dashboard/LogbookActivityPage.tsx'
 import { getVisibleMoreMenuItems, MORE_MENU_ITEMS } from '../components/layout/DashboardLayout.tsx';
 import type { AuthRequest, AuthUser } from '../middleware/auth.ts';
 import { resolveIstDateWindow, resolveLogbookEntityUrl } from './logbookActivity.ts';
+import { getTenantsWithExistingBillingCoverage } from './billingEnginePolicy.ts';
 
 delete process.env.DATABASE_URL;
 process.env.SQL_HOST = '127.0.0.1';
@@ -30,7 +31,7 @@ const [
   },
   { createLogbookRouter },
   { createRecordPaymentHandler },
-  { createUpdateTenantHandler },
+  { createAdmitTenantHandler, createUpdateTenantHandler },
   { createRoomAndBedMutationHandlers },
 ] = await Promise.all([
   import('./audit.ts'),
@@ -281,6 +282,11 @@ function createLogbookDb(initial: Partial<DbState>) {
       if (!checkEq(/"idempotency_key"\s*=\s*\$(\d+)/, 'idempotencyKey')) return false;
       if (/"deleted_at"\s+is\s+null/i.test(sqlText) && row.deletedAt != null) return false;
       if (/"actor_user_id"\s+is\s+null/i.test(sqlText) && row.actorUserId != null) return false;
+      const jsonIdemp = /->>'idempotencyKey'\s*=\s*\$(\d+)/i.exec(sqlText);
+      if (jsonIdemp) {
+        const meta = row.metadata as Record<string, unknown> | undefined;
+        if (meta?.idempotencyKey !== params[Number(jsonIdemp[1]) - 1]) return false;
+      }
 
       // Date comparisons
       const gteCreated = /"created_at"\s*>=\s*\$(\d+)/i.exec(sqlText);
@@ -434,7 +440,13 @@ function createLogbookDb(initial: Partial<DbState>) {
               where(cond?: unknown) {
                 const matched = filterRows(targetState[key] ?? [], cond);
                 for (const row of matched) {
-                  Object.assign(row, patch);
+                  for (const [col, val] of Object.entries(patch)) {
+                    if (col === 'invoiceSeq' && val && typeof val === 'object' && 'queryChunks' in val) {
+                      row.invoiceSeq = Number(row.invoiceSeq ?? 0) + 1;
+                    } else {
+                      row[col] = val;
+                    }
+                  }
                 }
                 const p = Promise.resolve(matched.map((r) => ({ ...r })));
                 return Object.assign(p, {
@@ -885,4 +897,171 @@ test('LogbookActivityPage renders Activity & Audit Trail, Daily Shift Log, and f
   assert.match(html, /Activity &amp; Audit Trail/);
   assert.match(html, /Daily Shift &amp; Visitor Log/);
   assert.match(html, /Log Shift Note/);
+});
+
+test('Book Migration (Already Staying) supports PAID_THIS_MONTH, DUE_THIS_MONTH, and START_NEXT_MONTH without double-billing or WhatsApp alerts', async () => {
+  const { db, state } = createLogbookDb({
+    organizations: [{ id: 10, name: 'Sunrise Org', invoiceSeq: 1, gstRatePct: 0, dueDaysAfterInvoice: 5, billingDayDefault: 1 }],
+    properties: [
+      {
+        id: 1,
+        organizationId: 10,
+        name: 'Sunrise PG',
+        recordStatus: 'ACTIVE',
+        deletedAt: null,
+        automationEnabled: true,
+        logbookActivatedAt: new Date('2026-12-01T00:00:00.000Z'),
+        logbookActivatedByUserId: 1,
+      },
+    ],
+    rooms: [{ id: 21, organizationId: 10, propertyId: 1, roomNumber: '101', roomType: 'TRIPLE', isAc: false, attachedBath: true, rentPerBed: 6000 }],
+    beds: [
+      { id: 41, organizationId: 10, propertyId: 1, roomId: 21, bedLabel: 'Bed 1', status: 'VACANT' },
+      { id: 42, organizationId: 10, propertyId: 1, roomId: 21, bedLabel: 'Bed 2', status: 'VACANT' },
+      { id: 43, organizationId: 10, propertyId: 1, roomId: 21, bedLabel: 'Bed 3', status: 'VACANT' },
+    ],
+    tenants: [],
+    invoices: [],
+    payments: [],
+    auditLogs: [],
+  });
+
+  const waCalls: Array<Record<string, unknown>> = [];
+  const admitHandler = createAdmitTenantHandler({
+    database: db,
+    enqueueOutbox: async (payload) => {
+      waCalls.push(payload as unknown as Record<string, unknown>);
+      return 1;
+    },
+    processOutbox: async () => 0 as never,
+  });
+
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => {
+    (req as AuthRequest).user = makeUser({ organizationPropertyIds: [1] });
+    next();
+  });
+  app.post('/api/tenants', admitHandler as never);
+
+  const { server, baseUrl } = await startServer(app);
+  try {
+    // 1. Paid for this month -> PAID OPENING_BALANCE + approved HISTORICAL_IMPORT payment
+    const paidRes = await fetch(`${baseUrl}/api/tenants`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Ravi Kumar',
+        phone: '9876500001',
+        propertyId: 1,
+        bedId: 41,
+        joinDate: '2026-09-01',
+        monthlyRent: 6000,
+        securityDeposit: 5000,
+        admissionType: 'BOOK_MIGRATION',
+        bookBillingOption: 'PAID_THIS_MONTH',
+        sendWhatsappWelcome: false,
+        idempotencyKey: 'book-paid-0001',
+      }),
+    });
+    assert.equal(paidRes.status, 201);
+    const paidJson = (await paidRes.json()) as {
+      tenant: { id: number; status: string };
+      invoice: { periodYear: number; periodMonth: number; source: string; amount: number; paidAmount: number; status: string };
+      payment: { amount: number; source: string; approvalStatus: string };
+      whatsappWelcome: { enabled: boolean };
+    };
+    assert.equal(paidJson.tenant.status, 'ACTIVE');
+    assert.equal(paidJson.invoice.source, 'OPENING_BALANCE');
+    assert.equal(paidJson.invoice.status, 'PAID');
+    assert.equal(paidJson.invoice.amount, 6000);
+    assert.equal(paidJson.invoice.paidAmount, 6000);
+    assert.equal(paidJson.payment.source, 'HISTORICAL_IMPORT');
+    assert.equal(paidJson.payment.approvalStatus, 'APPROVED');
+    assert.equal(paidJson.whatsappWelcome.enabled, false);
+
+    // 2. Due / Pending this month -> single UNPAID OPENING_BALANCE invoice, no WhatsApp blast even if sendWhatsappWelcome=true
+    const dueRes = await fetch(`${baseUrl}/api/tenants`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Kiran Sai',
+        phone: '9876500002',
+        propertyId: 1,
+        bedId: 42,
+        joinDate: '2026-10-01',
+        monthlyRent: 6000,
+        securityDeposit: 5000,
+        admissionType: 'BOOK_MIGRATION',
+        bookBillingOption: 'DUE_THIS_MONTH',
+        pendingAmountThisMonth: 2500,
+        sendWhatsappWelcome: true,
+        idempotencyKey: 'book-due-0001',
+      }),
+    });
+    assert.equal(dueRes.status, 201);
+    const dueJson = (await dueRes.json()) as {
+      tenant: { id: number };
+      invoice: { source: string; amount: number; paidAmount: number; status: string };
+      payment: unknown;
+      whatsappWelcome: { enabled: boolean };
+    };
+    assert.equal(dueJson.invoice.source, 'OPENING_BALANCE');
+    assert.equal(dueJson.invoice.amount, 2500);
+    assert.equal(dueJson.invoice.paidAmount, 0);
+    assert.equal(dueJson.invoice.status, 'UNPAID');
+    assert.equal(dueJson.payment, null);
+    assert.equal(dueJson.whatsappWelcome.enabled, false);
+
+    // 3. Start billing next month -> Bed OCCUPIED, ₹0 settled coverage marker so current month skipped and next month auto-bills
+    const nextRes = await fetch(`${baseUrl}/api/tenants`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Manoj Babu',
+        phone: '9876500003',
+        propertyId: 1,
+        bedId: 43,
+        joinDate: '2026-11-15',
+        monthlyRent: 6000,
+        securityDeposit: 5000,
+        admissionType: 'BOOK_MIGRATION',
+        bookBillingOption: 'START_NEXT_MONTH',
+        sendWhatsappWelcome: false,
+        idempotencyKey: 'book-next-0001',
+      }),
+    });
+    assert.equal(nextRes.status, 201);
+    const nextJson = (await nextRes.json()) as {
+      tenant: { id: number; status: string };
+      invoice: { source: string; amount: number; paidAmount: number; status: string };
+    };
+    assert.equal(nextJson.tenant.status, 'ACTIVE');
+    assert.equal(state.beds.find((b) => b.id === 43)?.status, 'OCCUPIED');
+    assert.equal(nextJson.invoice.source, 'OPENING_BALANCE');
+    assert.equal(nextJson.invoice.amount, 0);
+    assert.equal(nextJson.invoice.status, 'PAID');
+    assert.equal(waCalls.length, 0);
+
+    // Verify billingEnginePolicy covers current month (no double billing) and unlocks next month
+    const curYear = paidJson.invoice.periodYear;
+    const curMonth = paidJson.invoice.periodMonth;
+    const nextMonth = curMonth === 12 ? 1 : curMonth + 1;
+    const nextYear = curMonth === 12 ? curYear + 1 : curYear;
+    const policyInvoices = state.invoices.map((inv) => ({
+      tenantId: Number(inv.tenantId),
+      periodYear: Number(inv.periodYear),
+      periodMonth: Number(inv.periodMonth),
+      source: String(inv.source),
+    }));
+    const curCovered = getTenantsWithExistingBillingCoverage(policyInvoices, curYear, curMonth);
+    assert.equal(curCovered.has(paidJson.tenant.id), true);
+    assert.equal(curCovered.has(dueJson.tenant.id), true);
+    assert.equal(curCovered.has(nextJson.tenant.id), true);
+
+    const nextCovered = getTenantsWithExistingBillingCoverage(policyInvoices, nextYear, nextMonth);
+    assert.equal(nextCovered.size, 0);
+  } finally {
+    await closeServer(server);
+  }
 });

@@ -315,6 +315,8 @@ export const AUDIT_METADATA_ALLOWLIST: Readonly<Record<string, ReadonlySet<strin
     'invoiceId',
     'invoiceStatus',
     'initialPaidAmount',
+    'admissionType',
+    'bookBillingOption',
     'idempotencyKey',
   ]),
   TENANT_UPDATED: new Set(['propertyId', 'changedFields']),

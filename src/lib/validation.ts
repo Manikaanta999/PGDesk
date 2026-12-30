@@ -207,6 +207,10 @@ export const createTenantSchema = z
     joinDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD format'),
     monthlyRent: z.coerce.number().int().min(1000).max(200000),
     securityDeposit: z.coerce.number().int().min(0).max(500000),
+    admissionType: z.enum(['NEW_JOINING', 'BOOK_MIGRATION']).optional().default('NEW_JOINING'),
+    bookBillingOption: z.enum(['PAID_THIS_MONTH', 'DUE_THIS_MONTH', 'START_NEXT_MONTH']).optional(),
+    pendingAmountThisMonth: z.coerce.number().int().min(0).max(500000).optional(),
+    paidAmountThisMonth: z.coerce.number().int().min(0).max(500000).optional(),
     generateJoiningInvoice: z.boolean().default(true),
     sendWhatsappWelcome: z.boolean().default(true),
     enquiryId: z.coerce.number().int().positive().optional().nullable(),
@@ -220,6 +224,21 @@ export const createTenantSchema = z
           code: z.ZodIssueCode.custom,
           message: check.message || 'Invalid ID format',
           path: ['idNumberMasked'],
+        });
+      }
+    }
+    if (val.admissionType === 'BOOK_MIGRATION') {
+      if (!val.bookBillingOption) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Choose how to handle this student’s current month rent.',
+          path: ['bookBillingOption'],
+        });
+      } else if (val.bookBillingOption === 'DUE_THIS_MONTH' && (!val.pendingAmountThisMonth || val.pendingAmountThisMonth < 1)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Enter the pending rent due amount for this month (at least ₹1).',
+          path: ['pendingAmountThisMonth'],
         });
       }
     }
