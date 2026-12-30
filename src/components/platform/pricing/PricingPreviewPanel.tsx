@@ -167,15 +167,15 @@ export function PricingPreviewPanel({
   return (
     <section
       aria-labelledby="pricing-preview-heading"
-      className="space-y-5 rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900"
+      className="pg-card-static space-y-5 p-5"
     >
-      <div className="flex flex-col gap-3 border-b border-slate-200 pb-4 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800">
+      <div className="flex flex-col gap-3 border-b border-slate-200 pb-4 sm:flex-row sm:items-center sm:justify-between dark:border-white/10">
         <div className="space-y-1">
           {onBack && (
             <button
               type="button"
               onClick={onBack}
-              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#065F46] hover:text-teal-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 dark:text-emerald-400"
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#087BFA] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087BFA] dark:text-[#00D9E8]"
             >
               <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Back</span>

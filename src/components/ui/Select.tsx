@@ -1,4 +1,5 @@
 import React, { Children, isValidElement, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Check, ChevronDown } from 'lucide-react';
 
 type SelectValue = string | number;
 
@@ -188,7 +189,7 @@ export function Select({
         disabled={disabled}
         onClick={() => (open ? setOpen(false) : openMenu())}
         onKeyDown={handleTriggerKeyDown}
-        className={`flex min-h-11 w-full items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-3 py-2 text-left text-sm text-slate-800 shadow-sm transition-colors hover:border-emerald-500/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-[#0E1A24] dark:text-slate-100 dark:hover:text-slate-100 dark:focus-visible:text-slate-100 dark:active:text-slate-100 ${className}`}
+        className={`flex min-h-11 w-full items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-3 py-2 text-left text-sm text-slate-900 shadow-2xs transition-colors hover:border-[#087BFA]/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087BFA] disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700/80 dark:bg-[#0B132B] dark:text-slate-100 dark:hover:border-[#00D9E8]/45 dark:focus-visible:text-slate-100 dark:active:text-slate-100 ${className}`}
       >
         <span className="min-w-0 truncate">
           {multiple ? (
@@ -206,14 +207,10 @@ export function Select({
             selectedOption?.label ?? 'Select an option'
           )}
         </span>
-        <svg
+        <ChevronDown
           aria-hidden="true"
-          viewBox="0 0 20 20"
-          fill="none"
           className={`h-4 w-4 shrink-0 text-slate-500 transition-transform duration-150 dark:text-slate-300 ${open ? 'rotate-180' : ''}`}
-        >
-          <path d="m5 7.5 5 5 5-5" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
+        />
       </button>
       <div
         role="listbox"
@@ -222,7 +219,7 @@ export function Select({
         aria-labelledby={ariaProps['aria-labelledby']}
         aria-hidden={!open}
         aria-multiselectable={multiple || undefined}
-        className={`${open ? 'pg-modal-panel absolute left-0 top-full z-50 mt-1.5' : 'hidden'} max-h-64 w-max min-w-full max-w-[90vw] overflow-y-auto rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700 dark:bg-[#0E1A24]`}
+        className={`${open ? 'pg-modal-panel absolute left-0 top-full z-50 mt-1.5' : 'hidden'} max-h-64 w-max min-w-full max-w-[90vw] overflow-y-auto rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700/80 dark:bg-[#0B132B]`}
       >
         {options.map((option, index) => (
           <button
@@ -238,13 +235,11 @@ export function Select({
             onFocus={() => setActiveIndex(index)}
             onClick={() => chooseOption(option)}
             onKeyDown={handleOptionKeyDown}
-            className="flex min-h-10 w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-sm text-slate-700 hover:bg-slate-100 focus-visible:bg-slate-100 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 dark:text-slate-200 dark:hover:bg-slate-800 dark:hover:text-slate-100 dark:focus-visible:bg-slate-800 dark:focus-visible:text-slate-100 dark:active:text-slate-100"
+            className="flex min-h-10 w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-sm text-slate-700 hover:bg-slate-100 focus-visible:bg-slate-100 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 dark:text-slate-200 dark:hover:bg-slate-800/80 dark:hover:text-slate-100 dark:focus-visible:bg-slate-800/80 dark:focus-visible:text-slate-100 dark:active:text-slate-100"
           >
             <span className="truncate">{option.label}</span>
             {selectedValues.includes(option.value) && (
-              <span aria-hidden="true" className="text-sm font-bold text-emerald-600 dark:text-emerald-400">
-                ✓
-              </span>
+              <Check aria-hidden="true" className="h-4 w-4 shrink-0 text-[#087BFA] dark:text-[#00D9E8]" />
             )}
           </button>
         ))}

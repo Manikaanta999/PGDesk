@@ -262,17 +262,17 @@ export function ExpensesPage() {
           <button
             type="button"
             onClick={handleExportCsv}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+            className="pg-btn-secondary min-h-[40px] px-3 py-2 text-xs"
           >
-            <Download className="h-3.5 w-3.5" />
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Export CSV</span>
           </button>
           <button
             type="button"
             onClick={() => setShowAdd(true)}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#065F46] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#064E3B]"
+            className="pg-btn-primary min-h-[40px] px-3.5 py-2 text-xs"
           >
-            <Plus className="h-3.5 w-3.5" />
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Add Expense</span>
           </button>
         </div>
@@ -288,9 +288,9 @@ export function ExpensesPage() {
         )}
         {/* 3 Summary KPI Cards */}
         <div className="grid gap-4 sm:grid-cols-3">
-          <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+          <div className="pg-card-static p-5">
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Rent Collected</p>
-            <p className="mt-1.5 font-mono text-2xl font-bold tabular-nums text-[#065F46] dark:text-emerald-400">
+            <p className="mt-1.5 font-mono text-2xl font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
               {formatINR(summaryTotals.revenue)}
             </p>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
@@ -300,7 +300,7 @@ export function ExpensesPage() {
             </p>
           </div>
 
-          <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+          <div className="pg-card-static p-5">
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Operating Expenses</p>
             <p className="mt-1.5 font-mono text-2xl font-bold tabular-nums text-slate-900 dark:text-white">
               {formatINR(summaryTotals.expenses)}
@@ -310,7 +310,7 @@ export function ExpensesPage() {
             </p>
           </div>
 
-          <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+          <div className="pg-card-static p-5">
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Money Left</p>
             <p
               className={`mt-1.5 font-mono text-2xl font-bold tabular-nums ${
@@ -326,7 +326,7 @@ export function ExpensesPage() {
         </div>
 
         {/* Monthly Income & Expense Summary */}
-        <div id="monthly-pnl" className="scroll-mt-20 rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+        <div id="monthly-pnl" className="pg-card-static scroll-mt-20 overflow-hidden">
           <div className="flex flex-col justify-between gap-2 border-b border-slate-200 px-5 py-4 sm:flex-row sm:items-center dark:border-slate-800">
             <h2 className="font-display text-base font-semibold">{tHeading('heading.sectionMonthlyPnl')}</h2>
             <Select
@@ -650,15 +650,15 @@ export function ExpensesPage() {
               </div>
             </div>
             {submissionError && (
-              <p role="alert" className={`mt-4 text-xs ${submissionUncertain ? 'text-amber-700' : 'text-rose-700'}`}>
+              <p role="alert" className={`mt-4 text-xs ${submissionUncertain ? 'text-amber-700 dark:text-amber-300' : 'text-rose-700 dark:text-rose-300'}`}>
                 {submissionError}
               </p>
             )}
             <div className="mt-6 flex justify-end gap-2">
-              <button type="button" onClick={() => setShowAdd(false)} disabled={saving || submissionUncertain} className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium disabled:opacity-60 dark:border-slate-700">
+              <button type="button" onClick={() => setShowAdd(false)} disabled={saving || submissionUncertain} className="pg-btn-secondary min-h-10 px-4 py-2 text-xs disabled:opacity-60">
                 Cancel
               </button>
-              <button type="submit" disabled={saving} className="rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60">
+              <button type="submit" disabled={saving} className="pg-btn-primary min-h-10 px-4 py-2 text-xs disabled:opacity-60">
                 {saving ? 'Saving...' : submissionUncertain ? 'Retry safely' : 'Save Expense'}
               </button>
             </div>
@@ -672,12 +672,12 @@ export function ExpensesPage() {
           onClose={() => setAdjustingExpense(null)}
           ariaLabelledBy="expense-adjustment-title"
         >
-          <form onSubmit={handleAdjustment} className="w-full max-w-md space-y-4 rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
+          <form onSubmit={handleAdjustment} className="pg-modal-panel max-h-[90vh] w-full max-w-md space-y-4 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B132B]">
             <div>
-              <h3 id="expense-adjustment-title" className="font-display text-lg font-semibold">
+              <h3 id="expense-adjustment-title" className="font-display text-lg font-semibold text-slate-900 dark:text-white">
                 {adjustmentType === 'CORRECTION' ? 'Correct expense' : 'Reverse expense'}
               </h3>
-              <p className="mt-1 text-xs text-slate-500">
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                 Current amount: {formatINR(adjustingExpense.amount)} on {formatDateIN(adjustingExpense.expenseDate)}.
                 Corrections are recorded as history and affect that original month in P&amp;L.
               </p>
@@ -693,11 +693,11 @@ export function ExpensesPage() {
                   value={adjustmentAmount || ''}
                   disabled={adjustmentSaving || adjustmentUncertain}
                   onChange={(event) => setAdjustmentAmount(Number(event.target.value))}
-                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                  className="pg-input mt-1 w-full font-mono text-sm"
                 />
               </label>
             ) : (
-              <p className="rounded-lg bg-rose-50 p-3 text-xs text-rose-800">
+              <p className="rounded-lg bg-rose-50 p-3 text-xs text-rose-800 dark:bg-rose-950/30 dark:text-rose-200">
                 This creates a permanent reversal for the current remaining amount. The original entry will remain visible.
               </p>
             )}
@@ -710,11 +710,11 @@ export function ExpensesPage() {
                 value={adjustmentReason}
                 disabled={adjustmentSaving || adjustmentUncertain}
                 onChange={(event) => setAdjustmentReason(event.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                className="pg-input mt-1 w-full text-sm"
               />
             </label>
             {adjustmentError && (
-              <p role="alert" className={`text-xs ${adjustmentUncertain ? 'text-amber-700' : 'text-rose-700'}`}>
+              <p role="alert" className={`text-xs ${adjustmentUncertain ? 'text-amber-700 dark:text-amber-300' : 'text-rose-700 dark:text-rose-300'}`}>
                 {adjustmentError}
               </p>
             )}
@@ -723,11 +723,11 @@ export function ExpensesPage() {
                 type="button"
                 disabled={adjustmentSaving || adjustmentUncertain}
                 onClick={() => setAdjustingExpense(null)}
-                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium disabled:opacity-60 dark:border-slate-700"
+                className="pg-btn-secondary min-h-10 px-4 py-2 text-xs disabled:opacity-60"
               >
                 Cancel
               </button>
-              <button type="submit" disabled={adjustmentSaving} className="rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white disabled:opacity-60">
+              <button type="submit" disabled={adjustmentSaving} className="pg-btn-primary min-h-10 px-4 py-2 text-xs disabled:opacity-60">
                 {adjustmentSaving ? 'Saving...' : adjustmentUncertain ? 'Retry safely' : adjustmentType === 'CORRECTION' ? 'Save correction' : 'Confirm reversal'}
               </button>
             </div>

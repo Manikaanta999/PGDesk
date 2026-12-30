@@ -1,6 +1,9 @@
 import { Select } from '../../components/ui/Select';
 import { useEffect, useRef, useState } from 'react';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
+import { ErrorRetryCard } from '../../components/ui/ErrorRetryCard';
+import { EmptyState } from '../../components/ui/EmptyState';
+import { PageSkeleton } from '../../components/ui/PageSkeleton';
 import { apiFetch } from '../../lib/api';
 import { formatDateTimeIST, formatTitleCase } from '../../lib/format';
 import { registerRazorpayPaymentFailure } from '../../lib/razorpayCheckout.ts';
@@ -130,7 +133,7 @@ function formatResetMonthIst(iso?: string): string {
   }).format(d)} (IST)`;
 }
 
-const card = 'rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900';
+const card = 'pg-card-static p-5';
 
 export function NotificationBillingPage() {
   const [data, setData] = useState<Data | null>(null);
@@ -262,11 +265,17 @@ export function NotificationBillingPage() {
 
   return <DashboardLayout title="Notification usage & wallet" breadcrumb="Account">
     <div className="space-y-5">
-      {error && <section role="alert" className={card}><p className="text-sm text-red-700">{error}</p><button type="button" onClick={() => setReload((value) => value + 1)} className="mt-3 rounded border px-3 py-2 text-sm">Retry</button></section>}
-      {loading ? <section className={card}><p className="py-8 text-center text-sm text-slate-500">Loading wallet and usage…</p></section> : data && <>
+      {error && (
+        <ErrorRetryCard
+          title="Could not load notification wallet"
+          message={error}
+          onRetry={() => setReload((value) => value + 1)}
+        />
+      )}
+      {loading ? <PageSkeleton variant="cards" rows={3} label="Loading wallet and usage" /> : data && <>
         <section className={card}>
-          <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-lg font-semibold">Notification wallet</h2><p className="text-sm text-slate-500">Rent payments and PGMantra subscription billing are separate from this balance.</p></div><button type="button" onClick={() => setReload((value) => value + 1)} className="rounded border px-3 py-2 text-sm">Refresh</button></div>
-          <div className="mt-4 grid gap-3 sm:grid-cols-3"><div className="rounded-lg bg-slate-50 p-4 dark:bg-slate-800"><p className="text-xs text-slate-500">Available</p><p className="mt-1 text-2xl font-semibold">{money(data.wallet.availableBalancePaise)}</p></div><div className="rounded-lg bg-slate-50 p-4 dark:bg-slate-800"><p className="text-xs text-slate-500">Reserved for in-flight messages</p><p className="mt-1 text-2xl font-semibold">{money(data.wallet.reservedBalancePaise)}</p></div><div className="rounded-lg bg-slate-50 p-4 dark:bg-slate-800"><p className="text-xs text-slate-500">Wallet status</p><p className="mt-1 text-lg font-semibold">{data.wallet.status}</p></div></div>
+          <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white">Notification wallet</h2><p className="text-sm text-slate-500 dark:text-slate-400">Rent payments and PGMantra subscription billing are separate from this balance.</p></div><button type="button" onClick={() => setReload((value) => value + 1)} className="pg-btn-secondary min-h-[38px] px-3 py-1.5 text-sm">Refresh</button></div>
+          <div className="mt-4 grid gap-3 sm:grid-cols-3"><div className="rounded-xl border border-slate-200/80 bg-slate-50 p-4 dark:border-slate-800 dark:bg-[#070E28]"><p className="text-xs text-slate-500 dark:text-slate-400">Available</p><p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-slate-900 dark:text-white">{money(data.wallet.availableBalancePaise)}</p></div><div className="rounded-xl border border-slate-200/80 bg-slate-50 p-4 dark:border-slate-800 dark:bg-[#070E28]"><p className="text-xs text-slate-500 dark:text-slate-400">Reserved for in-flight messages</p><p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-slate-900 dark:text-white">{money(data.wallet.reservedBalancePaise)}</p></div><div className="rounded-xl border border-slate-200/80 bg-slate-50 p-4 dark:border-slate-800 dark:bg-[#070E28]"><p className="text-xs text-slate-500 dark:text-slate-400">Wallet status</p><p className="mt-1 font-mono text-lg font-semibold text-slate-900 dark:text-white">{data.wallet.status}</p></div></div>
           {(data.freeQuotaExhausted || data.whatsappBilling?.freeQuotaExhausted) && (data.rechargeRequired || data.whatsappBilling?.rechargeRequired || BigInt(data.wallet.availableBalancePaise) <= 0n) ? (
             <div role="alert" className="mt-4 rounded-xl border border-rose-300 bg-rose-50 p-3.5 text-sm text-rose-900 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200">
               <p className="font-semibold">Your 150 monthly free WhatsApp messages limit is over.</p>
@@ -274,22 +283,22 @@ export function NotificationBillingPage() {
                 Recharge your notification wallet with Razorpay below to send WhatsApp rent reminders, payment receipts, and tenant alerts immediately, or wait until your monthly quota resets on {formatResetMonthIst(data.freeQuotaResetsAt ?? data.free_quota_resets_at)}.
               </p>
             </div>
-          ) : data.wallet.isLowBalance && <p role="status" className="mt-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">Your available balance is at or below the low-balance threshold ({money(data.wallet.lowBalanceThresholdPaise)}). Once your 150 monthly free messages finish, WhatsApp alerts may pause without sufficient balance.</p>}
-          <div className="mt-4 flex flex-wrap items-end gap-3"><label className="grid gap-1 text-sm font-medium">Recharge amount (INR)<input inputMode="decimal" value={rechargeAmount} onChange={event=>{setRechargeAmount(event.target.value);rechargeKey.current=null;}} className="min-h-11 rounded border px-3 dark:bg-slate-950" /></label><button type="button" disabled={recharging} onClick={()=>void startRecharge()} className="min-h-11 rounded-lg bg-[#065F46] px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{recharging?'Preparing checkout…':'Recharge with Razorpay'}</button></div>
-          {rechargeError&&<p role="alert" className="mt-3 text-sm text-red-700">{rechargeError}</p>}
+          ) : data.wallet.isLowBalance && <p role="status" className="mt-4 rounded-xl bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">Your available balance is at or below the low-balance threshold ({money(data.wallet.lowBalanceThresholdPaise)}). Once your 150 monthly free messages finish, WhatsApp alerts may pause without sufficient balance.</p>}
+          <div className="mt-4 flex flex-wrap items-end gap-3"><label className="grid gap-1 text-sm font-medium text-slate-700 dark:text-slate-200">Recharge amount (INR)<input inputMode="decimal" value={rechargeAmount} onChange={event=>{setRechargeAmount(event.target.value);rechargeKey.current=null;}} className="min-h-11 rounded-xl border border-slate-200 bg-white px-3 dark:border-slate-700 dark:bg-[#070E28]" /></label><button type="button" disabled={recharging} onClick={()=>void startRecharge()} className="pg-btn-primary min-h-11 px-4 py-2 text-sm">{recharging?'Preparing checkout…':'Recharge with Razorpay'}</button></div>
+          {rechargeError&&<p role="alert" className="mt-3 text-sm text-red-700 dark:text-red-400">{rechargeError}</p>}
         </section>
 
         {data.whatsappBilling && (
           <section className={card} aria-labelledby="whatsapp-route-title">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <h2 id="whatsapp-route-title" className="text-lg font-semibold">WhatsApp sending route &amp; allowance</h2>
-                <p className="mt-1 text-sm text-slate-500">{data.whatsappBilling.breakdown.explanation}</p>
+                <h2 id="whatsapp-route-title" className="font-display text-lg font-semibold text-slate-900 dark:text-white">WhatsApp sending route &amp; allowance</h2>
+                <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">{data.whatsappBilling.breakdown.explanation}</p>
               </div>
               <span className={`rounded-full px-3 py-1 text-xs font-semibold ${
                 data.whatsappBilling.sendingRoute === 'PLATFORM_FALLBACK'
-                  ? 'bg-emerald-100 text-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-200'
-                  : 'bg-rose-100 text-rose-900 dark:bg-rose-950/60 dark:text-rose-200'
+                  ? 'bg-emerald-500/15 text-emerald-800 dark:text-emerald-300'
+                  : 'bg-rose-500/15 text-rose-800 dark:text-rose-300'
               }`}>
                 {data.whatsappBilling.sendingRoute === 'PLATFORM_FALLBACK'
                   ? 'PGMantra Central WhatsApp Active'
@@ -297,41 +306,41 @@ export function NotificationBillingPage() {
               </span>
             </div>
             <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-              <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800">
-                <p className="text-xs text-slate-500">Sender mode</p>
-                <p className="mt-1 font-semibold">
+              <div className="rounded-xl border border-slate-200/80 bg-slate-50 p-3 dark:border-slate-800 dark:bg-[#070E28]">
+                <p className="text-xs text-slate-500 dark:text-slate-400">Sender mode</p>
+                <p className="mt-1 font-semibold text-slate-900 dark:text-white">
                   {data.whatsappBilling.sendingRoute === 'PLATFORM_FALLBACK'
                     ? 'PGMantra Central Sender'
                     : 'Not configured'}
                 </p>
               </div>
-              <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800">
-                <p className="text-xs text-slate-500">Monthly free allowance</p>
-                <p className="mt-1 font-semibold">
+              <div className="rounded-xl border border-slate-200/80 bg-slate-50 p-3 dark:border-slate-800 dark:bg-[#070E28]">
+                <p className="text-xs text-slate-500 dark:text-slate-400">Monthly free allowance</p>
+                <p className="mt-1 font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
                   {data.whatsappBilling.breakdown.freeAllowance} / month
                 </p>
-                <p className="mt-0.5 text-[11px] text-slate-500">
+                <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
                   Resets {formatResetMonthIst(data.freeQuotaResetsAt ?? data.free_quota_resets_at)}
                 </p>
               </div>
-              <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800">
-                <p className="text-xs text-slate-500">Used / remaining (this month)</p>
-                <p className="mt-1 font-semibold">
+              <div className="rounded-xl border border-slate-200/80 bg-slate-50 p-3 dark:border-slate-800 dark:bg-[#070E28]">
+                <p className="text-xs text-slate-500 dark:text-slate-400">Used / remaining (this month)</p>
+                <p className="mt-1 font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
                   {data.free_messages_used ?? data.whatsappBilling.breakdown.messagesUsed} / {data.free_messages_remaining ?? data.whatsappBilling.breakdown.remainingFreeMessages}
                 </p>
               </div>
-              <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800">
-                <p className="text-xs text-slate-500">Meta Utility rate</p>
-                <p className="mt-1 font-semibold">{money(data.whatsappBilling.breakdown.metaUnitCostPaise)}</p>
+              <div className="rounded-xl border border-slate-200/80 bg-slate-50 p-3 dark:border-slate-800 dark:bg-[#070E28]">
+                <p className="text-xs text-slate-500 dark:text-slate-400">Meta Utility rate</p>
+                <p className="mt-1 font-mono font-semibold tabular-nums text-slate-900 dark:text-white">{money(data.whatsappBilling.breakdown.metaUnitCostPaise)}</p>
               </div>
-              <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800">
-                <p className="text-xs text-slate-500">PGMantra margin</p>
-                <p className="mt-1 font-semibold">{money(data.whatsappBilling.breakdown.serviceMarginUnitPaise)}</p>
+              <div className="rounded-xl border border-slate-200/80 bg-slate-50 p-3 dark:border-slate-800 dark:bg-[#070E28]">
+                <p className="text-xs text-slate-500 dark:text-slate-400">PGMantra margin</p>
+                <p className="mt-1 font-mono font-semibold tabular-nums text-slate-900 dark:text-white">{money(data.whatsappBilling.breakdown.serviceMarginUnitPaise)}</p>
               </div>
             </div>
-            <p className="mt-3 text-xs text-slate-500">{data.whatsappBilling.metaAllowanceFact}</p>
+            <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">{data.whatsappBilling.metaAllowanceFact}</p>
             {data.emailPolicy && (
-              <p className="mt-2 text-xs text-slate-500">
+              <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
                 <strong>Email Policy (Resend):</strong> {data.emailPolicy.scopeNote}
               </p>
             )}
@@ -339,46 +348,46 @@ export function NotificationBillingPage() {
         )}
 
         <section className={card} aria-labelledby="reminder-estimate-title">
-          <h2 id="reminder-estimate-title" className="text-lg font-semibold">Estimate notification cost</h2>
-          <p className="mt-1 text-sm text-slate-500">Rent reminders, payment receipts, tenant alerts, and operational notices run centrally through PGMantra&apos;s WhatsApp sender. Every account includes 150 free WhatsApp messages every calendar month (resets on the 1st, IST); afterwards, extra messages in the same month debit your notification wallet. Email (Resend) is reserved strictly for authentication OTPs, invitations, password resets, and security alerts at ₹0.00.</p>
+          <h2 id="reminder-estimate-title" className="font-display text-lg font-semibold text-slate-900 dark:text-white">Estimate notification cost</h2>
+          <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Rent reminders, payment receipts, tenant alerts, and operational notices run centrally through PGMantra&apos;s WhatsApp sender. Every account includes 150 free WhatsApp messages every calendar month (resets on the 1st, IST); afterwards, extra messages in the same month debit your notification wallet. Email (Resend) is reserved strictly for authentication OTPs, invitations, password resets, and security alerts at ₹0.00.</p>
           <div className="mt-4 grid gap-3 sm:grid-cols-4">
-            <label className="grid gap-1 text-sm font-medium">Delivery channel<Select value={channel} onChange={(event) => { const nextChannel = event.target.value as 'EMAIL' | 'WHATSAPP'; setChannel(nextChannel); setMessageCategory(nextChannel === 'EMAIL' ? 'AUTH_OTP' : 'RENT_DUE_REMINDER'); setEstimate(null); setEstimateNotice(null); }} className="min-h-11 rounded border px-3 dark:bg-slate-950"><option value="WHATSAPP">WhatsApp</option><option value="EMAIL">Email (Auth &amp; Invitations only)</option></Select></label>
-            <label className="grid gap-1 text-sm font-medium">Notification category<Select value={messageCategory} onChange={(event) => { setMessageCategory(event.target.value); setEstimate(null); setEstimateNotice(null); }} className="min-h-11 rounded border px-3 dark:bg-slate-950">{channel === 'WHATSAPP' ? (<><option value="RENT_DUE_REMINDER">Rent Due Reminder</option><option value="RENT_OVERDUE_REMINDER">Rent Overdue Reminder</option><option value="PAYMENT_CONFIRMATION">Payment Confirmation (Free)</option><option value="TENANT_ADMISSION">Tenant Admission (Free)</option><option value="COMPLAINT_STATUS">Complaint Status (Free)</option><option value="INFORMATIONAL">Informational / Notice (Free)</option><option value="SEASONAL">Seasonal / Festival (Free)</option></>) : (<><option value="AUTH_OTP">Authentication OTP (Free)</option><option value="PASSWORD_RESET">Password Reset (Free)</option><option value="OWNER_INVITATION">Owner / Manager Invitation (Free)</option><option value="TENANT_INVITATION">Tenant Invitation (Free)</option></>)}</Select></label>
-            <label className="grid gap-1 text-sm font-medium">Number of messages<input type="number" min="1" max="10000" step="1" inputMode="numeric" value={quantity} onChange={(event) => { setQuantity(event.target.value); setEstimate(null); setEstimateNotice(null); }} className="min-h-11 rounded border px-3 dark:bg-slate-950" /></label>
-            <button type="button" disabled={estimating || !/^[1-9]\d{0,4}$/.test(quantity) || Number(quantity) > 10000} onClick={() => void requestEstimate()} className="self-end min-h-11 rounded-lg bg-[#065F46] px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{estimating ? 'Calculating…' : 'Estimate cost'}</button>
+            <label className="grid gap-1 text-sm font-medium text-slate-700 dark:text-slate-200">Delivery channel<Select value={channel} onChange={(event) => { const nextChannel = event.target.value as 'EMAIL' | 'WHATSAPP'; setChannel(nextChannel); setMessageCategory(nextChannel === 'EMAIL' ? 'AUTH_OTP' : 'RENT_DUE_REMINDER'); setEstimate(null); setEstimateNotice(null); }} className="min-h-11 rounded-xl border border-slate-200 px-3 dark:border-slate-700 dark:bg-[#070E28]"><option value="WHATSAPP">WhatsApp</option><option value="EMAIL">Email (Auth &amp; Invitations only)</option></Select></label>
+            <label className="grid gap-1 text-sm font-medium text-slate-700 dark:text-slate-200">Notification category<Select value={messageCategory} onChange={(event) => { setMessageCategory(event.target.value); setEstimate(null); setEstimateNotice(null); }} className="min-h-11 rounded-xl border border-slate-200 px-3 dark:border-slate-700 dark:bg-[#070E28]">{channel === 'WHATSAPP' ? (<><option value="RENT_DUE_REMINDER">Rent Due Reminder</option><option value="RENT_OVERDUE_REMINDER">Rent Overdue Reminder</option><option value="PAYMENT_CONFIRMATION">Payment Confirmation (Free)</option><option value="TENANT_ADMISSION">Tenant Admission (Free)</option><option value="COMPLAINT_STATUS">Complaint Status (Free)</option><option value="INFORMATIONAL">Informational / Notice (Free)</option><option value="SEASONAL">Seasonal / Festival (Free)</option></>) : (<><option value="AUTH_OTP">Authentication OTP (Free)</option><option value="PASSWORD_RESET">Password Reset (Free)</option><option value="OWNER_INVITATION">Owner / Manager Invitation (Free)</option><option value="TENANT_INVITATION">Tenant Invitation (Free)</option></>)}</Select></label>
+            <label className="grid gap-1 text-sm font-medium text-slate-700 dark:text-slate-200">Number of messages<input type="number" min="1" max="10000" step="1" inputMode="numeric" value={quantity} onChange={(event) => { setQuantity(event.target.value); setEstimate(null); setEstimateNotice(null); }} className="min-h-11 rounded-xl border border-slate-200 bg-white px-3 dark:border-slate-700 dark:bg-[#070E28]" /></label>
+            <button type="button" disabled={estimating || !/^[1-9]\d{0,4}$/.test(quantity) || Number(quantity) > 10000} onClick={() => void requestEstimate()} className="pg-btn-primary self-end min-h-11 px-4 py-2 text-sm">{estimating ? 'Calculating…' : 'Estimate cost'}</button>
           </div>
           {estimateNotice && (
-            <div role="status" className={`mt-4 rounded-lg border p-4 text-sm ${estimateNotice.kind === 'FALLBACK' ? 'border-amber-200 bg-amber-50 text-amber-950 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-100' : 'border-rose-200 bg-rose-50 text-rose-900 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-200'}`}>
+            <div role="status" className={`mt-4 rounded-xl border p-4 text-sm ${estimateNotice.kind === 'FALLBACK' ? 'border-amber-200 bg-amber-50 text-amber-950 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-100' : 'border-rose-200 bg-rose-50 text-rose-900 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-200'}`}>
               <p className="font-semibold">
                 {estimateNotice.kind === 'FALLBACK' ? `Indicative Estimate: ₹${estimateNotice.estimatedRupees}` : 'Estimate Notice'}
               </p>
               <p className="mt-1 text-xs leading-relaxed">{estimateNotice.message}</p>
             </div>
           )}
-          {estimate && <div role="status" className={`mt-4 rounded-lg p-4 text-sm ${estimate.canProceed ? 'bg-emerald-50 text-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-100' : 'bg-amber-50 text-amber-900 dark:bg-amber-950/40 dark:text-amber-100'}`}>
+          {estimate && <div role="status" className={`mt-4 rounded-xl p-4 text-sm ${estimate.canProceed ? 'bg-emerald-50 text-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-100' : 'bg-amber-50 text-amber-900 dark:bg-amber-950/40 dark:text-amber-100'}`}>
             <p>You’re estimating {estimate.quantity} {estimate.messageCategory.replaceAll('_', ' ').toLowerCase()} message(s) by {estimate.channel === 'EMAIL' ? 'email' : 'WhatsApp'}.</p>
             {estimate.breakdown && (
-              <div className="mt-3 grid gap-2 rounded-lg border border-black/10 bg-white/70 p-3 text-xs sm:grid-cols-4 dark:border-white/10 dark:bg-slate-900/60">
-                <div><span className="text-slate-500">Route:</span> <strong>{estimate.breakdown.sendingRoute}</strong></div>
-                <div><span className="text-slate-500">Meta billed to:</span> <strong>{estimate.breakdown.metaBillingOwner}</strong></div>
-                <div><span className="text-slate-500">Free allowance / remaining:</span> <strong>{estimate.breakdown.freeAllowance} / {estimate.breakdown.remainingFreeMessages}</strong></div>
-                <div><span className="text-slate-500">Used / Paid count:</span> <strong>{estimate.breakdown.messagesUsed} / {estimate.breakdown.paidMessages}</strong></div>
-                <div><span className="text-slate-500">Meta cost:</span> <strong>{money(estimate.breakdown.metaCostPaise)}</strong></div>
-                <div><span className="text-slate-500">PGMantra margin:</span> <strong>{money(estimate.breakdown.serviceMarginPaise)}</strong></div>
-                <div><span className="text-slate-500">Wallet charge:</span> <strong>{money(estimate.breakdown.totalWalletChargePaise)}</strong></div>
+              <div className="mt-3 grid gap-2 rounded-xl border border-black/10 bg-white/80 p-3 text-xs sm:grid-cols-4 dark:border-white/10 dark:bg-[#070E28]">
+                <div><span className="text-slate-500 dark:text-slate-400">Route:</span> <strong>{estimate.breakdown.sendingRoute}</strong></div>
+                <div><span className="text-slate-500 dark:text-slate-400">Meta billed to:</span> <strong>{estimate.breakdown.metaBillingOwner}</strong></div>
+                <div><span className="text-slate-500 dark:text-slate-400">Free allowance / remaining:</span> <strong className="font-mono">{estimate.breakdown.freeAllowance} / {estimate.breakdown.remainingFreeMessages}</strong></div>
+                <div><span className="text-slate-500 dark:text-slate-400">Used / Paid count:</span> <strong className="font-mono">{estimate.breakdown.messagesUsed} / {estimate.breakdown.paidMessages}</strong></div>
+                <div><span className="text-slate-500 dark:text-slate-400">Meta cost:</span> <strong className="font-mono">{money(estimate.breakdown.metaCostPaise)}</strong></div>
+                <div><span className="text-slate-500 dark:text-slate-400">PGMantra margin:</span> <strong className="font-mono">{money(estimate.breakdown.serviceMarginPaise)}</strong></div>
+                <div><span className="text-slate-500 dark:text-slate-400">Wallet charge:</span> <strong className="font-mono">{money(estimate.breakdown.totalWalletChargePaise)}</strong></div>
               </div>
             )}
             {estimate.includedQuantity > 0 && <p className="mt-2">{estimate.includedQuantity} covered by your 150 monthly free WhatsApp messages allowance or platform funding.</p>}
-            <dl className="mt-3 grid gap-1 sm:grid-cols-3"><dt>Estimated wallet deduction</dt><dd className="font-semibold">{money(estimate.estimatedWalletDeductionPaise)}</dd><dt>Available balance</dt><dd>{money(estimate.availableBalancePaise)}</dd><dt>Estimated remaining</dt><dd className="font-semibold">{money(estimate.remainingAfterPaise)}</dd></dl>
+            <dl className="mt-3 grid gap-1 sm:grid-cols-3"><dt>Estimated wallet deduction</dt><dd className="font-mono font-semibold">{money(estimate.estimatedWalletDeductionPaise)}</dd><dt>Available balance</dt><dd className="font-mono">{money(estimate.availableBalancePaise)}</dd><dt>Estimated remaining</dt><dd className="font-mono font-semibold">{money(estimate.remainingAfterPaise)}</dd></dl>
             <p className="mt-2">{!estimate.subscriptionAccessAllowed && BigInt(estimate.estimatedWalletDeductionPaise) > 0n ? 'A paid subscription or active grace period is required for chargeable external reminders.' : estimate.canProceed ? 'The current estimate fits the available monthly free quota and wallet balance.' : 'Your 150 monthly free WhatsApp messages limit is over or the current estimate exceeds your available wallet balance. Recharge your wallet to proceed.'} Campaign sending is not available from this preview.</p>
           </div>}
         </section>
 
         <section className={card} aria-labelledby="campaign-preview-title">
-          <h2 id="campaign-preview-title" className="text-lg font-semibold">Send eligible WhatsApp rent reminders</h2>
-          <p className="mt-1 text-sm text-slate-500">Preview opted-in WhatsApp recipients and exact free-allowance / wallet cost before queuing.</p>
-          <button type="button" disabled={campaignBusy} onClick={()=>void previewCampaign()} className="mt-4 min-h-11 rounded-lg border px-4 py-2 text-sm font-semibold disabled:opacity-50">{campaignBusy?'Preparing…':'Preview WhatsApp recipients and cost'}</button>
-          {campaignPreview&&<div className="mt-4 space-y-3"><div className="grid gap-2 rounded-lg bg-slate-50 p-4 text-sm sm:grid-cols-4"><p>Recipients: <strong>{campaignPreview.campaign.recipientCount}</strong></p><p>Included: <strong>{campaignPreview.campaign.includedCount}</strong></p><p>Wallet charge: <strong>{money(campaignPreview.campaign.customerChargePaise)}</strong></p><p>After confirmation: <strong>{money(campaignPreview.campaign.projectedRemainingPaise)}</strong></p></div><p className="text-xs text-slate-500">Quote expires {formatDateTimeIST(campaignPreview.campaign.quoteExpiresAt)}. Provider cost estimate: {money(campaignPreview.campaign.providerCostPaise)}.</p><div className="max-h-64 overflow-auto rounded border"><table className="w-full text-left text-sm"><thead><tr className="border-b text-xs text-slate-500"><th className="p-2">Tenant</th><th className="p-2">Invoice</th><th className="p-2">Due balance</th><th className="p-2">Channel</th></tr></thead><tbody>{campaignPreview.recipients.map(recipient=><tr key={`${recipient.tenantId}:${recipient.invoiceId}`} className="border-b"><td className="p-2">{formatTitleCase(recipient.tenantName)}</td><td className="p-2">{recipient.invoiceNumber}</td><td className="p-2">{rentMoney(recipient.balanceDue)}</td><td className="p-2">{recipient.channel}</td></tr>)}</tbody></table></div>{campaignConfirmed?<p role="status" className="rounded bg-emerald-50 p-3 text-sm text-emerald-900">Campaign confirmed and dispatched. {campaignDispatchNote ?? 'Check recipient delivery status below.'}</p>:<button type="button" disabled={campaignBusy||new Date(campaignPreview.campaign.quoteExpiresAt).getTime()<=Date.now()} onClick={()=>void confirmCampaign()} className="min-h-11 rounded-lg bg-rose-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{campaignBusy?'Confirming…':`Confirm and send ${campaignPreview.campaign.recipientCount} reminders`}</button>}</div>}
+          <h2 id="campaign-preview-title" className="font-display text-lg font-semibold text-slate-900 dark:text-white">Send eligible WhatsApp rent reminders</h2>
+          <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Preview opted-in WhatsApp recipients and exact free-allowance / wallet cost before queuing.</p>
+          <button type="button" disabled={campaignBusy} onClick={()=>void previewCampaign()} className="pg-btn-secondary mt-4 min-h-11 px-4 py-2 text-sm">{campaignBusy?'Preparing…':'Preview WhatsApp recipients and cost'}</button>
+          {campaignPreview&&<div className="mt-4 space-y-3"><div className="grid gap-2 rounded-xl border border-slate-200/80 bg-slate-50 p-4 text-sm sm:grid-cols-4 dark:border-slate-800 dark:bg-[#070E28]"><p>Recipients: <strong className="font-mono">{campaignPreview.campaign.recipientCount}</strong></p><p>Included: <strong className="font-mono">{campaignPreview.campaign.includedCount}</strong></p><p>Wallet charge: <strong className="font-mono">{money(campaignPreview.campaign.customerChargePaise)}</strong></p><p>After confirmation: <strong className="font-mono">{money(campaignPreview.campaign.projectedRemainingPaise)}</strong></p></div><p className="text-xs text-slate-500 dark:text-slate-400">Quote expires {formatDateTimeIST(campaignPreview.campaign.quoteExpiresAt)}. Provider cost estimate: {money(campaignPreview.campaign.providerCostPaise)}.</p><div className="max-h-64 overflow-auto rounded-xl border border-slate-200 dark:border-slate-800"><table className="w-full text-left text-sm"><thead><tr className="border-b border-slate-200 bg-slate-50/80 text-xs text-slate-500 dark:border-slate-800 dark:bg-[#070E28]"><th className="p-2.5">Tenant</th><th className="p-2.5">Invoice</th><th className="p-2.5">Due balance</th><th className="p-2.5">Channel</th></tr></thead><tbody>{campaignPreview.recipients.map(recipient=><tr key={`${recipient.tenantId}:${recipient.invoiceId}`} className="border-b border-slate-100 dark:border-slate-800"><td className="p-2.5">{formatTitleCase(recipient.tenantName)}</td><td className="p-2.5 font-mono text-xs">{recipient.invoiceNumber}</td><td className="p-2.5 font-mono tabular-nums">{rentMoney(recipient.balanceDue)}</td><td className="p-2.5">{recipient.channel}</td></tr>)}</tbody></table></div>{campaignConfirmed?<p role="status" className="rounded-xl bg-emerald-50 p-3 text-sm text-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200">Campaign confirmed and dispatched. {campaignDispatchNote ?? 'Check recipient delivery status below.'}</p>:<button type="button" disabled={campaignBusy||new Date(campaignPreview.campaign.quoteExpiresAt).getTime()<=Date.now()} onClick={()=>void confirmCampaign()} className="min-h-11 rounded-xl bg-rose-600 px-4 py-2 text-sm font-semibold text-white hover:bg-rose-700 disabled:opacity-50">{campaignBusy?'Confirming…':`Confirm and send ${campaignPreview.campaign.recipientCount} reminders`}</button>}</div>}
         </section>
 
         <section className={card} aria-labelledby="campaign-history-title">
@@ -426,7 +435,12 @@ export function NotificationBillingPage() {
                 ))}
                 {!campaigns.length && (
                   <tr>
-                    <td colSpan={8} className="p-6 text-center text-slate-500">No campaigns have been confirmed.</td>
+                    <td colSpan={8} className="p-6">
+                      <EmptyState
+                        title="No campaigns confirmed"
+                        description="Bulk WhatsApp campaigns you preview and confirm will appear here."
+                      />
+                    </td>
                   </tr>
                 )}
               </tbody>
@@ -539,8 +553,138 @@ export function NotificationBillingPage() {
           </section>
         )}
 
-        <section className={card}><h2 className="text-lg font-semibold">Wallet transactions</h2><div className="mt-3 overflow-x-auto"><table className="w-full min-w-[700px] text-left text-sm"><thead><tr className="border-b text-xs text-slate-500"><th className="p-2">Date</th><th className="p-2">Type</th><th className="p-2">Direction</th><th className="p-2">Amount</th><th className="p-2">Wallet balance after</th><th className="p-2">Reason/reference</th></tr></thead><tbody>{data.transactions.map((row) => <tr key={row.id} className="border-b dark:border-slate-800"><td className="p-2">{formatDateTimeIST(row.createdAt)}</td><td className="p-2">{row.transactionType.replaceAll('_', ' ')}</td><td className="p-2">{row.direction}</td><td className="p-2">{money(row.amountPaise)}</td><td className="p-2">{money(row.balanceAfterPaise)}</td><td className="p-2">{row.reason}{row.usageLedgerId ? ` · Usage #${row.usageLedgerId}` : ''}</td></tr>)}{!data.transactions.length && <tr><td colSpan={6} className="p-8 text-center text-slate-500">No wallet transactions yet.</td></tr>}</tbody></table></div></section>
-        <section className={card}><h2 className="text-lg font-semibold">Recharge history</h2><div className="mt-3 overflow-x-auto"><table className="w-full min-w-[700px] text-left text-sm"><thead><tr className="border-b text-xs text-slate-500"><th className="p-2">Date</th><th className="p-2">Order</th><th className="p-2">Amount</th><th className="p-2">Status</th><th className="p-2">Wallet reference</th><th className="p-2">Action</th></tr></thead><tbody>{recharges.map(row=><tr key={row.id} className="border-b dark:border-slate-800"><td className="p-2">{formatDateTimeIST(row.createdAt)}</td><td className="p-2">{row.merchantOrderId}</td><td className="p-2">{money(row.amountPaise)}</td><td className="p-2">{row.status.replaceAll('_',' ')}</td><td className="p-2">{row.walletTransactionId?`Transaction #${row.walletTransactionId}`:'—'}</td><td className="p-2">{['INITIATION_UNKNOWN','PENDING','REFUND_UNKNOWN'].includes(row.status)&&<button type="button" onClick={()=>void reconcileRecharge(row.id)} className="rounded border px-3 py-1.5 text-xs">Check status</button>}</td></tr>)}{!recharges.length&&<tr><td colSpan={6} className="p-6 text-center text-slate-500">No recharge orders yet.</td></tr>}</tbody></table></div></section>
+        <section className={card}>
+          <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white">Wallet transactions</h2>
+          <div className="mt-3 space-y-2.5 md:hidden">
+            {data.transactions.length === 0 ? (
+              <EmptyState title="No wallet transactions yet" description="Recharges and per-message deductions will appear here." />
+            ) : (
+              data.transactions.map((row) => (
+                <div
+                  key={row.id}
+                  className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5 text-sm dark:border-white/10 dark:bg-[#070E28]"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="font-medium text-slate-900 dark:text-white">{row.transactionType.replaceAll('_', ' ')}</p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">{formatDateTimeIST(row.createdAt)}</p>
+                    </div>
+                    <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
+                      {row.direction} {money(row.amountPaise)}
+                    </span>
+                  </div>
+                  <div className="mt-2 flex items-center justify-between text-xs text-slate-600 dark:text-slate-300">
+                    <span>{row.reason}{row.usageLedgerId ? ` · Usage #${row.usageLedgerId}` : ''}</span>
+                    <span className="font-mono tabular-nums">Bal: {money(row.balanceAfterPaise)}</span>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+          <div className="mt-3 hidden overflow-x-auto md:block">
+            <table className="w-full min-w-[700px] text-left text-sm">
+              <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500 dark:bg-[#070E28] dark:text-slate-400">
+                <tr className="border-b border-slate-200 dark:border-white/10">
+                  <th className="p-2.5 font-medium">Date</th>
+                  <th className="p-2.5 font-medium">Type</th>
+                  <th className="p-2.5 font-medium">Direction</th>
+                  <th className="p-2.5 font-medium">Amount</th>
+                  <th className="p-2.5 font-medium">Wallet balance after</th>
+                  <th className="p-2.5 font-medium">Reason/reference</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-white/5">
+                {data.transactions.map((row) => (
+                  <tr key={row.id} className="hover:bg-slate-50/70 dark:hover:bg-white/[0.03]">
+                    <td className="p-2.5 text-slate-600 dark:text-slate-300">{formatDateTimeIST(row.createdAt)}</td>
+                    <td className="p-2.5 font-medium text-slate-900 dark:text-white">{row.transactionType.replaceAll('_', ' ')}</td>
+                    <td className="p-2.5 text-slate-600 dark:text-slate-300">{row.direction}</td>
+                    <td className="p-2.5 font-mono tabular-nums font-medium text-slate-900 dark:text-white">{money(row.amountPaise)}</td>
+                    <td className="p-2.5 font-mono tabular-nums text-slate-600 dark:text-slate-300">{money(row.balanceAfterPaise)}</td>
+                    <td className="p-2.5 text-slate-600 dark:text-slate-300">{row.reason}{row.usageLedgerId ? ` · Usage #${row.usageLedgerId}` : ''}</td>
+                  </tr>
+                ))}
+                {!data.transactions.length && (
+                  <tr>
+                    <td colSpan={6} className="p-6">
+                      <EmptyState title="No wallet transactions yet" description="Recharges and per-message deductions will appear here." />
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+        <section className={card}>
+          <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white">Recharge history</h2>
+          <div className="mt-3 space-y-2.5 md:hidden">
+            {recharges.length === 0 ? (
+              <EmptyState title="No recharge orders yet" description="Completed or pending wallet recharges will appear here." />
+            ) : (
+              recharges.map((row) => (
+                <div
+                  key={row.id}
+                  className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5 text-sm dark:border-white/10 dark:bg-[#070E28]"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="font-mono text-xs font-semibold text-slate-900 dark:text-white">{row.merchantOrderId}</p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">{formatDateTimeIST(row.createdAt)}</p>
+                    </div>
+                    <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-white">{money(row.amountPaise)}</span>
+                  </div>
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300">
+                    <span>{row.status.replaceAll('_', ' ')} · {row.walletTransactionId ? `Transaction #${row.walletTransactionId}` : '—'}</span>
+                    {['INITIATION_UNKNOWN', 'PENDING', 'REFUND_UNKNOWN'].includes(row.status) && (
+                      <button type="button" onClick={() => void reconcileRecharge(row.id)} className="pg-btn-secondary px-2.5 py-1 text-xs">
+                        Check status
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+          <div className="mt-3 hidden overflow-x-auto md:block">
+            <table className="w-full min-w-[700px] text-left text-sm">
+              <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500 dark:bg-[#070E28] dark:text-slate-400">
+                <tr className="border-b border-slate-200 dark:border-white/10">
+                  <th className="p-2.5 font-medium">Date</th>
+                  <th className="p-2.5 font-medium">Order</th>
+                  <th className="p-2.5 font-medium">Amount</th>
+                  <th className="p-2.5 font-medium">Status</th>
+                  <th className="p-2.5 font-medium">Wallet reference</th>
+                  <th className="p-2.5 font-medium">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-white/5">
+                {recharges.map((row) => (
+                  <tr key={row.id} className="hover:bg-slate-50/70 dark:hover:bg-white/[0.03]">
+                    <td className="p-2.5 text-slate-600 dark:text-slate-300">{formatDateTimeIST(row.createdAt)}</td>
+                    <td className="p-2.5 font-mono text-xs text-slate-900 dark:text-white">{row.merchantOrderId}</td>
+                    <td className="p-2.5 font-mono tabular-nums font-medium text-slate-900 dark:text-white">{money(row.amountPaise)}</td>
+                    <td className="p-2.5 text-slate-600 dark:text-slate-300">{row.status.replaceAll('_', ' ')}</td>
+                    <td className="p-2.5 text-slate-600 dark:text-slate-300">{row.walletTransactionId ? `Transaction #${row.walletTransactionId}` : '—'}</td>
+                    <td className="p-2.5">
+                      {['INITIATION_UNKNOWN', 'PENDING', 'REFUND_UNKNOWN'].includes(row.status) && (
+                        <button type="button" onClick={() => void reconcileRecharge(row.id)} className="pg-btn-secondary px-3 py-1.5 text-xs">
+                          Check status
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+                {!recharges.length && (
+                  <tr>
+                    <td colSpan={6} className="p-6">
+                      <EmptyState title="No recharge orders yet" description="Completed or pending wallet recharges will appear here." />
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
       </>}
     </div>
   </DashboardLayout>;

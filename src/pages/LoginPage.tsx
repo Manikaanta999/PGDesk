@@ -3,7 +3,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { AlertCircle, ArrowLeft, Eye, EyeOff, LogOut, Moon, Sun } from 'lucide-react';
+import { AlertCircle, ArrowLeft, ArrowRight, Eye, EyeOff, LogOut, Moon, Sun } from 'lucide-react';
 import { LanguageSwitcher } from '../components/ui/LanguageSwitcher';
 import { PgMantraaLogo } from '../components/brand/PgMantraaLogo';
 import { SeoHead } from '../components/seo/SeoHead';
@@ -321,7 +321,7 @@ export function LoginPage() {
               type="button"
               onClick={toggleDarkMode}
               aria-label={darkMode ? 'Switch to light theme' : 'Switch to dark theme'}
-              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-slate-200/90 bg-white/90 text-slate-600 transition-colors hover:border-emerald-500/40 hover:text-[#065F46] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:text-emerald-400"
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-slate-200/90 bg-white/90 text-slate-600 transition-colors hover:border-[#087BFA]/40 hover:text-[#087BFA] dark:border-white/10 dark:bg-[#0B132B] dark:text-slate-300 dark:hover:text-[#00D9E8]"
             >
               {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>
@@ -329,12 +329,12 @@ export function LoginPage() {
         </div>
 
         {user && (
-          <div className="mt-4 flex items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/75 px-4 py-3 text-xs dark:border-emerald-900 dark:bg-emerald-950/40">
+          <div className="mt-4 flex items-center justify-between gap-3 rounded-2xl border border-[#087BFA]/30 bg-[#087BFA]/5 px-4 py-3 text-xs dark:border-[#00D9E8]/25 dark:bg-[#00D9E8]/10">
             <div className="min-w-0">
-              <p className="font-semibold text-emerald-950 dark:text-emerald-200">
+              <p className="font-semibold text-slate-900 dark:text-white">
                 Signed in as {user.name}
               </p>
-              <p className="truncate text-[#065F46] dark:text-emerald-400">
+              <p className="truncate text-[#087BFA] dark:text-[#00D9E8]">
                 {user.role} · {user.email}
               </p>
             </div>
@@ -342,14 +342,14 @@ export function LoginPage() {
               <button
                 type="button"
                 onClick={() => routeAfterLogin(user.role)}
-                className="rounded-xl bg-[#065F46] px-3 py-1.5 font-semibold text-white hover:bg-[#064E3B]"
+                className="pg-btn-primary px-3 py-1.5 font-semibold"
               >
                 Open
               </button>
               <button
                 type="button"
                 onClick={handleLogout}
-                className="inline-flex items-center gap-1 rounded-lg border border-teal-300 bg-white px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                className="pg-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 font-medium"
               >
                 <LogOut className="h-3.5 w-3.5" />
                 <span>Log Out</span>
@@ -760,9 +760,10 @@ export function LoginPage() {
               New to PGMantra?{' '}
               <Link
                 to="/#demo"
-                className="font-semibold text-emerald-600 hover:underline dark:text-emerald-400"
+                className="inline-flex items-center gap-1 font-semibold text-[#087BFA] hover:underline dark:text-[#00D9E8]"
               >
-                Request account / list hostel →
+                <span>Request account / list hostel</span>
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
               </Link>
             </p>
           )}

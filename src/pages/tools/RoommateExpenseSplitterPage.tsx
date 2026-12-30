@@ -238,7 +238,7 @@ export function RoommateExpenseSplitterPage() {
                 <button
                   type="button"
                   onClick={addExpense}
-                  className="mt-2.5 inline-flex items-center gap-1.5 rounded-xl border border-dashed border-emerald-400 px-3 py-1.5 text-xs font-semibold text-[#065F46] hover:bg-emerald-50 dark:border-emerald-700 dark:text-emerald-400"
+                  className="mt-2.5 inline-flex items-center gap-1.5 rounded-xl border border-dashed border-[#087BFA]/50 px-3 py-1.5 text-xs font-semibold text-[#087BFA] hover:bg-[#087BFA]/5 dark:border-[#00D9E8]/40 dark:text-[#00D9E8]"
                 >
                   <Plus className="h-3.5 w-3.5" />
                   <span>Add Expense</span>
@@ -246,24 +246,24 @@ export function RoommateExpenseSplitterPage() {
               </div>
             </div>
 
-            <div className="flex flex-col justify-between rounded-2xl bg-[#062822] p-6 text-white lg:col-span-5">
+            <div className="flex flex-col justify-between rounded-2xl border border-[#087BFA]/25 bg-[#050B24] p-6 text-white lg:col-span-5">
               <div>
-                <p className="text-xs font-semibold uppercase tracking-wider text-emerald-300">
+                <p className="text-xs font-semibold uppercase tracking-wider text-[#00D9E8]">
                   Who Owes Whom
                 </p>
-                <div className="mt-3 flex items-baseline justify-between border-b border-emerald-900 pb-3">
-                  <span className="text-sm text-emerald-100/80">Per Person Share</span>
+                <div className="mt-3 flex items-baseline justify-between border-b border-white/15 pb-3">
+                  <span className="text-sm text-slate-300">Per Person Share</span>
                   <span className="font-mono text-3xl font-extrabold text-white">
                     ₹{result.perPersonShare.toFixed(0)}
                   </span>
                 </div>
-                <p className="mt-2 text-xs text-emerald-200/80">
+                <p className="mt-2 text-xs text-slate-300">
                   Total Spend: ₹{result.totalSpend.toFixed(0)} across {members.length} roommates
                 </p>
 
                 <div className="mt-4 space-y-2.5">
                   {result.transfers.length === 0 ? (
-                    <p className="rounded-xl bg-white/5 px-3.5 py-3 text-sm text-emerald-200">
+                    <p className="rounded-xl bg-white/5 px-3.5 py-3 text-sm text-slate-200">
                       All expenses are already balanced!
                     </p>
                   ) : (
@@ -274,10 +274,10 @@ export function RoommateExpenseSplitterPage() {
                       >
                         <span className="inline-flex items-center gap-1.5 font-medium text-white">
                           <span>{transfer.fromName}</span>
-                          <ArrowRight className="h-3.5 w-3.5 text-emerald-300" />
+                          <ArrowRight className="h-3.5 w-3.5 text-[#00D9E8]" />
                           <span>{transfer.toName}</span>
                         </span>
-                        <span className="font-mono font-bold text-emerald-300">
+                        <span className="font-mono font-bold text-[#00D9E8]">
                           ₹{transfer.amount.toFixed(0)}
                         </span>
                       </div>
@@ -292,7 +292,7 @@ export function RoommateExpenseSplitterPage() {
                   onClick={copySummary}
                   className="inline-flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-white/15 px-3.5 py-2 text-xs font-semibold text-white hover:bg-white/25"
                 >
-                  {copied ? <Check className="h-4 w-4 text-emerald-300" /> : <Copy className="h-4 w-4" />}
+                  {copied ? <Check className="h-4 w-4 text-[#00D9E8]" /> : <Copy className="h-4 w-4" />}
                   <span>{copied ? 'Copied!' : 'Copy Summary'}</span>
                 </button>
                 {!isExternalMessagingDisabled() && (
@@ -300,7 +300,7 @@ export function RoommateExpenseSplitterPage() {
                     href={buildWhatsAppShareUrl(result.shareText)}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#10B981] px-3.5 py-2 text-xs font-bold text-[#062822] hover:bg-emerald-400"
+                    className="pg-btn-primary inline-flex min-h-[42px] flex-1 items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-bold"
                   >
                     <MessageCircle className="h-4 w-4" />
                     <span>WhatsApp Group Share</span>

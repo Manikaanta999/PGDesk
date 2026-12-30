@@ -7,6 +7,7 @@ export interface AccessibleModalProps {
   onClose: () => void;
   ariaLabel?: string;
   ariaLabelledBy?: string;
+  ariaDescribedBy?: string;
   className?: string;
   closeOnBackdropClick?: boolean;
   children: React.ReactNode;
@@ -18,7 +19,8 @@ export function AccessibleModal({
   onClose,
   ariaLabel,
   ariaLabelledBy,
-  className = 'fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-md focus:outline-none',
+  ariaDescribedBy,
+  className = 'fixed inset-0 z-50 flex items-end justify-center bg-[#050B24]/65 p-0 backdrop-blur-sm focus:outline-none sm:items-center sm:p-4',
   closeOnBackdropClick = false,
   children,
 }: AccessibleModalProps) {
@@ -33,6 +35,7 @@ export function AccessibleModal({
       aria-modal="true"
       aria-label={ariaLabel}
       aria-labelledby={ariaLabelledBy}
+      aria-describedby={ariaDescribedBy}
       className={className}
       onClick={
         closeOnBackdropClick

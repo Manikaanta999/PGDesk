@@ -346,10 +346,10 @@ export function SettingsPage() {
           <button
             type="button"
             onClick={() => setActiveTab('help')}
-            className={`inline-flex min-h-[44px] items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors ${
+            className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition-colors ${
               activeTab === 'help'
-                ? 'bg-[#065F46] text-white'
-                : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+                ? 'bg-[#087BFA] text-white'
+                : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-[#0B132B] dark:text-slate-300 dark:hover:bg-slate-800'
             }`}
           >
             <HelpCircle className="h-3.5 w-3.5" />
@@ -358,20 +358,20 @@ export function SettingsPage() {
         </div>
 
         {activeTab === 'hostel' && isOwner && subscription && (
-          <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+          <section className="pg-card-static p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-white">
                 {isOwnerPilotTester ? "You're an Early Pilot Tester" : 'Subscription status'}
               </h2>
               <Link
                 to="/dashboard/subscription-billing"
-                className="text-xs font-semibold text-[#065F46] hover:underline dark:text-emerald-400"
+                className="text-xs font-semibold text-[#087BFA] hover:underline dark:text-[#00D9E8]"
               >
                 {isOwnerPilotTester ? 'Subscription Billing (Coming Soon)' : 'Manage Billing'}
               </Link>
             </div>
             <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-              <span className="inline-flex rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-[#065F46] dark:bg-emerald-950/60 dark:text-emerald-300">
+              <span className="inline-flex rounded-full bg-emerald-500/12 px-2.5 py-0.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
                 {isOwnerPilotTester ? 'Free Pilot Access' : subscription.status.replace(/_/g, ' ')}
               </span>
               {subscription.status === 'TRIALING' && subscription.trialEndsAt && (
@@ -704,14 +704,10 @@ export function SettingsPage() {
                 </div>
               )}
               {quota && (
-                <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-xs dark:border-slate-800 dark:bg-slate-950">
+                <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs dark:border-slate-800 dark:bg-[#070E28]">
                   <span className="font-medium text-slate-700 dark:text-slate-300">
-                    Subscription Status:{' '}
+                    Account Quota:{' '}
                     <strong>{isOwnerPilotTester ? 'Pilot Tester (Free Access)' : subscription?.status ?? 'ACTIVE'}</strong>
-                    {' · '}
-                    <Link to="/dashboard/subscription-billing" className="text-[#065F46] hover:underline dark:text-emerald-400">
-                      {isOwnerPilotTester ? 'View Billing Status' : 'Manage Billing'}
-                    </Link>
                   </span>
                   <span className="font-mono text-slate-600 tabular-nums dark:text-slate-400">
                     Hostels: {quota.propertiesCount} · Total Beds: {quota.bedsCount}
@@ -724,7 +720,7 @@ export function SettingsPage() {
               <>
                 <WhatsAppIntegrationCard />
                 <div className="grid gap-6 lg:grid-cols-2">
-                  <div className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+                  <div className="pg-card-static p-6">
                     <div className="flex items-center justify-between pb-4">
                       <h2 className="font-display text-base font-semibold">Staff &amp; Hostel Managers</h2>
                       <button
@@ -733,7 +729,7 @@ export function SettingsPage() {
                           setInvitationUrl(null);
                           setShowInvite(true);
                         }}
-                        className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white dark:bg-[#065F46]"
+                        className="pg-btn-primary min-h-[38px] gap-1 px-3 py-1.5 text-xs"
                       >
                         <Plus className="h-3.5 w-3.5" />
                         <span>Add Staff</span>

@@ -25,6 +25,8 @@ import {
 } from '../../lib/studentPortalHelpers';
 import { AuthorizedImage } from '../ui/AuthorizedImage';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
+import { ErrorRetryCard } from '../ui/ErrorRetryCard';
+import { PageSkeleton } from '../ui/PageSkeleton';
 
 interface AccountDataResponse {
   profile: {
@@ -114,6 +116,7 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
   const [section, setSection] = useState<'profile' | 'security' | 'notifications'>(initialSection);
   const [data, setData] = useState<AccountDataResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [accountError, setAccountError] = useState<string | null>(null);
 
   useEffect(() => {
     setSection(initialSection);
@@ -173,6 +176,7 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
 
   const loadAccount = useCallback(async () => {
     setLoading(true);
+    setAccountError(null);
     try {
       const res = await apiFetch<AccountDataResponse>('/api/account');
       setData(res);
@@ -181,7 +185,9 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
       setNotifPrefs(sanitizeNotificationPrefs(res.profile.notificationPrefs));
       setRentReminderConsent(res.profile.rentReminderConsent || { email: false, whatsapp: false });
     } catch (err: any) {
-      showToast(err.message || 'Could not load account details', 'error');
+      const msg = err.message || 'Could not load account details';
+      setAccountError(msg);
+      showToast(msg, 'error');
     } finally {
       setLoading(false);
     }
@@ -475,11 +481,19 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
   };
 
   const inputClass =
-    'mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100';
+    'mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#087BFA] focus:outline-none focus:ring-2 focus:ring-[#087BFA]/15 dark:border-slate-700/80 dark:bg-[#070E28] dark:text-slate-100';
 
-  if (loading || !data) {
+  if (loading) {
+    return <PageSkeleton variant="detail" rows={4} label="Loading account settings" />;
+  }
+
+  if (accountError || !data) {
     return (
-      <div className="h-56 animate-pulse rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900" />
+      <ErrorRetryCard
+        title="Unable to load account settings"
+        message={accountError || 'Your account details could not be loaded.'}
+        onRetry={() => void loadAccount()}
+      />
     );
   }
 
@@ -502,7 +516,7 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
           onClick={() => setSection('profile')}
           className={`inline-flex min-h-[38px] items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors ${
             section === 'profile'
-              ? 'bg-[#065F46] text-white'
+              ? 'bg-[#087BFA] text-white'
               : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
           }`}
         >

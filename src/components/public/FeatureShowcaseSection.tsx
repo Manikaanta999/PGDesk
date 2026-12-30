@@ -150,7 +150,7 @@ export function FeatureShowcaseSection() {
         {/* Header */}
         <div className="flex flex-col justify-between gap-4 md:flex-row md:items-end">
           <div className="max-w-2xl">
-            <p className="text-xs font-bold uppercase tracking-wider text-[#065F46] dark:text-emerald-400">
+            <p className="text-xs font-bold uppercase tracking-wider text-[#087BFA] dark:text-[#00D9E8]">
               Plain Labels · Built for Daily Hostel Operations
             </p>
             <h2 className="mt-2 font-display text-3xl font-bold tracking-tight text-slate-900 text-balance sm:text-4xl dark:text-white">
@@ -162,7 +162,7 @@ export function FeatureShowcaseSection() {
           </div>
           <Link
             to="/hostels"
-            className="inline-flex min-h-[42px] shrink-0 items-center gap-1.5 rounded-full border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 transition-colors hover:border-emerald-500/40 hover:text-[#065F46] dark:border-slate-700 dark:text-slate-200"
+            className="inline-flex min-h-[42px] shrink-0 items-center gap-1.5 rounded-full border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 transition-colors hover:border-[#087BFA]/40 hover:text-[#087BFA] dark:border-white/10 dark:text-slate-200 dark:hover:text-[#00D9E8]"
           >
             <span>Browse Live Hostels</span>
             <ArrowUpRight className="h-3.5 w-3.5" />
@@ -174,7 +174,7 @@ export function FeatureShowcaseSection() {
           <div
             role="tablist"
             aria-label="PGMantra feature workflows"
-            className="relative grid grid-cols-2 gap-1.5 rounded-2xl border border-slate-200/90 bg-[#FAFCFB] p-1.5 sm:grid-cols-3 lg:flex lg:items-center lg:gap-1 dark:border-slate-800 dark:bg-slate-950"
+            className="relative grid grid-cols-2 gap-1.5 rounded-2xl border border-slate-200/90 bg-slate-50 p-1.5 sm:grid-cols-3 lg:flex lg:items-center lg:gap-1 dark:border-white/10 dark:bg-[#070E28]"
           >
             {SHOWCASE_TABS.map((tab) => {
               const Icon = tab.icon;
@@ -189,11 +189,11 @@ export function FeatureShowcaseSection() {
                   onClick={() => setActiveTab(tab.id)}
                   className={`relative z-10 flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-semibold whitespace-nowrap transition-all duration-200 ${
                     isSelected
-                      ? 'bg-[#065F46] text-white shadow-sm'
-                      : 'text-slate-600 hover:bg-white hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-900 dark:hover:text-white'
+                      ? 'bg-[#087BFA] text-white shadow-sm'
+                      : 'text-slate-600 hover:bg-white hover:text-slate-900 dark:text-slate-300 dark:hover:bg-white/5 dark:hover:text-white'
                   }`}
                 >
-                  <Icon className={`h-4 w-4 shrink-0 ${isSelected ? 'text-emerald-300' : 'text-[#065F46] dark:text-emerald-400'}`} />
+                  <Icon className={`h-4 w-4 shrink-0 ${isSelected ? 'text-[#00D9E8]' : 'text-[#087BFA] dark:text-[#00D9E8]'}`} />
                   <span>{tab.shortLabel}</span>
                   {tab.shortLabel !== tab.label && <span className="sr-only"> ({tab.label})</span>}
                 </button>
@@ -203,12 +203,12 @@ export function FeatureShowcaseSection() {
         </div>
 
         {/* Animated Interactive Stage */}
-        <div className="mt-5 overflow-hidden rounded-3xl border border-slate-200/90 bg-[#FAFCFB] shadow-[0_12px_36px_-12px_rgba(6,95,70,0.12)] dark:border-slate-800 dark:bg-slate-950">
+        <div className="mt-5 overflow-hidden rounded-3xl border border-slate-200/90 bg-slate-50 shadow-[0_12px_36px_-12px_rgba(8,123,250,0.12)] dark:border-white/10 dark:bg-[#0B132B]">
           <div key={activeTab} className="pg-stage-enter p-5 sm:p-8">
             {activeTab === 'bed-map' && (
               <div className="grid gap-6 lg:grid-cols-12 lg:items-center">
                 <div className="lg:col-span-5">
-                  <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-3 py-1 text-xs font-semibold text-[#065F46] dark:bg-emerald-950/70 dark:text-emerald-300">
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-[#087BFA]/10 px-3 py-1 text-xs font-semibold text-[#087BFA] dark:bg-[#00D9E8]/15 dark:text-[#00D9E8]">
                     <BedDouble className="h-3.5 w-3.5" />
                     <span>Beds · Rooms · Floors</span>
                   </span>
@@ -218,7 +218,7 @@ export function FeatureShowcaseSection() {
                   <p className="mt-2 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
                     Filter empty, occupied, or notice-period beds across floors in seconds. Never promise an already-booked bed again.
                   </p>
-                  <div className="mt-5 inline-flex rounded-full border border-slate-200 bg-white p-1 text-xs font-semibold dark:border-slate-800 dark:bg-slate-900">
+                  <div className="mt-5 inline-flex rounded-full border border-slate-200 bg-white p-1 text-xs font-semibold dark:border-white/10 dark:bg-[#070E28]">
                     {(['ALL', 'VACANT', 'NOTICE'] as const).map((f) => (
                       <button
                         key={f}
@@ -226,7 +226,7 @@ export function FeatureShowcaseSection() {
                         onClick={() => setBedFilter(f)}
                         className={`rounded-full px-3.5 py-1.5 transition-colors ${
                           bedFilter === f
-                            ? 'bg-[#065F46] text-white'
+                            ? 'bg-[#087BFA] text-white'
                             : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
                         }`}
                       >
@@ -356,12 +356,12 @@ export function FeatureShowcaseSection() {
                   <p className="mt-2 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
                     Every hostel gets 150 free WhatsApp messages every month via PGMantra&apos;s central official sender — zero Meta Business API setup needed.
                   </p>
-                  <div className="mt-5 inline-flex rounded-full border border-slate-200 bg-white p-1 text-xs font-semibold dark:border-slate-800 dark:bg-slate-900">
+                  <div className="mt-5 inline-flex rounded-full border border-slate-200 bg-white p-1 text-xs font-semibold dark:border-white/10 dark:bg-[#070E28]">
                     <button
                       type="button"
                       onClick={() => setWaKind('BEFORE_DUE')}
                       className={`rounded-full px-3.5 py-1.5 transition-colors ${
-                        waKind === 'BEFORE_DUE' ? 'bg-[#065F46] text-white' : 'text-slate-600 dark:text-slate-300'
+                        waKind === 'BEFORE_DUE' ? 'bg-[#087BFA] text-white' : 'text-slate-600 dark:text-slate-300'
                       }`}
                     >
                       3 Days Before Due
@@ -378,21 +378,22 @@ export function FeatureShowcaseSection() {
                   </div>
                 </div>
                 <div className="lg:col-span-7">
-                  <div className="rounded-2xl border border-[#0F3D34] bg-[#062822] p-5 text-white shadow-lg">
-                    <div className="flex items-center justify-between text-xs text-emerald-300">
+                  <div className="rounded-2xl border border-[#087BFA]/30 bg-[#050B24] p-5 text-white shadow-lg">
+                    <div className="flex items-center justify-between text-xs text-[#00D9E8]">
                       <span>PGMantra Central WhatsApp</span>
-                      <span className="rounded-full bg-emerald-500/20 px-2.5 py-0.5 font-semibold">
-                        ✓✓ Read Receipt Tracked
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2.5 py-0.5 font-semibold text-emerald-300">
+                        <CheckCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Read Receipt Tracked</span>
                       </span>
                     </div>
-                    <div className="mt-3 rounded-xl bg-[#0B141A] p-4 text-sm leading-relaxed text-slate-100">
-                      <p className="text-xs font-semibold text-emerald-400">Sri Sai Residency · Guntur</p>
+                    <div className="mt-3 rounded-xl border border-white/10 bg-[#0B132B] p-4 text-sm leading-relaxed text-slate-100">
+                      <p className="text-xs font-semibold text-[#00D9E8]">Sri Sai Residency · Guntur</p>
                       <p className="mt-1.5">
                         {waKind === 'BEFORE_DUE'
                           ? 'Invoice INV-2026-1201: ₹6,500 due on 05 Dec (upcoming). Open Resident Portal to pay & upload UPI screenshot.'
                           : 'Invoice INV-2026-1201: ₹6,500 is overdue. Kindly clear your pending hostel balance today via Resident Portal.'}
                       </p>
-                      <div className="mt-2 flex items-center justify-end gap-1 text-[11px] text-sky-400">
+                      <div className="mt-2 flex items-center justify-end gap-1 text-[11px] text-[#00D9E8]">
                         <span>09:05 AM</span>
                         <CheckCheck className="h-4 w-4" />
                       </div>

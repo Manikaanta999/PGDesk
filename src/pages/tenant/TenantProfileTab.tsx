@@ -132,8 +132,7 @@ export function TenantProfileTab({ data, onRefresh, onGoToAccountSecurity }: Ten
     .map((p) => p[0]?.toUpperCase() || '')
     .join('');
 
-  const inputClass =
-    'mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none disabled:opacity-65 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100';
+  const inputClass = 'pg-input mt-1 w-full text-sm disabled:opacity-65';
 
   return (
     <form onSubmit={handleSaveProfile} className="space-y-6">
@@ -147,8 +146,8 @@ export function TenantProfileTab({ data, onRefresh, onGoToAccountSecurity }: Ten
       </div>
 
       {/* Section 1: Personal Information */}
-      <div className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex flex-col justify-between gap-3 border-b border-slate-200 pb-4 sm:flex-row sm:items-center dark:border-slate-800">
+      <div className="pg-card-static p-6">
+        <div className="flex flex-col justify-between gap-3 border-b border-slate-200 pb-4 sm:flex-row sm:items-center dark:border-white/10">
           <div>
             <h2 className="font-display text-base font-semibold">1. Personal Information</h2>
             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
@@ -163,7 +162,7 @@ export function TenantProfileTab({ data, onRefresh, onGoToAccountSecurity }: Ten
         </div>
 
         <div className="mt-5 flex items-center gap-4">
-          <div className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-full border border-slate-200 bg-emerald-50 text-lg font-bold text-teal-800 dark:border-slate-700 dark:bg-teal-950/60 dark:text-emerald-300">
+          <div className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-full border border-slate-200 bg-[#087BFA]/10 text-lg font-bold text-[#087BFA] dark:border-white/10 dark:bg-[#00D9E8]/15 dark:text-[#00D9E8]">
             <AuthorizedImage
               src={form.photoUrl}
               alt={form.name}
@@ -215,7 +214,7 @@ export function TenantProfileTab({ data, onRefresh, onGoToAccountSecurity }: Ten
               <button
                 type="button"
                 onClick={onGoToAccountSecurity}
-                className="text-[11px] font-medium text-[#065F46] hover:underline dark:text-emerald-400"
+                className="text-[11px] font-medium text-[#087BFA] hover:underline dark:text-[#00D9E8]"
               >
                 Change via Account Settings
               </button>
@@ -267,9 +266,9 @@ export function TenantProfileTab({ data, onRefresh, onGoToAccountSecurity }: Ten
 
       {/* Section 2 & 3: Emergency Contact + KYC Documents */}
       <div className="grid gap-6 lg:grid-cols-2">
-        <div className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
-          <div className="flex items-center gap-2 border-b border-slate-200 pb-3 dark:border-slate-800">
-            <UserCheck className="h-4 w-4 text-[#065F46] dark:text-emerald-400" />
+        <div className="pg-card-static p-6">
+          <div className="flex items-center gap-2 border-b border-slate-200 pb-3 dark:border-white/10">
+            <UserCheck className="h-4 w-4 text-[#087BFA] dark:text-[#00D9E8]" />
             <h2 className="font-display text-base font-semibold">2. Emergency Contact</h2>
           </div>
           <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
@@ -306,10 +305,10 @@ export function TenantProfileTab({ data, onRefresh, onGoToAccountSecurity }: Ten
           </div>
         </div>
 
-        <div className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
-          <div className="flex items-center justify-between gap-2 border-b border-slate-200 pb-3 dark:border-slate-800">
+        <div className="pg-card-static p-6">
+          <div className="flex items-center justify-between gap-2 border-b border-slate-200 pb-3 dark:border-white/10">
             <div className="flex items-center gap-2">
-              <ShieldCheck className="h-4 w-4 text-[#065F46] dark:text-emerald-400" />
+              <ShieldCheck className="h-4 w-4 text-[#087BFA] dark:text-[#00D9E8]" />
               <h2 className="font-display text-base font-semibold">3. KYC Documents</h2>
             </div>
             <span
@@ -387,7 +386,7 @@ export function TenantProfileTab({ data, onRefresh, onGoToAccountSecurity }: Ten
                         `${data.tenant?.name || 'resident'}-kyc`
                       ).catch((err) => showToast(err.message || 'Could not open ID document', 'error'))
                     }
-                    className="inline-flex items-center gap-1 text-xs font-medium text-[#065F46] hover:underline dark:text-emerald-400"
+                    className="inline-flex items-center gap-1 text-xs font-medium text-[#087BFA] hover:underline dark:text-[#00D9E8]"
                   >
                     <CheckCircle2 className="h-3.5 w-3.5" />
                     <span>Open Private Document</span>
@@ -404,7 +403,7 @@ export function TenantProfileTab({ data, onRefresh, onGoToAccountSecurity }: Ten
         <button
           type="submit"
           disabled={saving || uploadingDoc || uploadingPhoto}
-          className="rounded-lg bg-[#065F46] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
+          className="pg-btn-primary px-5 py-2.5 text-xs disabled:opacity-60"
         >
           {saving ? 'Saving Profile...' : 'Save Profile & KYC Details'}
         </button>

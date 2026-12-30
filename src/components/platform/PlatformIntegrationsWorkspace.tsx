@@ -12,6 +12,9 @@ import {
 import { apiFetch } from '../../lib/api';
 import { formatDateTimeIST } from '../../lib/format';
 import { useToast } from '../../context/ToastContext';
+import { ErrorRetryCard } from '../ui/ErrorRetryCard';
+import { PageSkeleton } from '../ui/PageSkeleton';
+import { Select } from '../ui/Select';
 
 type IntegrationsHealthResponse = {
   checkedAt: string;
@@ -234,8 +237,7 @@ export function PlatformIntegrationsWorkspace() {
   };
 
   const cardClass = 'pg-card-static p-5';
-  const inputClass =
-    'mt-1 w-full rounded-xl border border-slate-200 bg-[#FAFCFB] px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white';
+  const inputClass = 'pg-input mt-1 w-full text-sm';
 
   const statusPill = (ok: boolean, labelOk: string, labelBad: string) => (
     <span
@@ -319,13 +321,12 @@ export function PlatformIntegrationsWorkspace() {
       <section className={cardClass}>
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h2 className="text-xl font-semibold">Provider &amp; Integration Health</h2>
-            <p className="mt-1 text-sm text-slate-500">
+            <p className="text-sm text-slate-600 dark:text-slate-300">
               Monitor Resend Email, Meta WhatsApp Cloud API, and Razorpay configuration, outbox delivery counters, and webhooks.
               No secret values are ever exposed here.
             </p>
             {health && (
-              <p className="mt-1 text-xs text-slate-500">
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                 Snapshot: {health.checkedAtIst} IST
                 {health.localAuthTestMode ? ' · Local auth test mode active (live external delivery disabled)' : ''}
               </p>
@@ -335,7 +336,7 @@ export function PlatformIntegrationsWorkspace() {
             type="button"
             disabled={probing || loading}
             onClick={() => void loadHealth(true)}
-            className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl bg-[#065F46] px-4 py-2 text-sm font-semibold text-white hover:bg-[#064E3B] disabled:opacity-50 sm:w-auto"
+            className="pg-btn-primary inline-flex min-h-[42px] w-full items-center justify-center gap-2 px-4 py-2 text-sm disabled:opacity-50 sm:w-auto"
           >
             <RefreshCw className={`h-4 w-4 ${probing ? 'animate-spin' : ''}`} />
             <span>{probing ? 'Checking Live APIs…' : 'Check Live Provider Connectivity'}</span>
@@ -343,16 +344,18 @@ export function PlatformIntegrationsWorkspace() {
         </div>
 
         {error && (
-          <p role="alert" className="mt-4 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800">
-            {error}
-          </p>
+          <div className="mt-4">
+            <ErrorRetryCard
+              title="Integration health check failed"
+              message={error}
+              onRetry={() => void loadHealth(false)}
+            />
+          </div>
         )}
       </section>
 
       {loading && !health ? (
-        <div className={cardClass}>
-          <p className="py-8 text-center text-sm text-slate-500">Loading integration health metrics…</p>
-        </div>
+        <PageSkeleton variant="cards" rows={3} label="Loading integration health metrics" />
       ) : health ? (
         <div className="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-3">
           {/* Resend Email */}
@@ -687,7 +690,7 @@ export function PlatformIntegrationsWorkspace() {
             <button
               type="submit"
               disabled={sendingEmail}
-              className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-50"
+              className="pg-btn-primary inline-flex min-h-[40px] items-center gap-2 px-4 py-2 text-xs disabled:opacity-50"
             >
               <Send className="h-3.5 w-3.5" />
               <span>{sendingEmail ? 'Dispatching…' : 'Send Test Email'}</span>
@@ -733,7 +736,7 @@ export function PlatformIntegrationsWorkspace() {
             </label>
             <label className="block text-xs font-semibold">
               Approved Meta Template Type
-              <select
+              <Select
                 value={testTemplateType}
                 onChange={(e) =>
                   setTestTemplateType(
@@ -750,12 +753,12 @@ export function PlatformIntegrationsWorkspace() {
                 <option value="RENT_REMINDER">RENT_REMINDER</option>
                 <option value="TENANT_ADMISSION">TENANT_ADMISSION</option>
                 <option value="COMPLAINT_STATUS">COMPLAINT_STATUS</option>
-              </select>
+              </Select>
             </label>
             <button
               type="submit"
               disabled={sendingWa}
-              className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-50"
+              className="pg-btn-primary inline-flex min-h-[40px] items-center gap-2 px-4 py-2 text-xs disabled:opacity-50"
             >
               <Send className="h-3.5 w-3.5" />
               <span>{sendingWa ? 'Sending…' : 'Send Test WhatsApp'}</span>

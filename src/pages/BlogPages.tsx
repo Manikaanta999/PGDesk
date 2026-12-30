@@ -224,19 +224,19 @@ function GuideDetailView({ article }: { article: GuideArticleConfig }) {
           </div>
         </section>
 
-        <section className="rounded-2xl bg-[#062822] p-6 text-white sm:p-8">
+        <section className="rounded-2xl border border-[#087BFA]/25 bg-[#050B24] p-6 text-white sm:p-8">
           <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
             <div>
               <h2 className="font-display text-xl font-bold">
                 Ready to switch your hostel off paper registers?
               </h2>
-              <p className="mt-1 text-sm text-emerald-100/85">
+              <p className="mt-1 text-sm text-slate-300">
                 Start our 30-day free pilot in Guntur or Vijayawada — guided setup in 30 minutes.
               </p>
             </div>
             <Link
               to="/pilot"
-              className="inline-flex min-h-[44px] shrink-0 items-center gap-2 rounded-xl bg-[#10B981] px-5 py-2.5 text-sm font-bold text-[#062822] hover:bg-emerald-400"
+              className="pg-btn-primary min-h-[44px] shrink-0 px-5 py-2.5 text-sm"
             >
               <span>Claim Free Pilot</span>
               <ArrowRight className="h-4 w-4" />

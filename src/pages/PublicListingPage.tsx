@@ -6,6 +6,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import {
   ArrowLeft,
+  ArrowRight,
   Award,
   CheckCircle2,
   ExternalLink,
@@ -464,9 +465,10 @@ export function PublicListingPage() {
                   setClaimSubmitted(false);
                   setClaimOpen(true);
                 }}
-                className="inline-flex min-h-[40px] shrink-0 items-center justify-center rounded-xl bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-700 dark:bg-amber-500 dark:text-slate-950 dark:hover:bg-amber-400"
+                className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-700 dark:bg-amber-500 dark:text-slate-950 dark:hover:bg-amber-400"
               >
-                Own this hostel? Claim &amp; Configure →
+                <span>Own this hostel? Claim &amp; Configure</span>
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
             </div>
           </section>
@@ -498,28 +500,19 @@ export function PublicListingPage() {
 
         {/* Photo Gallery — Unclaimed location stubs show no generic stock room photos */}
         {property.isOwnerConfigured === false && property.photos.length === 0 ? (
-          <div className="mt-6 rounded-2xl border border-slate-200/80 bg-gradient-to-br from-slate-50 via-white to-emerald-50/40 p-6 dark:border-slate-800 dark:from-slate-900/90 dark:via-slate-900 dark:to-emerald-950/25">
-            <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-              <div className="flex items-start gap-3">
-                <span className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-emerald-500/10 text-emerald-700 dark:text-emerald-300">
-                  <MapPin className="h-5 w-5" />
-                </span>
-                <div>
-                  <p className="font-display text-base font-bold text-slate-900 dark:text-white">
-                    Directory Location Reference · {property.locality}, {property.city}
-                  </p>
-                  <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-                    Owner has not activated their PGMantra listing yet, so room photos, exact monthly tariffs, and WhatsApp direct enquiries are not live here yet.
-                  </p>
-                </div>
+          <div className="pg-card-static mt-6 p-6">
+            <div className="flex items-start gap-3">
+              <span className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#087BFA]/10 text-[#087BFA] dark:bg-[#00D9E8]/15 dark:text-[#00D9E8]">
+                <MapPin className="h-5 w-5" />
+              </span>
+              <div>
+                <p className="font-display text-base font-bold text-slate-900 dark:text-white">
+                  Directory Location Reference · {property.locality}, {property.city}
+                </p>
+                <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                  Owner has not activated their PGMantra listing yet, so room photos, exact monthly tariffs, and WhatsApp direct enquiries are not live here yet.
+                </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setClaimOpen(true)}
-                className="inline-flex min-h-[40px] shrink-0 items-center justify-center rounded-xl bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B]"
-              >
-                Owner? Claim &amp; Add Photos
-              </button>
             </div>
           </div>
         ) : (
@@ -636,9 +629,9 @@ export function PublicListingPage() {
               <h2 className="font-display text-xl font-semibold text-slate-900 dark:text-white">
                 Room Options &amp; Live Availability
               </h2>
-              <div className="mt-3 overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#080F1E]">
-                <table className="w-full text-left text-sm">
-                  <thead className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500 dark:border-slate-800 dark:bg-[#050A14] dark:text-slate-400">
+              <div className="pg-card-static mt-3 overflow-x-auto">
+                <table className="w-full min-w-[520px] text-left text-sm">
+                  <thead className="border-b border-slate-200 bg-slate-50 text-xs font-medium uppercase tracking-wide text-slate-500 dark:border-white/10 dark:bg-[#070E28] dark:text-slate-400">
                     <tr>
                       <th className="px-4 py-3">Sharing Type</th>
                       <th className="px-4 py-3">AC / Non-AC</th>
@@ -1113,9 +1106,9 @@ export function PublicListingPage() {
                       type="text"
                       placeholder="e.g., Rahul Sharma"
                       {...register('name')}
-                      className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-teal-600 focus:bg-white dark:focus:bg-[#050A14] focus:outline-none dark:border-slate-700 dark:bg-[#050A14] dark:text-white"
+                      className="pg-input mt-1 w-full text-sm"
                     />
-                    {errors.name && <p className="mt-1 text-xs text-red-600">{errors.name.message}</p>}
+                    {errors.name && <p className="mt-1 text-xs text-red-600 dark:text-red-400">{errors.name.message}</p>}
                   </div>
 
                   <div>
@@ -1127,9 +1120,9 @@ export function PublicListingPage() {
                       type="tel"
                       placeholder="9845012345"
                       {...register('phone')}
-                      className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-teal-600 focus:bg-white dark:focus:bg-[#050A14] focus:outline-none dark:border-slate-700 dark:bg-[#050A14] dark:text-white"
+                      className="pg-input mt-1 w-full text-sm"
                     />
-                    {errors.phone && <p className="mt-1 text-xs text-red-600">{errors.phone.message}</p>}
+                    {errors.phone && <p className="mt-1 text-xs text-red-600 dark:text-red-400">{errors.phone.message}</p>}
                   </div>
 
                   <div>
@@ -1141,12 +1134,12 @@ export function PublicListingPage() {
                       type="email"
                       placeholder="name@example.com"
                       {...register('email')}
-                      className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-teal-600 focus:bg-white dark:focus:bg-[#050A14] focus:outline-none dark:border-slate-700 dark:bg-[#050A14] dark:text-white"
+                      className="pg-input mt-1 w-full text-sm"
                     />
                     <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
                       Optional email for visit confirmation details.
                     </p>
-                    {errors.email && <p className="mt-1 text-xs text-red-600">{errors.email.message}</p>}
+                    {errors.email && <p className="mt-1 text-xs text-red-600 dark:text-red-400">{errors.email.message}</p>}
                   </div>
 
                   <div className="grid grid-cols-2 gap-3">
@@ -1259,48 +1252,52 @@ export function PublicListingPage() {
             className="space-y-3"
           >
             <div>
-              <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+              <label htmlFor="claim-name" className="text-xs font-medium text-slate-700 dark:text-slate-300">
                 Owner / Proprietor Name *
               </label>
               <input
+                id="claim-name"
                 required
                 value={claimForm.claimantName}
                 onChange={(e) => setClaimForm({ ...claimForm, claimantName: e.target.value })}
                 placeholder="Your full name"
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                className="pg-input mt-1 w-full text-sm"
               />
             </div>
             <div>
-              <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+              <label htmlFor="claim-email" className="text-xs font-medium text-slate-700 dark:text-slate-300">
                 Official Email (for Activation Link) *
               </label>
               <input
+                id="claim-email"
                 type="email"
                 required
                 value={claimForm.claimantEmail}
                 onChange={(e) => setClaimForm({ ...claimForm, claimantEmail: e.target.value })}
                 placeholder="owner@domain.com"
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                className="pg-input mt-1 w-full text-sm"
               />
             </div>
             <div>
-              <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+              <label htmlFor="claim-phone" className="text-xs font-medium text-slate-700 dark:text-slate-300">
                 10-Digit Mobile / WhatsApp Number *
               </label>
               <input
+                id="claim-phone"
                 type="tel"
                 required
                 value={claimForm.claimantPhone}
                 onChange={(e) => setClaimForm({ ...claimForm, claimantPhone: e.target.value })}
                 placeholder="10-digit Indian mobile"
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                className="pg-input mt-1 w-full text-sm"
               />
             </div>
             <div>
-              <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+              <label htmlFor="claim-tier" className="text-xs font-medium text-slate-700 dark:text-slate-300">
                 Preferred Setup *
               </label>
               <Select
+                id="claim-tier"
                 value={claimForm.requestedAccountTier}
                 onChange={(e) =>
                   setClaimForm({
@@ -1308,22 +1305,23 @@ export function PublicListingPage() {
                     requestedAccountTier: e.target.value as 'LISTING_ONLY' | 'LISTING_AND_SOFTWARE',
                   })
                 }
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                className="pg-input mt-1 w-full text-sm"
               >
                 <option value="LISTING_ONLY">Free Listing Account Only</option>
                 <option value="LISTING_AND_SOFTWARE">Listing + Management Software (30-Day Trial)</option>
               </Select>
             </div>
             <div>
-              <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+              <label htmlFor="claim-note" className="text-xs font-medium text-slate-700 dark:text-slate-300">
                 Verification Note (optional)
               </label>
               <textarea
+                id="claim-note"
                 rows={2}
                 value={claimForm.verificationNote}
                 onChange={(e) => setClaimForm({ ...claimForm, verificationNote: e.target.value })}
                 placeholder="e.g. Call me on hostel number or verify via GST / electricity bill"
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                className="pg-input mt-1 w-full text-sm"
               />
             </div>
             <div className="flex justify-end gap-2 pt-2">
@@ -1331,7 +1329,7 @@ export function PublicListingPage() {
                 type="button"
                 disabled={claimBusy}
                 onClick={() => setClaimOpen(false)}
-                className="rounded-lg border border-slate-200 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:text-slate-300"
+                className="pg-btn-secondary min-h-10 px-3.5 py-2 text-xs"
               >
                 Cancel
               </button>

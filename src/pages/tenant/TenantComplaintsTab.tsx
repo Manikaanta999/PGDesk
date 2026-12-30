@@ -4,6 +4,7 @@ import { MessageSquare, Plus, Send, X } from 'lucide-react';
 import { FileUploadField, type FileUploadFieldHandle } from '../../components/ui/FileUploadField';
 import { AccessibleModal } from '../../components/ui/AccessibleModal';
 import { AuthorizedImage } from '../../components/ui/AuthorizedImage';
+import { EmptyState } from '../../components/ui/EmptyState';
 import { useLanguage } from '../../context/LanguageContext';
 import { useToast } from '../../context/ToastContext';
 import { apiFetch } from '../../lib/api';
@@ -81,7 +82,7 @@ export function TenantComplaintsTab({ data, onRefresh, onOpenNewComplaint }: Ten
         <button
           type="button"
           onClick={onOpenNewComplaint}
-          className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B]"
+          className="pg-btn-primary min-h-[40px] px-4 py-2 text-xs"
         >
           <Plus className="h-3.5 w-3.5" />
           <span>Raise Complaint</span>
@@ -90,19 +91,19 @@ export function TenantComplaintsTab({ data, onRefresh, onOpenNewComplaint }: Ten
 
       {/* Status Summary Row */}
       <div className="grid grid-cols-3 gap-4">
-        <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+        <div className="pg-card-static p-4">
           <p className="text-xs text-slate-500 dark:text-slate-400">Pending</p>
           <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-amber-700 dark:text-amber-400">
             {openCount}
           </p>
         </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+        <div className="pg-card-static p-4">
           <p className="text-xs text-slate-500 dark:text-slate-400">In Progress</p>
           <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-slate-900 dark:text-white">
             {inProgressCount}
           </p>
         </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+        <div className="pg-card-static p-4">
           <p className="text-xs text-slate-500 dark:text-slate-400">Resolved</p>
           <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
             {resolvedCount}
@@ -111,20 +112,21 @@ export function TenantComplaintsTab({ data, onRefresh, onOpenNewComplaint }: Ten
       </div>
 
       {/* Complaints List */}
-      <div className="rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
-        <div className="border-b border-slate-200 px-5 py-4 dark:border-slate-800">
+      <div className="pg-card-static overflow-hidden">
+        <div className="border-b border-slate-200 px-5 py-4 dark:border-white/10">
           <h2 className="font-display text-base font-semibold">{tHeading('heading.sectionTenantComplaints')}</h2>
         </div>
 
         {data.complaints.length === 0 ? (
-          <div className="p-8 text-center">
-            <p className="text-sm font-medium text-slate-800 dark:text-slate-200">No complaints raised yet.</p>
-            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              Need something fixed in your room or common area? Tap Raise Complaint above.
-            </p>
+          <div className="p-8">
+            <EmptyState
+              icon={<MessageSquare className="h-5 w-5" />}
+              title="No complaints raised yet"
+              description="Need something fixed in your room or common area? Tap Raise Complaint above."
+            />
           </div>
         ) : (
-          <div className="divide-y divide-slate-100 dark:divide-slate-800">
+          <div className="divide-y divide-slate-100 dark:divide-white/5">
             {data.complaints.map((c) => (
               <div
                 key={c.id}
@@ -132,7 +134,7 @@ export function TenantComplaintsTab({ data, onRefresh, onOpenNewComplaint }: Ten
               >
                 <div className="min-w-0 space-y-1">
                   <div className="flex flex-wrap items-center gap-2 text-xs">
-                    <span className="font-semibold text-[#065F46] dark:text-emerald-400">
+                    <span className="font-semibold text-[#087BFA] dark:text-[#00D9E8]">
                       {formatStudentComplaintCategory(c.category)}
                     </span>
                     <span className="text-slate-400">·</span>
@@ -183,11 +185,12 @@ export function TenantComplaintsTab({ data, onRefresh, onOpenNewComplaint }: Ten
           busy={postingComment}
           onClose={() => setSelectedComplaint(null)}
           ariaLabel={activeComplaint.title}
+          className="fixed inset-0 z-50 flex items-end justify-center bg-[#050B24]/65 p-0 backdrop-blur-md sm:items-center sm:p-4"
         >
-          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
-            <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-4 dark:border-slate-800">
+          <div className="pg-modal-panel max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-t-2xl border border-slate-200 bg-white p-6 shadow-xl sm:rounded-2xl dark:border-white/10 dark:bg-[#0B132B]">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-4 dark:border-white/10">
               <div>
-                <p className="text-xs font-semibold text-[#065F46] dark:text-emerald-400">
+                <p className="text-xs font-semibold text-[#087BFA] dark:text-[#00D9E8]">
                   {formatStudentComplaintCategory(activeComplaint.category)} ·{' '}
                   {formatPriorityLabel(activeComplaint.priority)} ·{' '}
                   {getStudentComplaintStatusLabel(activeComplaint.status)}
@@ -203,14 +206,14 @@ export function TenantComplaintsTab({ data, onRefresh, onOpenNewComplaint }: Ten
                 type="button"
                 onClick={() => setSelectedComplaint(null)}
                 aria-label="Close complaint details"
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                className="flex min-h-10 min-w-10 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-white/10"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
             <div className="mt-4 space-y-4">
-              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-xs leading-relaxed text-slate-700 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-xs leading-relaxed text-slate-700 dark:border-white/10 dark:bg-[#070E28] dark:text-slate-300">
                 {activeComplaint.description}
               </div>
 
@@ -264,12 +267,12 @@ export function TenantComplaintsTab({ data, onRefresh, onOpenNewComplaint }: Ten
                     value={commentBody}
                     onChange={(e) => setCommentBody(e.target.value)}
                     placeholder="Add a follow-up message..."
-                    className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    className="pg-input min-w-0 flex-1 text-xs"
                   />
                   <button
                     type="submit"
                     disabled={postingComment || commentBody.trim().length < 2}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#065F46] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
+                    className="pg-btn-primary shrink-0 px-3.5 py-2 text-xs disabled:opacity-60"
                   >
                     <Send className="h-3.5 w-3.5" />
                     <span>{postingComment ? 'Sending...' : 'Reply'}</span>
@@ -340,8 +343,7 @@ export function RaiseComplaintModal({ open, onClose, onSubmitted }: RaiseComplai
     }
   };
 
-  const inputClass =
-    'mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100';
+  const inputClass = 'pg-input mt-1 w-full text-sm';
 
   return (
     <AccessibleModal
@@ -349,14 +351,21 @@ export function RaiseComplaintModal({ open, onClose, onSubmitted }: RaiseComplai
       busy={submitting}
       onClose={handleClose}
       ariaLabel="Raise Maintenance Complaint"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-[#050B24]/65 p-0 backdrop-blur-md sm:items-center sm:p-4"
     >
       <form
         onSubmit={handleSubmit}
-        className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900"
+        className="pg-modal-panel max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-2xl border border-slate-200 bg-white p-6 shadow-xl sm:rounded-2xl dark:border-white/10 dark:bg-[#0B132B]"
       >
         <div className="flex items-center justify-between pb-4">
-          <h3 className="font-display text-lg font-semibold">Raise Maintenance Complaint</h3>
-          <button type="button" onClick={handleClose} disabled={submitting} aria-label="Close complaint modal">
+          <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">Raise Maintenance Complaint</h3>
+          <button
+            type="button"
+            onClick={handleClose}
+            disabled={submitting}
+            aria-label="Close complaint modal"
+            className="flex min-h-10 min-w-10 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-white/10"
+          >
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -373,7 +382,7 @@ export function RaiseComplaintModal({ open, onClose, onSubmitted }: RaiseComplai
             />
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <label className="block text-xs font-medium">Category</label>
               <Select
@@ -438,14 +447,14 @@ export function RaiseComplaintModal({ open, onClose, onSubmitted }: RaiseComplai
             type="button"
             onClick={handleClose}
             disabled={submitting}
-            className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium dark:border-slate-700"
+            className="pg-btn-secondary min-h-10 px-4 py-2 text-xs"
           >
             Cancel
           </button>
           <button
             type="submit"
             disabled={submitting || uploading}
-            className="rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
+            className="pg-btn-primary min-h-10 px-4 py-2 text-xs disabled:opacity-60"
           >
             {submitting ? 'Submitting...' : 'Submit Complaint'}
           </button>

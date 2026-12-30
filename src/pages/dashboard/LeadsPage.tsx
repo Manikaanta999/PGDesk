@@ -281,14 +281,14 @@ export function LeadsPage() {
         )}
 
         {leadSummary && (
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 dark:border-slate-800 dark:bg-slate-900">
+          <div className="pg-card-static p-4 sm:p-5">
             <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <span
                     className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-bold ${
                       !leadSummary.leadMonetizationEnabled || leadSummary.accountTier === 'LISTING_AND_SOFTWARE'
-                        ? 'bg-emerald-500/15 text-[#065F46] dark:text-emerald-300'
+                        ? 'bg-emerald-500/15 text-emerald-800 dark:text-emerald-300'
                         : 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
                     }`}
                   >
@@ -311,7 +311,7 @@ export function LeadsPage() {
                     )}
                   </span>
                   {leadSummary.leadMonetizationEnabled && leadSummary.accountTier === 'LISTING_ONLY' && (
-                    <span className="inline-flex items-center rounded-full bg-cyan-500/15 px-2.5 py-0.5 font-mono text-xs font-semibold text-cyan-800 dark:text-cyan-300">
+                    <span className="inline-flex items-center rounded-full bg-[#00D9E8]/15 px-2.5 py-0.5 font-mono text-xs font-semibold text-cyan-800 dark:text-[#00D9E8]">
                       Pack Credits: {leadSummary.paidLeadCreditsRemaining}
                     </span>
                   )}
@@ -343,7 +343,7 @@ export function LeadsPage() {
                   )}
                   <Link
                     to="/dashboard/subscription-billing"
-                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-600/40 bg-emerald-50/70 px-3.5 py-1.5 text-xs font-semibold text-[#065F46] hover:bg-emerald-100 dark:border-emerald-700/60 dark:bg-emerald-950/40 dark:text-emerald-300"
+                    className="pg-btn-primary min-h-[38px] gap-1.5 px-3.5 py-1.5 text-xs"
                   >
                     <Sparkles className="h-3.5 w-3.5" />
                     <span>Unlimited Leads via Software</span>
@@ -363,10 +363,10 @@ export function LeadsPage() {
                 key={stage}
                 type="button"
                 onClick={() => setStatusFilter((prev) => (prev === stage ? 'ALL' : stage))}
-                className={`rounded-xl border p-4 text-left transition-colors ${
+                className={`pg-card-static p-4 text-left transition-colors ${
                   active
-                    ? 'border-teal-700 bg-emerald-50/40 dark:border-teal-500 dark:bg-teal-950/20'
-                    : 'border-slate-200 bg-white hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900'
+                    ? 'border-[#087BFA] ring-2 ring-[#087BFA]/15 dark:border-[#00D9E8]'
+                    : 'hover:border-[#087BFA]/40'
                 }`}
               >
                 <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
@@ -381,7 +381,7 @@ export function LeadsPage() {
         </div>
 
         {visible.length === 0 ? (
-          <div className="rounded-xl border border-slate-200 bg-white p-12 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
+          <div className="pg-card-static p-12 text-center text-sm text-slate-500 dark:text-slate-400">
             No enquiries in this stage. Public hostel enquiries appear here automatically.
           </div>
         ) : (

@@ -57,7 +57,7 @@ export function PricingVersionHistoryPanel({
 
   return (
     <section aria-labelledby="pricing-history-heading" className="space-y-4">
-      <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-end sm:justify-between dark:border-slate-800 dark:bg-slate-900">
+      <div className="pg-card-static flex flex-col gap-3 p-4 sm:flex-row sm:items-end sm:justify-between">
         <div className="space-y-1">
           <h2
             id="pricing-history-heading"
@@ -73,14 +73,14 @@ export function PricingVersionHistoryPanel({
         <button
           type="button"
           onClick={onNewDraft}
-          className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-lg bg-[#065F46] px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-[#064E3B] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-900"
+          className="pg-btn-primary inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 px-4 py-2 text-sm"
         >
           <Plus className="h-4 w-4" aria-hidden="true" />
           <span>New Draft</span>
         </button>
       </div>
 
-      <div className="flex flex-wrap items-end gap-3 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+      <div className="pg-card-static flex flex-wrap items-end gap-3 p-4">
         <div className="min-w-[150px] flex-1 sm:flex-initial">
           <label
             htmlFor="pricing-filter-offer"
@@ -175,30 +175,30 @@ export function PricingVersionHistoryPanel({
           }
           action={
             hasFilters ? (
-              <button
-                type="button"
-                onClick={() => {
-                  onOfferFilterChange('ALL');
-                  onStatusFilterChange('ALL');
-                }}
-                className="inline-flex min-h-[44px] items-center rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
-              >
-                Reset filters
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={onNewDraft}
-                className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-[#065F46] px-4 py-2 text-sm font-semibold text-white hover:bg-[#064E3B] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
-              >
-                <Plus className="h-4 w-4" aria-hidden="true" />
-                <span>Create First Draft</span>
-              </button>
-            )
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOfferFilterChange('ALL');
+                    onStatusFilterChange('ALL');
+                  }}
+                  className="pg-btn-secondary inline-flex min-h-[44px] items-center px-4 py-2 text-sm"
+                >
+                  Reset filters
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onNewDraft}
+                  className="pg-btn-primary inline-flex min-h-[44px] items-center gap-2 px-4 py-2 text-sm"
+                >
+                  <Plus className="h-4 w-4" aria-hidden="true" />
+                  <span>Create First Draft</span>
+                </button>
+              )
           }
         />
       ) : (
-        <div className="overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+        <div className="pg-card-static overflow-hidden">
           {/* Mobile card layout */}
           <div className="divide-y divide-slate-100 md:hidden dark:divide-slate-800">
             {versions.map((v) => {

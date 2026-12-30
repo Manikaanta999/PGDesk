@@ -18,6 +18,7 @@ import {
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { useToast } from '../context/ToastContext';
 import { formatDateDDMMYYYY, formatDateTimeIST } from '../lib/format';
+import { formatPaiseStringToINR } from '../lib/pricingUi';
 import { apiFetch } from '../lib/api';
 import { PlatformInvitationsWorkspace } from '../components/platform/PlatformInvitationsWorkspace';
 import { PlatformNotificationPricingWorkspace } from '../components/platform/PlatformNotificationPricingWorkspace';
@@ -28,11 +29,10 @@ import { PlatformDirectoryHostelsWorkspace } from '../components/platform/Platfo
 import { AboutPgMantraContent } from '../components/about/AboutPgMantraContent';
 import { isPilotOrganization } from '../lib/subscriptionPolicy';
 
-const inputClass =
-  'mt-1 min-h-[40px] w-full rounded-xl border border-slate-200 bg-[#FAFCFB] px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white';
+const inputClass = 'pg-input mt-1 min-h-[40px] w-full text-sm';
 
 const SUBSCRIPTION_BADGE_MAP: Record<string, string> = {
-  ACTIVE: 'bg-emerald-50 text-[#065F46] dark:bg-emerald-950/60 dark:text-emerald-300',
+  ACTIVE: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300',
   TRIALING: 'bg-sky-50 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300',
   PILOT: 'bg-indigo-50 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300',
   PAST_DUE: 'bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300',
@@ -46,13 +46,6 @@ function statusBadgeClass(status: string) {
     SUBSCRIPTION_BADGE_MAP[status] ??
     'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
   );
-}
-
-function formatPaise(value: string): string {
-  const paise = BigInt(value);
-  const rupees = paise / 100n;
-  const fraction = String(paise % 100n).padStart(2, '0');
-  return `₹${new Intl.NumberFormat('en-IN').format(rupees)}.${fraction}`;
 }
 
 type OrganizationDetails = {
@@ -527,8 +520,8 @@ function OrganizationDetailsView({
           {details.pricing ? (
             <p className="mt-3 break-words text-sm">
               {details.pricing.ruleName} · {details.pricing.assignmentType} ·{' '}
-              {details.pricing.pricingModel} · {formatPaise(details.pricing.perBedPaise ?? '0')}
-              /bed · {formatPaise(details.pricing.fixedPlatformPaise ?? '0')} platform · Rule{' '}
+              {details.pricing.pricingModel} · {formatPaiseStringToINR(details.pricing.perBedPaise ?? '0')}
+              /bed · {formatPaiseStringToINR(details.pricing.fixedPlatformPaise ?? '0')} platform · Rule{' '}
               {details.pricing.ruleId}
             </p>
           ) : (
@@ -571,7 +564,7 @@ function OrganizationDetailsView({
                     {row.channel} · {row.messages} messages
                   </span>
                   <span className="font-mono text-xs tabular-nums">
-                    {formatPaise(row.customerChargePaise)} charged
+                    {formatPaiseStringToINR(row.customerChargePaise)} charged
                   </span>
                 </li>
               ))}
@@ -611,13 +604,13 @@ function OrganizationDetailsView({
                     <div>
                       <dt className="text-slate-500">Total</dt>
                       <dd className="font-mono font-semibold tabular-nums">
-                        {formatPaise(row.totalPaise)}
+                        {formatPaiseStringToINR(row.totalPaise)}
                       </dd>
                     </div>
                     <div>
                       <dt className="text-slate-500">Paid</dt>
                       <dd className="font-mono font-semibold tabular-nums">
-                        {formatPaise(row.paidPaise)}
+                        {formatPaiseStringToINR(row.paidPaise)}
                       </dd>
                     </div>
                     <div>
@@ -647,10 +640,10 @@ function OrganizationDetailsView({
                       <td className="p-2.5 font-mono text-xs">{row.invoiceNumber}</td>
                       <td className="p-2.5 text-xs font-semibold">{row.status}</td>
                       <td className="p-2.5 font-mono tabular-nums">
-                        {formatPaise(row.totalPaise)}
+                        {formatPaiseStringToINR(row.totalPaise)}
                       </td>
                       <td className="p-2.5 font-mono tabular-nums">
-                        {formatPaise(row.paidPaise)}
+                        {formatPaiseStringToINR(row.paidPaise)}
                       </td>
                       <td className="p-2.5 tabular-nums">{formatDateDDMMYYYY(row.issuedAt)}</td>
                     </tr>
@@ -667,7 +660,7 @@ function OrganizationDetailsView({
           <ul className="mt-4 space-y-2 text-sm">
             {details.paymentAttempts.map((p, i) => (
               <li key={`${p.createdAt}-${i}`} className="break-words text-xs sm:text-sm">
-                {p.provider} · {p.status} · {formatPaise(p.amountPaise)} ·{' '}
+                {p.provider} · {p.status} · {formatPaiseStringToINR(p.amountPaise)} ·{' '}
                 {formatDateDDMMYYYY(p.createdAt)}
               </li>
             ))}
@@ -684,7 +677,7 @@ function OrganizationDetailsView({
                   className="flex flex-col gap-2 rounded-xl border border-slate-200/80 p-3 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800"
                 >
                   <span className="min-w-0 break-words text-xs sm:text-sm">
-                    {refund.provider} · {refund.status} · {formatPaise(refund.amountPaise)} ·{' '}
+                    {refund.provider} · {refund.status} · {formatPaiseStringToINR(refund.amountPaise)} ·{' '}
                     {formatDateDDMMYYYY(refund.createdAt)} · {refund.reason}
                   </span>
                   {refund.status === 'PENDING' &&
@@ -714,10 +707,10 @@ function OrganizationDetailsView({
         busy={modalBusy}
         onClose={() => setEditModalOpen(false)}
         ariaLabel="Edit organization details"
-        className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60 p-0 backdrop-blur-xs sm:items-center sm:p-4"
+        className="fixed inset-0 z-50 flex items-end justify-center bg-[#050B24]/65 p-0 backdrop-blur-md sm:items-center sm:p-4"
       >
-        <div className="w-full max-w-lg rounded-t-2xl border border-slate-200 bg-white p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl sm:rounded-2xl sm:p-6 dark:border-slate-800 dark:bg-slate-900">
-          <div className="flex items-center justify-between border-b border-slate-200 pb-3 dark:border-slate-800">
+        <div className="pg-modal-panel max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-t-2xl border border-slate-200 bg-white p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl sm:rounded-2xl sm:p-6 dark:border-white/10 dark:bg-[#0B132B]">
+          <div className="flex items-center justify-between border-b border-slate-200 pb-3 dark:border-white/10">
             <h3 className="font-display text-lg font-bold text-slate-900 dark:text-white">
               Edit organization details
             </h3>
@@ -726,7 +719,7 @@ function OrganizationDetailsView({
               disabled={modalBusy}
               onClick={() => setEditModalOpen(false)}
               aria-label="Close modal"
-              className="flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
+              className="flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 dark:border-white/10 dark:text-slate-300 dark:hover:bg-white/10"
             >
               <X className="h-4 w-4" aria-hidden="true" />
             </button>

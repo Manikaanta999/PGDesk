@@ -13,6 +13,7 @@ export interface OverviewUiCopy {
   allClearPill: string;
   pendingPill: (count: number) => string;
   pilotFreeChip: string;
+  manageAlertsBtn: string;
   inLabel: string;
   outLabel: string;
   netLabel: string;
@@ -59,11 +60,12 @@ const OVERVIEW_COPY: Record<LanguageCode, OverviewUiCopy> = {
     due: 'Due',
     issues: 'Issues',
     addStudentBtn: '+ Student',
-    recordRentBtn: '₹ Rent',
+    recordRentBtn: 'Record Rent',
     setupPill: (occupied, total) => `Setup: ${occupied}/${total} beds → Logbook`,
     allClearPill: 'All clear',
     pendingPill: (count) => `${count} pending`,
     pilotFreeChip: '★ Pilot Free',
+    manageAlertsBtn: 'Manage',
     inLabel: 'In',
     outLabel: 'Out',
     netLabel: 'Net',
@@ -78,7 +80,7 @@ const OVERVIEW_COPY: Record<LanguageCode, OverviewUiCopy> = {
     noNewAlerts: 'All caught up — 0 new alerts',
     viewAllAlerts: 'Inbox',
     markReadBtn: 'Done',
-    quickPayBtn: '₹ Pay',
+    quickPayBtn: 'Pay',
     assistantLabel: 'PG Assistant',
     promptUnpaid: 'Who owes?',
     promptWhatsapp: 'WhatsApp draft',
@@ -108,11 +110,12 @@ const OVERVIEW_COPY: Record<LanguageCode, OverviewUiCopy> = {
     due: 'బాకీ',
     issues: 'సమస్యలు',
     addStudentBtn: '+ విద్యార్థి',
-    recordRentBtn: '₹ అద్దె',
+    recordRentBtn: 'అద్దె నమోదు',
     setupPill: (occupied, total) => `సెటప్: ${occupied}/${total} బెడ్లు → లాగ్‌బుక్`,
     allClearPill: 'అన్నీ సిద్ధం',
     pendingPill: (count) => `${count} పెండింగ్`,
     pilotFreeChip: '★ పైలట్ ఫ్రీ',
+    manageAlertsBtn: 'అన్నీ చూడు',
     inLabel: 'వచ్చింది',
     outLabel: 'ఖర్చు',
     netLabel: 'మిగులు',
@@ -127,7 +130,7 @@ const OVERVIEW_COPY: Record<LanguageCode, OverviewUiCopy> = {
     noNewAlerts: 'కొత్త అలర్ట్లు ఏవీ లేవు',
     viewAllAlerts: 'ఇన్‌బాక్స్',
     markReadBtn: 'సరే',
-    quickPayBtn: '₹ చెల్లించు',
+    quickPayBtn: 'చెల్లించు',
     assistantLabel: 'PG అసిస్టెంట్',
     promptUnpaid: 'ఎవరు బాకీ?',
     promptWhatsapp: 'WhatsApp మెసేజ్',

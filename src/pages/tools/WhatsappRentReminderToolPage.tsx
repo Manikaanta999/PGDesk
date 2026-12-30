@@ -216,7 +216,7 @@ export function WhatsappRentReminderToolPage({
                 <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
                   Reminder Tone
                 </span>
-                <div className="mt-1.5 grid grid-cols-3 gap-2 rounded-xl border border-slate-200 bg-[#FAFCFB] p-1 text-xs font-semibold dark:border-slate-700 dark:bg-slate-950">
+                <div className="mt-1.5 grid grid-cols-1 gap-2 rounded-xl border border-slate-200 bg-slate-50 p-1 text-xs font-semibold sm:grid-cols-3 dark:border-white/10 dark:bg-[#070E28]">
                   {[
                     { value: 'POLITE_UPCOMING', label: 'Polite Upcoming' },
                     { value: 'DUE_TODAY', label: 'Due Today' },
@@ -226,9 +226,9 @@ export function WhatsappRentReminderToolPage({
                       key={item.value}
                       type="button"
                       onClick={() => setTone(item.value as ReminderTone)}
-                      className={`rounded-lg px-2 py-2 transition-colors ${
+                      className={`min-h-[38px] rounded-lg px-2 py-2 transition-colors ${
                         tone === item.value
-                          ? 'bg-[#065F46] text-white'
+                          ? 'bg-[#087BFA] text-white'
                           : 'text-slate-600 dark:text-slate-300'
                       }`}
                     >
@@ -242,7 +242,7 @@ export function WhatsappRentReminderToolPage({
                 <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
                   Message Language
                 </span>
-                <div className="mt-1.5 grid grid-cols-3 gap-2 rounded-xl border border-slate-200 bg-[#FAFCFB] p-1 text-xs font-semibold dark:border-slate-700 dark:bg-slate-950">
+                <div className="mt-1.5 grid grid-cols-1 gap-2 rounded-xl border border-slate-200 bg-slate-50 p-1 text-xs font-semibold sm:grid-cols-3 dark:border-white/10 dark:bg-[#070E28]">
                   {[
                     { value: 'ENGLISH', label: 'English' },
                     { value: 'TELUGU', label: 'తెలుగు (Telugu)' },
@@ -252,9 +252,9 @@ export function WhatsappRentReminderToolPage({
                       key={item.value}
                       type="button"
                       onClick={() => setLanguage(item.value as ReminderLanguage)}
-                      className={`rounded-lg px-2 py-2 transition-colors ${
+                      className={`min-h-[38px] rounded-lg px-2 py-2 transition-colors ${
                         language === item.value
-                          ? 'bg-[#065F46] text-white'
+                          ? 'bg-[#087BFA] text-white'
                           : 'text-slate-600 dark:text-slate-300'
                       }`}
                     >
@@ -265,12 +265,12 @@ export function WhatsappRentReminderToolPage({
               </div>
             </div>
 
-            <div className="flex flex-col justify-between rounded-2xl bg-[#062822] p-6 text-white lg:col-span-5">
+            <div className="flex flex-col justify-between rounded-2xl border border-[#087BFA]/25 bg-[#050B24] p-6 text-white lg:col-span-5">
               <div>
-                <p className="text-xs font-semibold uppercase tracking-wider text-emerald-300">
+                <p className="text-xs font-semibold uppercase tracking-wider text-[#00D9E8]">
                   WhatsApp Preview
                 </p>
-                <pre className="mt-3 whitespace-pre-wrap rounded-xl border border-emerald-800/70 bg-[#0A3A31] p-4 font-sans text-sm leading-relaxed text-emerald-50">
+                <pre className="mt-3 whitespace-pre-wrap rounded-xl border border-white/10 bg-[#0B132B] p-4 font-sans text-sm leading-relaxed text-slate-100">
                   {generatedText}
                 </pre>
               </div>
@@ -281,7 +281,7 @@ export function WhatsappRentReminderToolPage({
                   onClick={copyMessage}
                   className="inline-flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-white/15 px-3.5 py-2 text-xs font-semibold text-white hover:bg-white/25"
                 >
-                  {copied ? <Check className="h-4 w-4 text-emerald-300" /> : <Copy className="h-4 w-4" />}
+                  {copied ? <Check className="h-4 w-4 text-[#00D9E8]" /> : <Copy className="h-4 w-4" />}
                   <span>{copied ? 'Copied!' : 'Copy Text'}</span>
                 </button>
                 {!isExternalMessagingDisabled() && (
@@ -289,7 +289,7 @@ export function WhatsappRentReminderToolPage({
                     href={buildWhatsAppShareUrl(generatedText)}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#10B981] px-3.5 py-2 text-xs font-bold text-[#062822] hover:bg-emerald-400"
+                    className="pg-btn-primary inline-flex min-h-[42px] flex-1 items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-bold"
                   >
                     <MessageCircle className="h-4 w-4" />
                     <span>Send on WhatsApp</span>

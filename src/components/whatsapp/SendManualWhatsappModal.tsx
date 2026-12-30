@@ -182,14 +182,14 @@ export function SendManualWhatsappModal({
       ariaLabelledBy="manual-whatsapp-modal-title"
       busy={sending}
     >
-      <div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl dark:border dark:border-slate-800 dark:bg-slate-900">
+      <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-t-3xl bg-white p-6 shadow-2xl sm:rounded-2xl dark:border dark:border-slate-800 dark:bg-[#0B132B]">
       <div className="mb-4 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-50 text-[#065F46] dark:bg-emerald-950/50 dark:text-emerald-300">
-            <MessageCircle className="h-4 w-4" />
+          <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#087BFA]/10 text-[#087BFA] dark:bg-[#087BFA]/20 dark:text-[#00D9E8]">
+            <MessageCircle className="h-4 w-4" aria-hidden="true" />
           </span>
           <div>
-            <h2 id="manual-whatsapp-modal-title" className="text-base font-bold text-slate-900 dark:text-white">
+            <h2 id="manual-whatsapp-modal-title" className="font-display text-base font-bold text-slate-900 dark:text-white">
               Send WhatsApp Message
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -201,9 +201,9 @@ export function SendManualWhatsappModal({
           type="button"
           onClick={onClose}
           aria-label="Close WhatsApp modal"
-          className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800"
+          className="inline-flex h-10 w-10 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800"
         >
-          <X className="h-4 w-4" />
+          <X className="h-4 w-4" aria-hidden="true" />
         </button>
       </div>
 

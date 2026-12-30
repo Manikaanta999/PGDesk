@@ -11,6 +11,7 @@ import {
 } from 'recharts';
 import { ChevronLeft, ChevronRight, Search } from 'lucide-react';
 import { formatDateDDMMYYYY, formatDateTimeIST } from '../../lib/format';
+import { formatPaiseStringToINR } from '../../lib/pricingUi';
 import { apiFetch } from '../../lib/api';
 import { ErrorRetryCard } from '../ui/ErrorRetryCard';
 import { PageSkeleton } from '../ui/PageSkeleton';
@@ -65,14 +66,6 @@ type AuditEvent = {
 };
 
 const card = 'pg-card-static p-4 sm:p-5';
-
-function money(paise: string) {
-  const n = BigInt(paise);
-  const sign = n < 0n ? '-' : '';
-  const abs = n < 0n ? -n : n;
-  const whole = abs / 100n;
-  return `${sign}₹${new Intl.NumberFormat('en-IN').format(whole)}.${String(abs % 100n).padStart(2, '0')}`;
-}
 
 function Metric({
   label,
@@ -143,30 +136,25 @@ export function PlatformBusinessDashboard() {
   const vacantBeds = Math.max(0, data.beds.total - data.beds.occupied);
 
   const orgStatusChartData = [
-    { label: 'Active', count: data.organizations.active, color: '#065F46' },
-    { label: 'Trialing', count: data.organizations.trialing, color: '#0EA5E9' },
+    { label: 'Active', count: data.organizations.active, color: '#087BFA' },
+    { label: 'Trialing', count: data.organizations.trialing, color: '#00D9E8' },
     { label: 'Expired', count: data.organizations.expired, color: '#F59E0B' },
     { label: 'Suspended', count: data.organizations.suspended, color: '#EF4444' },
   ];
 
   const capacityFunnelChartData = [
-    { label: 'Occupied', count: data.beds.occupied, color: '#065F46' },
+    { label: 'Occupied', count: data.beds.occupied, color: '#087BFA' },
     { label: 'Vacant', count: vacantBeds, color: '#94A3B8' },
-    { label: 'Leads', count: data.demoLeads.total, color: '#0284C7' },
+    { label: 'Leads', count: data.demoLeads.total, color: '#00D9E8' },
     { label: 'Converted', count: data.demoLeads.converted, color: '#10B981' },
   ];
 
   return (
     <div className="space-y-6">
-      <div className="pg-card-static p-4 sm:p-5">
-        <h2 className="font-display text-lg font-bold text-slate-900 sm:text-xl dark:text-white">
-          Business overview
-        </h2>
-        <p className="mt-1 text-xs leading-relaxed text-slate-600 sm:text-sm dark:text-slate-400">
-          As of {formatDateTimeIST(data.asOf)}. Revenue collection and notification usage cover the
-          30 days since {formatDateDDMMYYYY(data.collectionPeriodStart)}.
-        </p>
-      </div>
+      <p className="text-xs leading-relaxed text-slate-600 sm:text-sm dark:text-slate-400">
+        As of {formatDateTimeIST(data.asOf)}. Revenue collection and notification usage cover the
+        30 days since {formatDateDDMMYYYY(data.collectionPeriodStart)}.
+      </p>
 
       <section aria-labelledby="platform-orgs-ops-heading">
         <h3
@@ -273,17 +261,17 @@ export function PlatformBusinessDashboard() {
         <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
           <Metric
             label="Collected, last 30 days"
-            value={money(data.subscriptionRevenue.collected30DaysPaise)}
+            value={formatPaiseStringToINR(data.subscriptionRevenue.collected30DaysPaise)}
             detail="Successful subscription payments less processed refunds"
           />
           <Metric
             label="Monthly recurring revenue"
-            value={money(data.subscriptionRevenue.monthlyRecurringPaise)}
+            value={formatPaiseStringToINR(data.subscriptionRevenue.monthlyRecurringPaise)}
             detail="Paid taxable invoice totals normalized for active subscriptions; custom billing periods excluded"
           />
           <Metric
             label="Outstanding invoices"
-            value={money(data.subscriptionRevenue.outstandingPaise)}
+            value={formatPaiseStringToINR(data.subscriptionRevenue.outstandingPaise)}
             detail={`${data.subscriptionRevenue.outstandingInvoiceCount} issued, partial or past-due invoices`}
           />
           <Metric
@@ -315,11 +303,11 @@ export function PlatformBusinessDashboard() {
           <Metric
             label="Notifications, last 30 days"
             value={data.notifications30Days.messages}
-            detail={`${money(data.notifications30Days.providerCostPaise)} recorded provider cost`}
+            detail={`${formatPaiseStringToINR(data.notifications30Days.providerCostPaise)} recorded provider cost`}
           />
           <Metric
             label="Notification charges, last 30 days"
-            value={money(data.notifications30Days.customerChargePaise)}
+            value={formatPaiseStringToINR(data.notifications30Days.customerChargePaise)}
             detail="Recorded owner/customer charges"
           />
         </div>

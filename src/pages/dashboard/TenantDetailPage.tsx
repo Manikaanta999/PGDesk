@@ -770,18 +770,8 @@ export function TenantDetailPage() {
             </dl>
           </div>
 
-          <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="font-display text-sm font-semibold">KYC &amp; Emergency Contact</h3>
-              <button
-                type="button"
-                onClick={openEditModal}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-              >
-                <Pencil className="h-3 w-3" />
-                <span>Edit Details</span>
-              </button>
-            </div>
+          <div className="pg-card-static p-5">
+            <h3 className="font-display text-sm font-semibold">KYC &amp; Emergency Contact</h3>
             <dl className="mt-3 space-y-2.5 text-xs">
               <div>
                 <dt className="text-slate-500">ID Document</dt>

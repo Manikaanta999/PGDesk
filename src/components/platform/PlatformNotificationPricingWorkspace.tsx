@@ -22,8 +22,7 @@ type Rule = {
   isActive: boolean;
 };
 
-const field =
-  'min-h-[40px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100';
+const field = 'pg-input min-h-[40px] w-full text-sm';
 
 export function PlatformNotificationPricingWorkspace() {
   const { showToast } = useToast();
@@ -185,9 +184,9 @@ export function PlatformNotificationPricingWorkspace() {
   return (
     <div className="space-y-5">
       {!loading && rules.length === 0 && (
-        <div className="flex flex-col gap-3 rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 text-sm sm:flex-row sm:items-center sm:justify-between dark:border-emerald-900/60 dark:bg-emerald-950/30">
+        <div className="flex flex-col gap-3 rounded-xl border border-[#087BFA]/30 bg-[#087BFA]/5 p-4 text-sm sm:flex-row sm:items-center sm:justify-between dark:border-[#00D9E8]/25 dark:bg-[#00D9E8]/10">
           <div className="min-w-0">
-            <p className="font-semibold text-[#065F46] dark:text-emerald-300">
+            <p className="font-semibold text-[#087BFA] dark:text-[#00D9E8]">
               No global notification pricing rules published yet
             </p>
             <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
@@ -201,7 +200,7 @@ export function PlatformNotificationPricingWorkspace() {
             type="button"
             disabled={busy}
             onClick={() => void seedDefaultRates()}
-            className="min-h-[40px] w-full shrink-0 rounded-xl bg-[#065F46] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-50 sm:w-auto"
+            className="pg-btn-primary min-h-[40px] w-full shrink-0 px-3.5 py-2 text-xs disabled:opacity-50 sm:w-auto"
           >
             {busy ? 'Publishing…' : 'Publish Starter Global Rates'}
           </button>
@@ -353,7 +352,7 @@ export function PlatformNotificationPricingWorkspace() {
         <button
           type="submit"
           disabled={busy}
-          className="mt-4 min-h-[42px] w-full rounded-xl bg-[#065F46] px-4 py-2 text-sm font-semibold text-white hover:bg-[#064E3B] disabled:opacity-50 sm:w-auto"
+          className="pg-btn-primary mt-4 min-h-[42px] w-full px-4 py-2 text-sm disabled:opacity-50 sm:w-auto"
         >
           {busy ? 'Saving…' : 'Create version'}
         </button>

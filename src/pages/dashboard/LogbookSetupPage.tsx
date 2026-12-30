@@ -25,6 +25,7 @@ import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { BedPickerModal } from '../../components/properties/BedPickerModal';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { ErrorRetryCard } from '../../components/ui/ErrorRetryCard';
+import { PageSkeleton } from '../../components/ui/PageSkeleton';
 import { Select } from '../../components/ui/Select';
 import { useLanguage } from '../../context/LanguageContext';
 import { useToast } from '../../context/ToastContext';
@@ -608,9 +609,8 @@ export function LogbookSetupPage() {
   if (loading) {
     return (
       <DashboardLayout title={copy.loadingTitle} breadcrumb={copy.loadingBreadcrumb}>
-        <div className="mx-auto max-w-4xl space-y-4">
-          <div className="h-16 animate-pulse rounded-xl bg-slate-100 dark:bg-slate-900" />
-          <div className="h-64 animate-pulse rounded-xl bg-slate-100 dark:bg-slate-900" />
+        <div className="mx-auto max-w-4xl">
+          <PageSkeleton variant="dashboard" rows={3} label="Loading hostel setup" />
         </div>
       </DashboardLayout>
     );
@@ -639,7 +639,7 @@ export function LogbookSetupPage() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <Link
             to="/dashboard/properties"
-            className="inline-flex min-h-10 items-center gap-2 text-sm font-medium text-[#065F46] hover:text-teal-800 dark:text-emerald-300"
+            className="inline-flex min-h-10 items-center gap-2 text-sm font-medium text-[#087BFA] hover:underline dark:text-[#00D9E8]"
           >
             <ArrowLeft className="h-4 w-4" />
             <span>{copy.backToHostels}</span>
@@ -721,14 +721,14 @@ export function LogbookSetupPage() {
                 <div className="mt-3 flex flex-wrap gap-2">
                   <Link
                     to={`/dashboard/tenants?historical=1&propertyId=${property.id}`}
-                    className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-[#065F46] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#064E3B]"
+                    className="pg-btn-primary min-h-9 px-3 py-1.5 text-xs"
                   >
                     <Plus className="h-3.5 w-3.5" />
                     {copy.addPreviousStay}
                   </Link>
                   <Link
                     to="/dashboard/properties#archived-hostels"
-                    className="inline-flex min-h-9 items-center rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-xs font-semibold text-[#065F46] hover:bg-emerald-100 dark:border-emerald-800 dark:bg-slate-900 dark:text-emerald-200"
+                    className="pg-btn-secondary min-h-9 px-3 py-1.5 text-xs"
                   >
                     {copy.manageClosedHostels}
                   </Link>
@@ -750,8 +750,8 @@ export function LogbookSetupPage() {
             </section>
 
             {existingData?.totalRecords ? (
-              <section className="rounded-xl border border-slate-200 bg-white p-4 dark:border-white/10 dark:bg-[#0E1B24]/90">
-                <h2 className="font-semibold text-slate-900 dark:text-white">{copy.existingHeading}</h2>
+              <section className="pg-card-static p-4 sm:p-5">
+                <h2 className="font-display font-semibold text-slate-900 dark:text-white">{copy.existingHeading}</h2>
                 <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{copy.existingHint}</p>
                 <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
                   <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-950/70">
@@ -787,7 +787,7 @@ export function LogbookSetupPage() {
                       <div className="flex flex-wrap items-center gap-2">
                         <h2 className="text-base font-semibold text-slate-900 dark:text-white">{copy.studentsHeading}</h2>
                         {totalAssignableBeds > 0 && (
-                          <span className="inline-flex items-center rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[#065F46] dark:text-emerald-300">
+                          <span className="inline-flex items-center rounded-full border border-[#087BFA]/30 bg-[#087BFA]/10 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[#087BFA] dark:border-[#00D9E8]/30 dark:bg-[#00D9E8]/10 dark:text-[#00D9E8]">
                             {copy.assignedProgress(assignedFreeBedsCount, totalAssignableBeds)}
                           </span>
                         )}
@@ -797,7 +797,7 @@ export function LogbookSetupPage() {
                     <button
                       type="button"
                       onClick={handleAddStudentWithNextBed}
-                      className="inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-lg bg-[#065F46] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] dark:bg-emerald-600 dark:hover:bg-emerald-500"
+                      className="pg-btn-primary min-h-10 shrink-0 px-3.5 py-2 text-xs"
                     >
                       <Plus className="h-4 w-4" />
                       <span>{copy.addStudent}</span>
@@ -1395,7 +1395,7 @@ export function LogbookSetupPage() {
                       type="button"
                       disabled={!confirmed || busy}
                       onClick={() => void activateSetup()}
-                      className="min-h-11 w-full rounded-xl bg-emerald-700 px-6 py-2.5 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-50 sm:w-auto dark:bg-emerald-600 dark:hover:bg-emerald-500"
+                      className="pg-btn-primary min-h-11 w-full px-6 py-2.5 text-sm disabled:opacity-50 sm:w-auto"
                     >
                       {busy ? copy.finishingButton : copy.finishButton}
                     </button>

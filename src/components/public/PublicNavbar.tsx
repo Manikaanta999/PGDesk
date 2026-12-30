@@ -27,6 +27,15 @@ export function PublicNavbar({
     setMobileMenuOpen(false);
   }, [location.pathname, location.hash]);
 
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileMenuOpen(false);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [mobileMenuOpen]);
+
   const navItems = [
     { label: 'Home', href: '/', isRoute: true },
     { label: 'Browse Hostels', href: '/hostels', isRoute: true },
@@ -40,7 +49,7 @@ export function PublicNavbar({
   const ctaText = primaryCtaLabel ?? 'List Your Hostel';
 
   return (
-    <header className="sticky top-0 z-50 w-full border-b border-white/70 bg-white/70 shadow-[0_6px_28px_rgba(6,95,70,0.05)] backdrop-blur-xl dark:border-white/10 dark:bg-[#050C1A]/75 dark:shadow-[0_8px_32px_rgba(0,0,0,0.45)]">
+    <header className="sticky top-0 z-50 w-full border-b border-slate-200/80 bg-white/85 backdrop-blur-xl dark:border-white/10 dark:bg-[#050B24]/85">
       <div
         className="mx-auto flex max-w-7xl items-center justify-between gap-1 px-4 py-2 sm:gap-3 sm:px-6 lg:px-8"
       >
@@ -62,7 +71,7 @@ export function PublicNavbar({
 
         <nav
           aria-label="Primary Navigation"
-          className="hidden lg:flex items-center gap-1 rounded-full border border-emerald-950/10 bg-white/65 px-2 py-1 text-[13px] font-semibold text-slate-600 shadow-2xs backdrop-blur-md dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300"
+          className="hidden lg:flex items-center gap-1 rounded-full border border-slate-200/80 bg-slate-100/75 px-1.5 py-1 text-[13px] font-semibold text-slate-600 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300"
         >
           {navItems.map((item) => {
             const active =
@@ -75,8 +84,8 @@ export function PublicNavbar({
                 to={item.href}
                 className={`rounded-full px-3.5 py-1.5 transition-all ${
                   active
-                    ? 'bg-emerald-500/15 text-[#065F46] shadow-[inset_0_1px_0_rgba(255,255,255,0.6)] dark:bg-emerald-500/20 dark:text-emerald-300'
-                    : 'hover:bg-white/80 hover:text-[#065F46] dark:hover:bg-white/[0.06] dark:hover:text-emerald-300'
+                    ? 'bg-white text-[#087BFA] shadow-xs dark:bg-[#087BFA]/20 dark:text-[#00D9E8]'
+                    : 'hover:bg-white/75 hover:text-slate-900 dark:hover:bg-white/[0.06] dark:hover:text-white'
                 }`}
               >
                 {item.label}
@@ -94,29 +103,29 @@ export function PublicNavbar({
             title={snowEnabled ? 'Turn off Winter Snow' : 'Seasonal Snow Mode'}
             className={`hidden sm:inline-flex h-9 w-9 items-center justify-center rounded-full border transition-colors ${
               snowEnabled
-                ? 'border-cyan-500/60 bg-cyan-500/10 text-cyan-600 dark:border-cyan-400/50 dark:bg-cyan-500/15 dark:text-cyan-300'
-                : 'border-slate-200/90 bg-white/90 text-slate-500 hover:border-cyan-400/40 hover:text-cyan-600 dark:border-slate-800 dark:bg-slate-900/90 dark:text-slate-400 dark:hover:text-cyan-300'
+                ? 'border-[#00D9E8]/60 bg-[#00D9E8]/12 text-cyan-700 dark:border-[#00D9E8]/50 dark:bg-[#00D9E8]/15 dark:text-[#00D9E8]'
+                : 'border-slate-200/90 bg-white/90 text-slate-500 hover:border-[#00D9E8]/50 hover:text-cyan-700 dark:border-slate-800 dark:bg-[#0B132B] dark:text-slate-400 dark:hover:text-[#00D9E8]'
             }`}
           >
-            <Snowflake className="h-4 w-4" />
+            <Snowflake className="h-4 w-4" aria-hidden="true" />
           </button>
           <button
             type="button"
             onClick={toggleDarkMode}
             aria-label={darkMode ? 'Switch to light theme' : 'Switch to dark theme'}
-            className="hidden sm:inline-flex h-9 w-9 items-center justify-center rounded-full border border-slate-200/90 bg-white/90 text-slate-600 transition-colors hover:border-emerald-500/40 hover:text-[#065F46] dark:border-slate-800 dark:bg-slate-900/90 dark:text-slate-300 dark:hover:text-emerald-400"
+            className="hidden sm:inline-flex h-9 w-9 items-center justify-center rounded-full border border-slate-200/90 bg-white/90 text-slate-600 transition-colors hover:border-[#087BFA]/45 hover:text-[#087BFA] dark:border-slate-800 dark:bg-[#0B132B] dark:text-slate-300 dark:hover:text-[#00D9E8]"
           >
-            {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            {darkMode ? <Sun className="h-4 w-4" aria-hidden="true" /> : <Moon className="h-4 w-4" aria-hidden="true" />}
           </button>
 
           {user ? (
             <button
               type="button"
               onClick={() => navigate(user.role === 'TENANT' ? '/tenant' : user.role === 'ADMIN' ? '/platform-admin' : '/dashboard')}
-              className="hidden sm:inline-flex min-h-[38px] items-center gap-1.5 rounded-full bg-[#065F46] px-4 py-1.5 text-xs font-semibold text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] transition-colors hover:bg-[#064E3B] whitespace-nowrap"
+              className="pg-btn-primary hidden min-h-[38px] rounded-full px-4 py-1.5 text-xs whitespace-nowrap sm:inline-flex"
             >
               <span>Open Portal</span>
-              <ArrowRight className="h-3.5 w-3.5" />
+              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           ) : (
             <>
@@ -159,7 +168,7 @@ export function PublicNavbar({
       </div>
 
       {mobileMenuOpen && (
-        <div className="mx-auto mt-2 max-w-7xl rounded-2xl border border-white/80 bg-white/85 p-4 shadow-xl backdrop-blur-xl lg:hidden dark:border-white/15 dark:bg-[#081224]/88">
+        <div className="pg-modal-panel mx-auto mt-2 max-h-[78vh] max-w-7xl overflow-y-auto rounded-2xl border border-slate-200 bg-white/95 p-4 shadow-xl backdrop-blur-xl lg:hidden dark:border-white/15 dark:bg-[#0B132B]/95">
           <nav aria-label="Mobile Navigation" className="flex flex-col gap-1">
             {navItems.map((item) =>
               item.isRoute ? (
@@ -167,7 +176,7 @@ export function PublicNavbar({
                   key={item.label}
                   to={item.href}
                   onClick={() => setMobileMenuOpen(false)}
-                  className="rounded-xl px-3.5 py-2.5 text-sm font-semibold text-slate-800 hover:bg-emerald-50/70 hover:text-[#065F46] dark:text-slate-200 dark:hover:bg-slate-800"
+                  className="rounded-xl px-3.5 py-2.5 text-sm font-semibold text-slate-800 hover:bg-slate-100 hover:text-[#087BFA] dark:text-slate-200 dark:hover:bg-slate-800/80 dark:hover:text-[#00D9E8]"
                 >
                   {item.label}
                 </Link>
@@ -176,7 +185,7 @@ export function PublicNavbar({
                   key={item.label}
                   href={item.href}
                   onClick={() => setMobileMenuOpen(false)}
-                  className="rounded-xl px-3.5 py-2.5 text-sm font-semibold text-slate-800 hover:bg-emerald-50/70 hover:text-[#065F46] dark:text-slate-200 dark:hover:bg-slate-800"
+                  className="rounded-xl px-3.5 py-2.5 text-sm font-semibold text-slate-800 hover:bg-slate-100 hover:text-[#087BFA] dark:text-slate-200 dark:hover:bg-slate-800/80 dark:hover:text-[#00D9E8]"
                 >
                   {item.label}
                 </a>
@@ -184,14 +193,28 @@ export function PublicNavbar({
             )}
             <div className="mt-2 flex items-center justify-between border-t border-slate-100 pt-3 dark:border-slate-800">
               <span className="text-xs font-medium text-slate-500 dark:text-slate-400">Appearance</span>
-              <button
-                type="button"
-                onClick={toggleDarkMode}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:text-slate-200"
-              >
-                {darkMode ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-                <span>{darkMode ? 'Light' : 'Dark'}</span>
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={toggleSnow}
+                  className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold ${
+                    snowEnabled
+                      ? 'border-[#00D9E8]/50 bg-[#00D9E8]/12 text-cyan-700 dark:text-[#00D9E8]'
+                      : 'border-slate-200 text-slate-700 dark:border-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  <Snowflake className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Snow</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={toggleDarkMode}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:text-slate-200"
+                >
+                  {darkMode ? <Sun className="h-3.5 w-3.5" aria-hidden="true" /> : <Moon className="h-3.5 w-3.5" aria-hidden="true" />}
+                  <span>{darkMode ? 'Light' : 'Dark'}</span>
+                </button>
+              </div>
             </div>
             {user ? (
               <button
@@ -200,7 +223,7 @@ export function PublicNavbar({
                   setMobileMenuOpen(false);
                   navigate(user.role === 'TENANT' ? '/tenant' : user.role === 'ADMIN' ? '/platform-admin' : '/dashboard');
                 }}
-                className="mt-2 min-h-[44px] w-full rounded-xl bg-[#065F46] px-4 py-2.5 text-sm font-semibold text-white"
+                className="pg-btn-primary mt-2 min-h-[44px] w-full rounded-xl px-4 py-2.5 text-sm"
               >
                 Open Portal
               </button>
@@ -209,7 +232,7 @@ export function PublicNavbar({
                 <Link
                   to="/login"
                   onClick={() => setMobileMenuOpen(false)}
-                  className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-slate-200 px-3 text-sm font-semibold dark:border-slate-700"
+                  className="pg-btn-secondary min-h-[44px] rounded-xl px-3 text-sm"
                 >
                   Login
                 </Link>
@@ -217,7 +240,7 @@ export function PublicNavbar({
                   <Link
                     to={ctaTarget}
                     onClick={() => setMobileMenuOpen(false)}
-                    className="inline-flex min-h-[44px] items-center justify-center rounded-xl bg-[#065F46] px-3 text-sm font-semibold text-white"
+                    className="pg-btn-primary min-h-[44px] rounded-xl px-3 text-sm"
                   >
                     {ctaText}
                   </Link>
@@ -225,7 +248,7 @@ export function PublicNavbar({
                   <a
                     href={ctaTarget}
                     onClick={() => setMobileMenuOpen(false)}
-                    className="inline-flex min-h-[44px] items-center justify-center rounded-xl bg-[#065F46] px-3 text-sm font-semibold text-white"
+                    className="pg-btn-primary min-h-[44px] rounded-xl px-3 text-sm"
                   >
                     {ctaText}
                   </a>

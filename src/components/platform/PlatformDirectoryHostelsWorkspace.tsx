@@ -22,6 +22,10 @@ import {
 import { ExactLocationPinField } from '../properties/ExactLocationPinField';
 import { HostelMediaEditor } from '../properties/HostelMediaEditor';
 import { AccessibleModal } from '../ui/AccessibleModal';
+import { ConfirmDialog } from '../ui/ConfirmDialog';
+import { EmptyState } from '../ui/EmptyState';
+import { ErrorRetryCard } from '../ui/ErrorRetryCard';
+import { PageSkeleton } from '../ui/PageSkeleton';
 import { Select } from '../ui/Select';
 import { useToast } from '../../context/ToastContext';
 import { apiFetch } from '../../lib/api';
@@ -210,6 +214,8 @@ export function PlatformDirectoryHostelsWorkspace() {
   });
   const [sendingActivation, setSendingActivation] = useState(false);
   const [generatedLink, setGeneratedLink] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<DirectoryHostelRow | null>(null);
+  const [deletingHostel, setDeletingHostel] = useState(false);
 
   // Bulk CSV / JSON Importer Modal
   const [bulkImportOpen, setBulkImportOpen] = useState(false);
@@ -618,14 +624,18 @@ export function PlatformDirectoryHostelsWorkspace() {
     }
   };
 
-  const handleDeleteUnclaimed = async (row: DirectoryHostelRow) => {
-    if (!window.confirm(`Remove unclaimed reference hostel "${row.name}"?`)) return;
+  const confirmDeleteUnclaimed = async () => {
+    if (!deleteTarget || deletingHostel) return;
+    setDeletingHostel(true);
     try {
-      await apiFetch(`/api/platform/directory-hostels/${row.id}`, { method: 'DELETE' });
-      showToast(`Removed "${row.name}" from directory.`);
+      await apiFetch(`/api/platform/directory-hostels/${deleteTarget.id}`, { method: 'DELETE' });
+      showToast(`Removed "${deleteTarget.name}" from directory.`);
+      setDeleteTarget(null);
       await loadData();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not delete hostel', 'error');
+    } finally {
+      setDeletingHostel(false);
     }
   };
 
@@ -725,7 +735,7 @@ export function PlatformDirectoryHostelsWorkspace() {
               setBulkPreview(null);
               setBulkImportOpen(true);
             }}
-            className="inline-flex min-h-[42px] shrink-0 items-center justify-center gap-2 rounded-xl border border-[#065F46]/40 bg-white px-4 py-2 text-xs font-semibold text-[#065F46] hover:bg-emerald-50 dark:border-emerald-700/60 dark:bg-slate-900 dark:text-emerald-300"
+            className="pg-btn-secondary inline-flex min-h-[42px] shrink-0 items-center justify-center gap-2 px-4 py-2 text-xs"
           >
             <Upload className="h-4 w-4" />
             <span>Bulk CSV Import</span>
@@ -733,7 +743,7 @@ export function PlatformDirectoryHostelsWorkspace() {
           <button
             type="button"
             onClick={() => setCreateOpen(true)}
-            className="inline-flex min-h-[42px] shrink-0 items-center justify-center gap-2 rounded-xl bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B]"
+            className="pg-btn-primary inline-flex min-h-[42px] shrink-0 items-center justify-center gap-2 px-4 py-2 text-xs"
           >
             <Plus className="h-4 w-4" />
             <span>Add Area Hostel</span>
@@ -742,13 +752,13 @@ export function PlatformDirectoryHostelsWorkspace() {
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 dark:border-slate-800 dark:bg-slate-900">
+        <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 dark:border-white/10 dark:bg-[#0B132B]">
           <button
             type="button"
             onClick={() => setActiveTab('hostels')}
-            className={`rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors ${
+            className={`min-h-[38px] rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors ${
               activeTab === 'hostels'
-                ? 'bg-[#065F46] text-white'
+                ? 'bg-[#087BFA] text-white'
                 : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
             }`}
           >
@@ -757,9 +767,9 @@ export function PlatformDirectoryHostelsWorkspace() {
           <button
             type="button"
             onClick={() => setActiveTab('claims')}
-            className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors ${
+            className={`inline-flex min-h-[38px] items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors ${
               activeTab === 'claims'
-                ? 'bg-[#065F46] text-white'
+                ? 'bg-[#087BFA] text-white'
                 : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
             }`}
           >
@@ -773,9 +783,9 @@ export function PlatformDirectoryHostelsWorkspace() {
           <button
             type="button"
             onClick={() => setActiveTab('reviews')}
-            className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors ${
+            className={`inline-flex min-h-[38px] items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors ${
               activeTab === 'reviews'
-                ? 'bg-[#065F46] text-white'
+                ? 'bg-[#087BFA] text-white'
                 : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
             }`}
           >
@@ -797,33 +807,29 @@ export function PlatformDirectoryHostelsWorkspace() {
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search hostel, locality, city..."
-              className="min-h-[40px] w-full rounded-xl border border-slate-200 bg-white py-2 pr-3 pl-9 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none dark:border-slate-800 dark:bg-slate-900 dark:text-white"
+              className="pg-input min-h-[40px] w-full py-2 pr-3 pl-9 text-sm"
             />
           </div>
         )}
       </div>
 
       {error && (
-        <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-300">
-          {error}
-        </div>
+        <ErrorRetryCard
+          title="Could not load directory hostels"
+          message={error}
+          onRetry={() => void loadData()}
+        />
       )}
 
       {loading ? (
-        <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900">
-          Loading directory hostels...
-        </div>
+        <PageSkeleton variant="cards" rows={4} label="Loading directory hostels" />
       ) : activeTab === 'hostels' ? (
         filteredHostels.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center dark:border-slate-700 dark:bg-slate-900">
-            <Building2 className="mx-auto h-10 w-10 text-slate-400" />
-            <p className="mt-3 font-display text-base font-bold text-slate-900 dark:text-white">
-              No curated area hostels added yet
-            </p>
-            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              Click “Add Area Hostel” to list local hostels so students see real results in that area.
-            </p>
-          </div>
+          <EmptyState
+            icon={<Building2 className="h-5 w-5" />}
+            title="No curated area hostels added yet"
+            description="Click “Add Area Hostel” to list local hostels so students see real results in that area."
+          />
         ) : (
           <div className="grid gap-4 md:grid-cols-2">
             {filteredHostels.map((h) => {
@@ -899,15 +905,15 @@ export function PlatformDirectoryHostelsWorkspace() {
                     </p>
                   </div>
 
-                  <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 dark:border-slate-800">
+                  <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 dark:border-white/10">
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
                         onClick={() => void handleToggleVisibility(h)}
-                        className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold ${
+                        className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold ${
                           h.isPublic
-                            ? 'border-emerald-600/40 bg-emerald-50 text-[#065F46] dark:bg-emerald-950/50 dark:text-emerald-300'
-                            : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                            ? 'border-[#087BFA]/40 bg-[#087BFA]/10 text-[#087BFA] dark:border-[#00D9E8]/30 dark:bg-[#00D9E8]/10 dark:text-[#00D9E8]'
+                            : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-white/10 dark:bg-white/5 dark:text-slate-300'
                         }`}
                       >
                         {h.isPublic ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
@@ -918,7 +924,7 @@ export function PlatformDirectoryHostelsWorkspace() {
                         href={`/pg/${h.slug}`}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex min-h-[34px] items-center rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                        className="pg-btn-secondary inline-flex min-h-[40px] items-center px-2.5 py-1 text-xs"
                       >
                         Preview Page ↗
                       </a>
@@ -930,7 +936,7 @@ export function PlatformDirectoryHostelsWorkspace() {
                           <button
                             type="button"
                             onClick={() => openEditModal(h)}
-                            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                            className="pg-btn-secondary inline-flex min-h-[40px] items-center gap-1.5 px-2.5 py-1 text-xs"
                           >
                             <Pencil className="h-3.5 w-3.5" />
                             <span>Edit &amp; Photos</span>
@@ -945,16 +951,16 @@ export function PlatformDirectoryHostelsWorkspace() {
                                 city: h.city,
                               })
                             }
-                            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-[#065F46] px-3 py-1 text-xs font-semibold text-white hover:bg-[#064E3B]"
+                            className="pg-btn-primary inline-flex min-h-[40px] items-center gap-1.5 px-3 py-1 text-xs"
                           >
                             <Send className="h-3.5 w-3.5" />
                             <span>Send Activation</span>
                           </button>
                           <button
                             type="button"
-                            onClick={() => void handleDeleteUnclaimed(h)}
+                            onClick={() => setDeleteTarget(h)}
                             aria-label={`Remove ${h.name}`}
-                            className="inline-flex min-h-[34px] items-center rounded-lg border border-rose-200 p-2 text-rose-600 hover:bg-rose-50 dark:border-rose-900/50 dark:text-rose-400 dark:hover:bg-rose-950/40"
+                            className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg border border-rose-200 p-2 text-rose-600 hover:bg-rose-50 dark:border-rose-900/50 dark:text-rose-400 dark:hover:bg-rose-950/40"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -969,21 +975,17 @@ export function PlatformDirectoryHostelsWorkspace() {
         )
       ) : activeTab === 'reviews' ? (
         pendingReviews.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center dark:border-slate-700 dark:bg-slate-900">
-            <ShieldAlert className="mx-auto h-10 w-10 text-slate-400" />
-            <p className="mt-3 font-display text-base font-bold text-slate-900 dark:text-white">
-              No suspicious or held ratings right now
-            </p>
-            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              When sudden low-rating spikes trigger anti-spam protection, held ratings appear here for verification.
-            </p>
-          </div>
+          <EmptyState
+            icon={<ShieldAlert className="h-5 w-5" />}
+            title="No suspicious or held ratings right now"
+            description="When sudden low-rating spikes trigger anti-spam protection, held ratings appear here for verification."
+          />
         ) : (
           <div className="space-y-3">
             {pendingReviews.map((rev) => (
               <div
                 key={rev.id}
-                className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900 sm:flex-row sm:items-center"
+                className="pg-card-static flex flex-col justify-between gap-4 p-4 sm:flex-row sm:items-center"
               >
                 <div className="space-y-1.5">
                   <div className="flex flex-wrap items-center gap-2">
@@ -1025,7 +1027,7 @@ export function PlatformDirectoryHostelsWorkspace() {
                   <button
                     type="button"
                     onClick={() => void handleModerateReview(rev.id, 'APPROVE')}
-                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#065F46] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#064E3B]"
+                    className="pg-btn-primary inline-flex min-h-[40px] items-center gap-1.5 px-3.5 py-2 text-xs"
                   >
                     <CheckCircle2 className="h-3.5 w-3.5" />
                     <span>Approve &amp; Publish</span>
@@ -1033,7 +1035,7 @@ export function PlatformDirectoryHostelsWorkspace() {
                   <button
                     type="button"
                     onClick={() => void handleModerateReview(rev.id, 'HIDE')}
-                    className="inline-flex min-h-[38px] items-center rounded-xl border border-rose-200 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50 dark:border-rose-900/50 dark:text-rose-300 dark:hover:bg-rose-950/30"
+                    className="inline-flex min-h-[40px] items-center rounded-xl border border-rose-200 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50 dark:border-rose-900/50 dark:text-rose-300 dark:hover:bg-rose-950/30"
                   >
                     Hide Spam
                   </button>
@@ -1057,7 +1059,7 @@ export function PlatformDirectoryHostelsWorkspace() {
           {claims.map((c) => (
             <div
               key={c.id}
-              className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900 sm:flex-row sm:items-center"
+              className="pg-card-static flex flex-col justify-between gap-4 p-4 sm:flex-row sm:items-center"
             >
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
@@ -1109,7 +1111,7 @@ export function PlatformDirectoryHostelsWorkspace() {
                           accountTier: c.requestedAccountTier,
                         })
                       }
-                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#065F46] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#064E3B]"
+                      className="pg-btn-primary inline-flex min-h-[40px] items-center gap-1.5 px-3.5 py-2 text-xs"
                     >
                       <CheckCircle2 className="h-3.5 w-3.5" />
                       <span>Approve &amp; Send Activation</span>
@@ -1117,7 +1119,7 @@ export function PlatformDirectoryHostelsWorkspace() {
                     <button
                       type="button"
                       onClick={() => void handleRejectClaim(c.id)}
-                      className="inline-flex min-h-[38px] items-center rounded-xl border border-rose-200 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50 dark:border-rose-900/50 dark:text-rose-300 dark:hover:bg-rose-950/30"
+                      className="inline-flex min-h-[40px] items-center rounded-xl border border-rose-200 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50 dark:border-rose-900/50 dark:text-rose-300 dark:hover:bg-rose-950/30"
                     >
                       Reject
                     </button>
@@ -1136,7 +1138,7 @@ export function PlatformDirectoryHostelsWorkspace() {
         onClose={() => !creating && setCreateOpen(false)}
         ariaLabel="Add Area Directory Hostel"
       >
-        <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
+        <div className="pg-modal-panel max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B132B]">
           <div className="mb-4">
             <h3 className="font-display text-lg font-bold text-slate-900 dark:text-white">
               Add Area Directory Hostel
@@ -1486,14 +1488,14 @@ export function PlatformDirectoryHostelsWorkspace() {
                 setCreateOpen(false);
                 resetCreateForm();
               }}
-              className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:text-slate-300"
+              className="pg-btn-secondary min-h-10 px-4 py-2 text-xs"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={creating}
-              className="rounded-xl bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
+              className="pg-btn-primary min-h-10 px-4 py-2 text-xs disabled:opacity-60"
             >
               {creating ? createStatusText || 'Creating...' : 'Create Directory Listing'}
             </button>
@@ -1510,7 +1512,7 @@ export function PlatformDirectoryHostelsWorkspace() {
         ariaLabel="Edit Directory Hostel and Media"
       >
         {editingHostel && (
-          <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
+          <div className="pg-modal-panel max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B132B]">
             <div className="mb-4">
               <h3 className="font-display text-lg font-bold text-slate-900 dark:text-white">
                 Edit Directory Hostel &amp; Gallery
@@ -1723,14 +1725,14 @@ export function PlatformDirectoryHostelsWorkspace() {
                   type="button"
                   disabled={savingEdit}
                   onClick={closeEditModal}
-                  className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:text-slate-300"
+                  className="pg-btn-secondary min-h-10 px-4 py-2 text-xs"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={savingEdit}
-                  className="rounded-xl bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
+                  className="pg-btn-primary min-h-10 px-4 py-2 text-xs disabled:opacity-60"
                 >
                   {savingEdit ? 'Saving...' : 'Save Changes & Gallery'}
                 </button>
@@ -1747,7 +1749,7 @@ export function PlatformDirectoryHostelsWorkspace() {
         onClose={() => !sendingActivation && setActivationTarget(null)}
         ariaLabel="Send Hostel Activation Link"
       >
-        <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
+        <div className="pg-modal-panel max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B132B]">
           <div className="mb-4">
             <h3 className="font-display text-lg font-bold text-slate-900 dark:text-white">
               Send Hostel Activation Link
@@ -1991,7 +1993,7 @@ export function PlatformDirectoryHostelsWorkspace() {
               type="button"
               disabled={bulkBusy || !bulkCsvText.trim()}
               onClick={() => void handleBulkPreviewOrImport(true)}
-              className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200"
+              className="pg-btn-secondary min-h-10 px-4 py-2 text-xs disabled:opacity-50"
             >
               {bulkBusy ? 'Checking...' : 'Preview Clean Filter'}
             </button>
@@ -1999,13 +2001,30 @@ export function PlatformDirectoryHostelsWorkspace() {
               type="button"
               disabled={bulkBusy || !bulkCsvText.trim()}
               onClick={() => void handleBulkPreviewOrImport(false)}
-              className="rounded-xl bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-50"
+              className="pg-btn-primary min-h-10 px-4 py-2 text-xs disabled:opacity-50"
             >
               {bulkBusy ? 'Importing...' : 'Import Clean Location Hostels'}
             </button>
           </div>
         </div>
       </AccessibleModal>
+
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        title="Remove Unclaimed Reference Hostel"
+        description={
+          deleteTarget
+            ? `Remove unclaimed reference hostel "${deleteTarget.name}" (${deleteTarget.locality}, ${deleteTarget.city})?`
+            : ''
+        }
+        confirmLabel="Remove Hostel"
+        destructive
+        loading={deletingHostel}
+        onConfirm={() => void confirmDeleteUnclaimed()}
+        onCancel={() => {
+          if (!deletingHostel) setDeleteTarget(null);
+        }}
+      />
     </div>
   );
 }

@@ -275,8 +275,8 @@ export function DashboardLayout({
         robots="noindex,nofollow"
       />
       {/* Desktop Sidebar */}
-      <aside className="hidden w-64 shrink-0 border-r border-white/75 md:sticky md:top-0 md:h-screen md:overflow-y-auto md:block dark:border-white/10">
-          <div className="min-h-screen bg-white/72 px-4 py-5 backdrop-blur-xl dark:bg-[#071121]/78">
+      <aside className="hidden w-64 shrink-0 border-r border-slate-200/80 md:sticky md:top-0 md:h-screen md:overflow-y-auto md:block dark:border-white/10">
+          <div className="min-h-screen bg-white/90 px-4 py-5 backdrop-blur-xl dark:bg-[#050B24]/92">
             <div>
               <div className="flex items-center justify-between px-2 pb-5">
                 <Link to="/" className="inline-flex">
@@ -284,12 +284,12 @@ export function DashboardLayout({
                 </Link>
               </div>
 
-              <div className="mb-4 rounded-xl border border-slate-200/80 bg-[#FAFCFB] px-3 py-2.5 dark:border-slate-800 dark:bg-slate-950">
+              <div className="mb-4 rounded-xl border border-slate-200/80 bg-slate-50/90 px-3 py-2.5 dark:border-slate-800/80 dark:bg-[#0B132B]">
                 <p className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
                   {organization?.name || 'Hostel Register'}
                 </p>
                 <p className="mt-0.5 flex items-center gap-1.5 truncate text-xs text-slate-500 dark:text-slate-400">
-                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#10B981]" />
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
                   <span className="truncate">
                     {user?.name} · {user?.role === 'OWNER' ? 'Owner' : 'Manager'}
                   </span>
@@ -308,11 +308,11 @@ export function DashboardLayout({
                       to={item.to}
                       className={`flex min-h-[42px] items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium transition-colors whitespace-nowrap ${
                         active
-                          ? 'bg-emerald-50 text-[#065F46] font-semibold shadow-2xs dark:bg-emerald-950/60 dark:text-emerald-300'
-                          : 'text-slate-600 hover:bg-[#FAFCFB] hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100'
+                          ? 'bg-[#087BFA]/12 text-[#087BFA] font-semibold dark:bg-[#087BFA]/20 dark:text-[#00D9E8]'
+                          : 'text-slate-600 hover:bg-slate-100/80 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-100'
                       }`}
                     >
-                      <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-[#065F46] dark:text-emerald-400' : ''}`} />
+                      <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-[#087BFA] dark:text-[#00D9E8]' : ''}`} />
                       <span className="leading-snug">{item.label}</span>
                     </Link>
                   );
@@ -326,7 +326,7 @@ export function DashboardLayout({
                     className={`flex min-h-[42px] w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-sm font-semibold transition-colors ${
                       desktopMoreOpen || isMoreActive
                         ? 'bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-white'
-                        : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white'
+                        : 'text-slate-600 hover:bg-slate-100/70 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/70 dark:hover:text-white'
                     }`}
                   >
                     <span className="flex items-center gap-3">
@@ -339,7 +339,7 @@ export function DashboardLayout({
                     <div
                       role="menu"
                       aria-label="More account options"
-                      className="absolute left-0 top-full z-40 mt-1.5 w-full rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700 dark:bg-[#0E1A24]"
+                      className="pg-modal-panel absolute left-0 top-full z-40 mt-1.5 w-full rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700/80 dark:bg-[#0B132B]"
                     >
                       {getVisibleMoreMenuItems(user?.role)
                         .filter((item) => !CORE_NAV_IDS.has(item.id))
@@ -353,8 +353,8 @@ export function DashboardLayout({
                               onClick={() => setDesktopMoreOpen(false)}
                               className={`flex min-h-10 items-center gap-2.5 rounded-lg px-3 py-2 text-sm ${
                                 isNavItemActive(item.id)
-                                  ? 'bg-emerald-50 font-semibold text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200'
-                                  : 'text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800'
+                                  ? 'bg-[#087BFA]/12 font-semibold text-[#087BFA] dark:bg-[#087BFA]/20 dark:text-[#00D9E8]'
+                                  : 'text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800/70'
                               }`}
                             >
                               <Icon className="h-4 w-4 shrink-0" />
@@ -373,7 +373,7 @@ export function DashboardLayout({
                 to="/dashboard/about"
                 className={`flex min-h-[40px] w-full items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
                   isNavItemActive('about')
-                    ? 'bg-emerald-50 font-semibold text-[#065F46] dark:bg-emerald-950/60 dark:text-emerald-300'
+                    ? 'bg-[#087BFA]/12 font-semibold text-[#087BFA] dark:bg-[#087BFA]/20 dark:text-[#00D9E8]'
                     : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100'
                 }`}
               >
@@ -402,7 +402,7 @@ export function DashboardLayout({
 
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col lg:min-h-0">
-        <header className="sticky top-0 z-30 flex flex-col gap-3 border-b border-white/70 bg-white/75 px-3 py-2.5 backdrop-blur-xl sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-6 sm:py-3 dark:border-white/10 dark:bg-[#060F1E]/85">
+        <header className="sticky top-0 z-30 flex flex-col gap-3 border-b border-slate-200/80 bg-white/85 px-3 py-2.5 backdrop-blur-xl sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-6 sm:py-3 dark:border-white/10 dark:bg-[#050B24]/88">
           <div className="flex min-w-0 flex-1 items-center justify-between gap-1.5 sm:gap-2">
             <div className="min-w-0 flex-1">
               {breadcrumb && (
@@ -458,9 +458,9 @@ export function DashboardLayout({
                 aria-label="Open account menu"
                 aria-expanded={accountMenuOpen}
                 aria-haspopup="menu"
-                className="flex h-11 w-11 min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-slate-300 bg-white text-xs font-medium text-slate-800 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:border-white/20 dark:bg-slate-900 dark:text-slate-100"
+                className="flex h-11 w-11 min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-800 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087BFA] dark:border-slate-700/80 dark:bg-[#0B132B] dark:text-slate-100"
               >
-                <span className="flex h-7 w-7 items-center justify-center overflow-hidden rounded-full bg-teal-100 text-[11px] font-bold text-teal-800 dark:bg-teal-950 dark:text-teal-300">
+                <span className="flex h-7 w-7 items-center justify-center overflow-hidden rounded-full bg-[#087BFA]/15 text-[11px] font-bold text-[#087BFA] dark:bg-[#00D9E8]/20 dark:text-[#00D9E8]">
                   <AuthorizedImage
                     src={user?.photoUrl}
                     alt={user?.name || 'User'}
@@ -472,7 +472,7 @@ export function DashboardLayout({
               {accountMenuOpen && (
                 <div
                   role="menu"
-                  className="absolute right-0 z-30 mt-2 w-56 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg dark:border-slate-800 dark:bg-slate-900"
+                  className="pg-modal-panel absolute right-0 z-30 mt-2 w-56 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-800 dark:bg-[#0B132B]"
                 >
                   <div className="border-b border-slate-100 px-3 py-2 dark:border-slate-800">
                     <p className="truncate text-xs font-semibold text-slate-900 dark:text-white">{user?.name}</p>
@@ -482,14 +482,6 @@ export function DashboardLayout({
                     to="/dashboard/settings?tab=account"
                     onClick={() => setAccountMenuOpen(false)}
                     className="mt-1 flex min-h-[40px] items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
-                  >
-                    <User className="h-3.5 w-3.5" />
-                    <span>My Profile</span>
-                  </Link>
-                  <Link
-                    to="/dashboard/settings?tab=account"
-                    onClick={() => setAccountMenuOpen(false)}
-                    className="flex min-h-[40px] items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
                   >
                     <Settings className="h-3.5 w-3.5" />
                     <span>Account Settings</span>
@@ -564,9 +556,9 @@ export function DashboardLayout({
                 aria-label="Open account menu"
                 aria-expanded={accountMenuOpen}
                 aria-haspopup="menu"
-                className="flex min-h-[40px] items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                className="flex min-h-[40px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087BFA] dark:border-slate-700/80 dark:bg-[#0B132B] dark:text-slate-200 dark:hover:bg-slate-800"
               >
-                <span className="flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded-full bg-teal-100 text-[11px] font-bold text-teal-800 dark:bg-teal-950 dark:text-teal-300">
+                <span className="flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[#087BFA]/15 text-[11px] font-bold text-[#087BFA] dark:bg-[#00D9E8]/20 dark:text-[#00D9E8]">
                   <AuthorizedImage
                     src={user?.photoUrl}
                     alt={user?.name || 'User'}
@@ -581,7 +573,7 @@ export function DashboardLayout({
               {accountMenuOpen && (
                 <div
                   role="menu"
-                  className="absolute right-0 z-30 mt-2 w-56 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg dark:border-slate-800 dark:bg-slate-900"
+                  className="pg-modal-panel absolute right-0 z-30 mt-2 w-56 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-800 dark:bg-[#0B132B]"
                 >
                   <div className="border-b border-slate-100 px-3 py-2 dark:border-slate-800">
                     <p className="truncate text-xs font-semibold text-slate-900 dark:text-white">{user?.name}</p>
@@ -591,14 +583,6 @@ export function DashboardLayout({
                     to="/dashboard/settings?tab=account"
                     onClick={() => setAccountMenuOpen(false)}
                     className="mt-1 flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
-                  >
-                    <User className="h-3.5 w-3.5" />
-                    <span>My Profile</span>
-                  </Link>
-                  <Link
-                    to="/dashboard/settings?tab=account"
-                    onClick={() => setAccountMenuOpen(false)}
-                    className="flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
                   >
                     <Settings className="h-3.5 w-3.5" />
                     <span>Account Settings</span>
@@ -655,7 +639,7 @@ export function DashboardLayout({
 
         <main className="min-w-0 flex-1 p-4 pb-28 sm:p-6 sm:pb-28 lg:p-8 lg:pb-8">
           {organization?.accountTier === 'LISTING_ONLY' && user?.role === 'OWNER' && (
-            <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-3 text-sm dark:border-emerald-500/25 dark:bg-emerald-950/35">
+            <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#087BFA]/30 bg-[#087BFA]/8 px-4 py-3 text-sm dark:border-[#00D9E8]/25 dark:bg-[#0B132B]">
               <div className="min-w-0">
                 <p className="font-display font-bold text-slate-900 dark:text-white">
                   Listing-Only Mode Active — Your hostel is visible for student leads
@@ -667,7 +651,7 @@ export function DashboardLayout({
               <div className="flex flex-wrap items-center gap-2">
                 <Link
                   to="/dashboard/properties?editPublic=1"
-                  className="inline-flex min-h-[38px] shrink-0 items-center rounded-xl border border-emerald-600/40 bg-white px-3.5 py-1.5 text-xs font-semibold text-[#065F46] hover:bg-emerald-50 dark:border-emerald-700/60 dark:bg-slate-900 dark:text-emerald-300"
+                  className="pg-btn-secondary min-h-[38px] shrink-0 px-3.5 py-1.5 text-xs"
                 >
                   Edit Public Listing &amp; Media
                 </Link>
@@ -680,7 +664,9 @@ export function DashboardLayout({
               </div>
             </div>
           )}
-          {children}
+          <div key={location.pathname} className="pg-page-enter">
+            {children}
+          </div>
         </main>
       </div>
 
@@ -699,7 +685,7 @@ export function DashboardLayout({
             onClick={() => setMoreOpen(false)}
             aria-hidden="true"
           />
-          <div className="relative z-50 w-full max-w-lg rounded-t-3xl border-t border-slate-200 bg-white pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl dark:border-white/15 dark:bg-[#0D1821]">
+          <div className="relative z-50 w-full max-w-lg rounded-t-3xl border-t border-slate-200 bg-white pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl dark:border-white/15 dark:bg-[#0B132B]">
             <div className="flex justify-center pt-2.5">
               <span className="h-1 w-10 rounded-full bg-slate-300 dark:bg-white/20" aria-hidden="true" />
             </div>
@@ -734,11 +720,11 @@ export function DashboardLayout({
                       onClick={() => setMoreOpen(false)}
                       className={`flex min-h-[52px] items-center gap-3 rounded-xl border px-3.5 py-2.5 transition-colors ${
                         active
-                          ? 'border-emerald-600 bg-emerald-50 text-[#065F46] dark:border-emerald-500 dark:bg-emerald-950/50 dark:text-emerald-200'
-                          : 'border-slate-200 bg-[#FAFCFB] text-slate-800 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-200 dark:hover:bg-slate-800'
+                          ? 'border-[#087BFA] bg-[#087BFA]/10 text-[#087BFA] dark:border-[#00D9E8]/50 dark:bg-[#087BFA]/20 dark:text-[#00D9E8]'
+                          : 'border-slate-200 bg-slate-50/70 text-slate-800 hover:bg-slate-100 dark:border-slate-800 dark:bg-[#070E28] dark:text-slate-200 dark:hover:bg-slate-800'
                       }`}
                     >
-                      <Icon className="h-5 w-5 shrink-0 text-[#065F46] dark:text-emerald-400" />
+                      <Icon className="h-5 w-5 shrink-0 text-[#087BFA] dark:text-[#00D9E8]" />
                       <div className="min-w-0">
                         <p className="text-sm font-semibold leading-tight">{item.label}</p>
                         <p className="truncate text-xs text-slate-500 dark:text-slate-400">{item.sub}</p>
@@ -773,10 +759,10 @@ export function DashboardLayout({
         </div>
       )}
 
-      {/* Android 17 / IG Floating Pill Dock with Shared Sliding Active Indicator */}
+      {/* Floating Pill Dock with Shared Sliding Active Indicator */}
       <nav
         aria-label="Owner bottom navigation"
-        className="fixed inset-x-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-30 mx-auto max-w-md rounded-2xl border border-slate-200/90 bg-white/92 p-1.5 shadow-[0_12px_32px_rgba(2,6,23,0.18)] backdrop-blur-xl md:hidden dark:border-white/15 dark:bg-[#0B1722]/94"
+        className="fixed inset-x-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-30 mx-auto max-w-md rounded-2xl border border-slate-200/90 bg-white/95 p-1.5 shadow-[0_12px_32px_rgba(5,11,36,0.16)] backdrop-blur-xl md:hidden dark:border-white/15 dark:bg-[#0B132B]/95"
       >
         {(() => {
           const activeDockIndex = moreOpen ? 3 : isBottomHome ? 0 : isBottomStudents ? 1 : isBottomRent ? 2 : 3;
@@ -791,15 +777,15 @@ export function DashboardLayout({
                 className="pointer-events-none absolute inset-y-0 left-0 w-1/4 p-0.5 transition-transform duration-300 ease-out"
                 style={{ transform: `translateX(${activeDockIndex * 100}%)` }}
               >
-                <span className="block h-full w-full rounded-xl border border-emerald-500/35 bg-emerald-600/12 shadow-xs dark:border-emerald-400/40 dark:bg-emerald-500/20" />
+                <span className="block h-full w-full rounded-xl border border-[#087BFA]/30 bg-[#087BFA]/10 shadow-2xs dark:border-[#00D9E8]/35 dark:bg-[#087BFA]/20" />
               </span>
 
               <Link
                 to="/dashboard"
                 aria-current={homeActive ? 'page' : undefined}
-                className={`relative z-10 flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                className={`relative z-10 flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087BFA] ${
                   homeActive
-                    ? 'text-[#065F46] dark:text-emerald-300'
+                    ? 'text-[#087BFA] dark:text-[#00D9E8]'
                     : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
                 }`}
               >
@@ -812,9 +798,9 @@ export function DashboardLayout({
               <Link
                 to="/dashboard/tenants"
                 aria-current={studentsActive ? 'page' : undefined}
-                className={`relative z-10 flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                className={`relative z-10 flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087BFA] ${
                   studentsActive
-                    ? 'text-[#065F46] dark:text-emerald-300'
+                    ? 'text-[#087BFA] dark:text-[#00D9E8]'
                     : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
                 }`}
               >
@@ -824,7 +810,7 @@ export function DashboardLayout({
                     <span
                       aria-label={`${studentsBadgeCount} student alerts`}
                       data-testid="dock-badge-students"
-                      className="absolute -top-1 -right-2 inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-sky-500 px-1 font-mono text-[9px] font-bold leading-none text-slate-950"
+                      className="absolute -top-1 -right-2 inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-[#087BFA] px-1 font-mono text-[9px] font-bold leading-none text-white"
                     >
                       {studentsBadgeCount > 9 ? '9+' : studentsBadgeCount}
                     </span>
@@ -836,9 +822,9 @@ export function DashboardLayout({
               <Link
                 to="/dashboard/billing"
                 aria-current={rentActive ? 'page' : undefined}
-                className={`relative z-10 flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                className={`relative z-10 flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087BFA] ${
                   rentActive
-                    ? 'text-[#065F46] dark:text-emerald-300'
+                    ? 'text-[#087BFA] dark:text-[#00D9E8]'
                     : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
                 }`}
               >
@@ -861,9 +847,9 @@ export function DashboardLayout({
                 type="button"
                 onClick={() => setMoreOpen((prev) => !prev)}
                 aria-expanded={moreOpen}
-                className={`relative z-10 flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                className={`relative z-10 flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087BFA] ${
                   moreActive
-                    ? 'text-[#065F46] dark:text-emerald-300'
+                    ? 'text-[#087BFA] dark:text-[#00D9E8]'
                     : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
                 }`}
               >

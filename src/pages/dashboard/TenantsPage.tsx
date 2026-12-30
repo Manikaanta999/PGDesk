@@ -648,7 +648,7 @@ export function TenantsPage() {
                   type="button"
                   disabled={inviteBusyId === t.id}
                   onClick={() => void handleIssueStudentInvite(t)}
-                  className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-[#065F46] hover:bg-emerald-100 disabled:opacity-50 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300"
+                  className="inline-flex items-center gap-1 rounded-md border border-[#087BFA]/30 bg-[#087BFA]/10 px-2 py-1 text-[11px] font-semibold text-[#087BFA] hover:bg-[#087BFA]/15 disabled:opacity-50 dark:border-[#00D9E8]/30 dark:bg-[#00D9E8]/10 dark:text-[#00D9E8]"
                 >
                   <Link2 className="h-3 w-3" />
                   <span>{inviteBusyId === t.id ? 'Creating...' : 'Invite Link'}</span>
@@ -670,9 +670,9 @@ export function TenantsPage() {
                         defaultType: t.balanceDue > 0 ? 'RENT_REMINDER' : 'TENANT_ADMISSION',
                       })
                     }
-                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-white/10 dark:text-slate-200 dark:hover:bg-white/5"
                   >
-                    <MessageCircle className="h-3 w-3 text-[#065F46] dark:text-emerald-400" />
+                    <MessageCircle className="h-3 w-3 text-[#087BFA] dark:text-[#00D9E8]" />
                     <span>WhatsApp</span>
                   </button>
                 )}
@@ -694,7 +694,7 @@ export function TenantsPage() {
             type="button"
             onClick={() => void handleDownloadCsv()}
             disabled={exportingCsv || tenants.length === 0}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+            className="pg-btn-secondary px-3.5 py-2 text-xs disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
           >
             <Download className="h-3.5 w-3.5" />
             <span>{exportingCsv ? 'Preparing CSV...' : 'Download CSV'}</span>
@@ -702,7 +702,7 @@ export function TenantsPage() {
           <button
             type="button"
             onClick={() => setHistoricalModalOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+            className="pg-btn-secondary px-3.5 py-2 text-xs whitespace-nowrap"
           >
             <History className="h-3.5 w-3.5" />
             <span>Add Previous Stay</span>
@@ -716,7 +716,7 @@ export function TenantsPage() {
               setStep(1);
               setWizardOpen(true);
             }}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[#065F46] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] whitespace-nowrap"
+            className="pg-btn-primary px-3.5 py-2 text-xs whitespace-nowrap"
           >
             <Plus className="h-3.5 w-3.5" />
             <span>Add Student</span>
@@ -750,28 +750,9 @@ export function TenantsPage() {
           <div className="space-y-3">
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
-                {(isOwner || user?.role === 'MANAGER') && t.recordSource !== 'HISTORICAL_IMPORT' && t.status !== 'LEFT' && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setWhatsappTarget({
-                        tenantId: t.id,
-                        tenantName: t.name,
-                        phone: t.phone,
-                        balanceDue: t.balanceDue,
-                        paidAmount: t.paidTotal,
-                        whatsappOptedOut: Boolean(t.whatsappNotificationOptOutAt),
-                        defaultType: t.balanceDue > 0 ? 'RENT_REMINDER' : 'TENANT_ADMISSION',
-                      })
-                    }
-                    className="font-medium text-[#065F46] hover:underline whitespace-nowrap dark:text-emerald-400"
-                  >
-                    WhatsApp
-                  </button>
-                )}
                 <Link
                   to={`/dashboard/tenants/${t.id}`}
-                  className="font-semibold text-slate-900 hover:text-[#065F46] dark:text-white dark:hover:text-teal-400"
+                  className="font-semibold text-slate-900 hover:text-[#087BFA] dark:text-white dark:hover:text-[#00D9E8]"
                 >
                   {formatTitleCase(t.name)}
                 </Link>
@@ -862,14 +843,14 @@ export function TenantsPage() {
                         defaultType: t.balanceDue > 0 ? 'RENT_REMINDER' : 'TENANT_ADMISSION',
                       })
                     }
-                    className="font-medium text-[#065F46] hover:underline whitespace-nowrap dark:text-emerald-400"
+                    className="font-medium text-[#087BFA] hover:underline whitespace-nowrap dark:text-[#00D9E8]"
                   >
                     WhatsApp
                   </button>
                 )}
                 <Link
                   to={`/dashboard/tenants/${t.id}`}
-                  className="font-semibold text-[#065F46] hover:underline whitespace-nowrap dark:text-emerald-400"
+                  className="font-semibold text-[#087BFA] hover:underline whitespace-nowrap dark:text-[#00D9E8]"
                 >
                   Profile
                 </Link>
@@ -924,17 +905,17 @@ export function TenantsPage() {
         <AccessibleModal
           open
           busy={submitting}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#050B24]/65 p-4 backdrop-blur-md"
           onClose={() => {
             setWizardOpen(false);
             setSearchParams({});
           }}
           ariaLabel="Onboard New Tenant"
         >
-          <div className="flex max-h-[88vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-[#0E1A24]">
-            <div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-6 pb-4 pt-5 dark:border-slate-800">
+          <div className="pg-modal-panel flex max-h-[88vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-white/10 dark:bg-[#0B132B]">
+            <div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-6 pb-4 pt-5 dark:border-white/10">
               <div>
-                <h3 className="font-display text-lg font-semibold">Onboard New Tenant</h3>
+                <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">Onboard New Tenant</h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   Step {step} of 4 · {step === 1 ? 'Personal Details' : step === 2 ? 'KYC & Emergency Contact (Optional)' : step === 3 ? 'Bed Assignment' : 'Rent & Deposit'}
                 </p>
@@ -946,6 +927,7 @@ export function TenantsPage() {
                   setSearchParams({});
                 }}
                 aria-label="Close onboarding wizard"
+                className="inline-flex min-h-10 min-w-10 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-white/10"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -1402,7 +1384,7 @@ export function TenantsPage() {
                   type="button"
                   onClick={handleOnboardSubmit}
                   disabled={submitting || !form.bedId}
-                  className="min-h-[44px] rounded-xl bg-emerald-600 px-5 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-slate-950 dark:hover:bg-emerald-400"
+                  className="pg-btn-primary min-h-[44px] px-5 py-2 text-sm disabled:opacity-50"
                 >
                   {submitting ? 'Onboarding...' : 'Confirm & Assign Bed'}
                 </button>
@@ -1419,12 +1401,17 @@ export function TenantsPage() {
           onClose={() => setInviteModalData(null)}
           ariaLabel="Student Portal Invitation"
         >
-          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
+          <div className="pg-modal-panel max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B132B]">
             <div className="flex items-center justify-between pb-3">
               <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
                 Portal Invite · {inviteModalData.tenantName}
               </h3>
-              <button type="button" onClick={() => setInviteModalData(null)} aria-label="Close invite modal">
+              <button
+                type="button"
+                onClick={() => setInviteModalData(null)}
+                aria-label="Close invite modal"
+                className="inline-flex min-h-10 min-w-10 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-white/10"
+              >
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -1435,8 +1422,8 @@ export function TenantsPage() {
               </p>
             )}
             {inviteModalData.url && (
-              <div className="mt-4 space-y-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 dark:border-emerald-900/60 dark:bg-emerald-950/30">
-                <p className="text-[11px] font-semibold text-[#065F46] dark:text-emerald-300">
+              <div className="mt-4 space-y-2 rounded-xl border border-[#087BFA]/30 bg-[#087BFA]/5 p-3 dark:border-[#00D9E8]/25 dark:bg-[#00D9E8]/5">
+                <p className="text-[11px] font-semibold text-[#087BFA] dark:text-[#00D9E8]">
                   Single-use Invitation Link (Valid 24 hours)
                 </p>
                 <div className="flex gap-2">
@@ -1444,7 +1431,7 @@ export function TenantsPage() {
                     readOnly
                     value={inviteModalData.url}
                     aria-label="Student invitation link"
-                    className="min-w-0 flex-1 rounded border border-slate-200 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    className="pg-input min-w-0 flex-1 px-2.5 py-1.5 text-xs"
                   />
                   <button
                     type="button"
@@ -1454,7 +1441,7 @@ export function TenantsPage() {
                         () => showToast('Could not copy link', 'error')
                       );
                     }}
-                    className="inline-flex items-center gap-1 rounded-lg bg-[#065F46] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#064E3B]"
+                    className="pg-btn-primary px-3 py-1.5 text-xs"
                   >
                     <Copy className="h-3.5 w-3.5" />
                     <span>Copy</span>
@@ -1466,7 +1453,7 @@ export function TenantsPage() {
               <button
                 type="button"
                 onClick={() => setInviteModalData(null)}
-                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium dark:border-slate-700"
+                className="pg-btn-secondary min-h-10 px-4 py-2 text-xs"
               >
                 Done
               </button>

@@ -6,8 +6,7 @@ import { apiFetch } from '../../lib/api';
 import { useToast } from '../../context/ToastContext';
 
 const box = 'pg-card-static p-4 sm:p-5';
-const fieldClass =
-  'mt-1 min-h-[40px] w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100';
+const fieldClass = 'pg-input mt-1 min-h-[40px] w-full text-sm';
 
 type Commerce = {
   wallets: Array<{
@@ -311,7 +310,7 @@ export function PlatformNotificationCommerceWorkspace() {
             <button
               type="submit"
               disabled={busy}
-              className="min-h-[42px] w-full rounded-xl bg-[#065F46] px-4 py-2 text-sm font-semibold text-white hover:bg-[#064E3B] disabled:opacity-50 sm:w-auto"
+              className="pg-btn-primary min-h-[42px] w-full px-4 py-2 text-sm disabled:opacity-50 sm:w-auto"
             >
               {busy ? 'Applying…' : 'Apply adjustment'}
             </button>

@@ -63,11 +63,11 @@ export function PublicToolLayout({
 
       <main className="mx-auto max-w-5xl space-y-10 px-4 py-10 sm:px-6 lg:px-8">
         <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-          <Link to="/" className="hover:text-[#065F46] dark:hover:text-emerald-400">
+          <Link to="/" className="hover:text-[#087BFA] dark:hover:text-[#00D9E8]">
             Home
           </Link>
           <span>/</span>
-          <Link to="/tools" className="hover:text-[#065F46] dark:hover:text-emerald-400">
+          <Link to="/tools" className="hover:text-[#087BFA] dark:hover:text-[#00D9E8]">
             Free Tools
           </Link>
           <span>/</span>
@@ -75,8 +75,8 @@ export function PublicToolLayout({
         </nav>
 
         <header className="space-y-3">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-[#065F46] dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-300">
-            <Calculator className="h-3.5 w-3.5 text-[#10B981]" />
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-[#087BFA]/30 bg-[#087BFA]/8 px-3 py-1 text-xs font-semibold text-[#087BFA] dark:border-[#00D9E8]/30 dark:bg-[#00D9E8]/10 dark:text-[#00D9E8]">
+            <Calculator className="h-3.5 w-3.5" />
             <span>{badgeText}</span>
           </span>
           <h1 className="font-display text-3xl font-extrabold tracking-tight text-slate-900 sm:text-4xl dark:text-white">
@@ -90,29 +90,29 @@ export function PublicToolLayout({
         <section aria-label="Interactive Tool">{calculatorSlot}</section>
 
         {/* Soft Contextual Conversion Banner */}
-        <section className="overflow-hidden rounded-2xl border border-emerald-700/20 bg-[#062822] p-6 text-white sm:p-8">
+        <section className="overflow-hidden rounded-2xl border border-[#087BFA]/25 bg-[#050B24] p-6 text-white sm:p-8">
           <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
             <div className="max-w-2xl space-y-1.5">
-              <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-emerald-300">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-[#00D9E8]">
                 <Sparkles className="h-3.5 w-3.5" />
                 <span>PGMantra Automation</span>
               </span>
               <h2 className="font-display text-xl font-bold text-white sm:text-2xl">
                 {ctaHeadline}
               </h2>
-              <p className="text-sm text-emerald-100/85">{ctaDescription}</p>
+              <p className="text-sm text-slate-300">{ctaDescription}</p>
             </div>
             <div className="flex shrink-0 flex-wrap gap-3">
               <Link
                 to={ctaButtonTo}
-                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#10B981] px-5 py-2.5 text-sm font-bold text-[#062822] transition-colors hover:bg-emerald-400"
+                className="pg-btn-primary min-h-[44px] px-5 py-2.5 text-sm"
               >
                 <span>{ctaButtonLabel}</span>
                 <ArrowRight className="h-4 w-4" />
               </Link>
               <Link
                 to="/#request-demo"
-                className="inline-flex min-h-[44px] items-center rounded-xl border border-emerald-400/40 bg-[#065F46]/40 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#065F46]"
+                className="inline-flex min-h-[44px] items-center rounded-xl border border-white/20 bg-white/10 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-white/20"
               >
                 Request Demo
               </Link>

@@ -203,14 +203,14 @@ export function PricingCalculatorSection() {
             </div>
           </div>
 
-          <div className="flex flex-col justify-between rounded-2xl bg-[#062822] p-6 text-white lg:col-span-5">
+          <div className="flex flex-col justify-between rounded-2xl border border-[#087BFA]/25 bg-[#050B24] p-6 text-white lg:col-span-5">
             <div>
-              <p className="text-xs font-semibold uppercase tracking-wider text-emerald-300">
+              <p className="text-xs font-semibold uppercase tracking-wider text-[#00D9E8]">
                 Estimated Monthly Breakdown
               </p>
-              <div className="mt-4 space-y-3 border-b border-emerald-900/80 pb-4 text-sm">
+              <div className="mt-4 space-y-3 border-b border-white/15 pb-4 text-sm">
                 <div className="flex items-center justify-between">
-                  <span className="text-emerald-100/80">
+                  <span className="text-slate-300">
                     Software Subscription ({calcOffer === 'LAUNCH' ? 'Launch' : 'Standard'})
                   </span>
                   <span className="font-mono font-semibold text-white">
@@ -218,7 +218,7 @@ export function PricingCalculatorSection() {
                   </span>
                 </div>
                 {calcBilling === 'ANNUAL' && (
-                  <div className="flex items-center justify-between text-xs text-emerald-300">
+                  <div className="flex items-center justify-between text-xs text-[#00D9E8]">
                     <span>Annual plan savings ({pricingEstimate.annualDiscountPct}% off)</span>
                     <span className="font-mono">
                       -{formatINR(pricingEstimate.monthlySubtotal - pricingEstimate.effectiveMonthlySub)}/mo
@@ -226,7 +226,7 @@ export function PricingCalculatorSection() {
                   </div>
                 )}
                 <div className="flex items-center justify-between">
-                  <span className="text-emerald-100/80">
+                  <span className="text-slate-300">
                     WhatsApp Wallet ({pricingEstimate.billableWhatsappMsgs > 0 ? `${pricingEstimate.billableWhatsappMsgs} paid after 150 free` : 'Covered by 150 free/mo'})
                   </span>
                   <span className="font-mono font-semibold text-white">
@@ -234,7 +234,7 @@ export function PricingCalculatorSection() {
                   </span>
                 </div>
                 <div className="flex items-center justify-between">
-                  <span className="text-emerald-100/80">
+                  <span className="text-slate-300">
                     Account &amp; Security Emails (Resend)
                   </span>
                   <span className="font-mono font-semibold text-white">₹0</span>
@@ -244,7 +244,7 @@ export function PricingCalculatorSection() {
 
             <div className="mt-4">
               <div className="flex items-baseline justify-between">
-                <span className="text-xs font-semibold uppercase tracking-wider text-emerald-200">
+                <span className="text-xs font-semibold uppercase tracking-wider text-[#00D9E8]">
                   Estimated Total / Month
                 </span>
                 <span className="font-mono text-3xl font-extrabold text-white">

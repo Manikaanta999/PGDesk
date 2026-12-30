@@ -116,6 +116,19 @@ export function formatPaiseToINR(paise: number): string {
   return `${sign}${formattedRupees}${remPaise === 0 ? '' : `.${String(remPaise).padStart(2, '0')}`}`;
 }
 
+/** Formats an arbitrary-length integer paise string (from DB/API) into INR. */
+export function formatPaiseStringToINR(value: string): string {
+  const n = BigInt(value || '0');
+  const safeMax = BigInt(Number.MAX_SAFE_INTEGER);
+  if (n >= -safeMax && n <= safeMax) {
+    const formatted = formatPaiseToINR(Number(n));
+    return formatted.includes('.') ? formatted : `${formatted}.00`;
+  }
+  const sign = n < 0n ? '-' : '';
+  const abs = n < 0n ? -n : n;
+  return `${sign}₹${new Intl.NumberFormat('en-IN').format(abs / 100n)}.${String(abs % 100n).padStart(2, '0')}`;
+}
+
 /**
  * Converts stored integer paise back into a plain decimal string for form inputs.
  * Examples: 9900 -> "99", 9950 -> "99.50", 18 -> "0.18", 0 -> "0".

@@ -160,22 +160,15 @@ export function ComplaintsPage() {
       title={tHeading('heading.pageComplaints')}
       breadcrumb="Home / Complaints"
       actions={
-        <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800">
-          {(['ALL', 'OPEN', 'IN_PROGRESS', 'RESOLVED'] as const).map((st) => (
-            <button
-              key={st}
-              type="button"
-              onClick={() => setStatusFilter(st)}
-              className={`min-h-[34px] rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
-                statusFilter === st
-                  ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-white'
-                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400'
-              }`}
-            >
-              {st === 'ALL' ? 'All' : formatComplaintStatus(st)}
-            </button>
-          ))}
-        </div>
+        statusFilter !== 'ALL' ? (
+          <button
+            type="button"
+            onClick={() => setStatusFilter('ALL')}
+            className="pg-btn-secondary min-h-[38px] px-3 text-xs"
+          >
+            Show All Complaints
+          </button>
+        ) : undefined
       }
     >
       <div className="space-y-6">
@@ -186,19 +179,20 @@ export function ComplaintsPage() {
             onRetry={() => void loadComplaints()}
           />
         )}
-        {/* 3 Summary Cards */}
-        <div className="grid grid-cols-3 gap-3 sm:gap-4">
+        {/* 3 Summary Filter Cards */}
+        <div className="grid grid-cols-3 gap-2.5 sm:gap-4">
           <button
             type="button"
+            aria-pressed={statusFilter === 'OPEN'}
             onClick={() => setStatusFilter((prev) => (prev === 'OPEN' ? 'ALL' : 'OPEN'))}
-            className={`rounded-xl border p-4 text-left transition-colors ${
+            className={`pg-card-static p-3.5 text-left transition-colors sm:p-4 ${
               statusFilter === 'OPEN'
-                ? 'border-red-500 bg-red-50/40 dark:border-red-700 dark:bg-red-950/20'
-                : 'border-slate-200 bg-white hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900'
+                ? 'border-red-500 ring-2 ring-red-500/20 dark:border-red-500'
+                : 'hover:border-red-400/50'
             }`}
           >
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Open</p>
-            <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-red-600 dark:text-red-400">
+            <p className="mt-1 font-mono text-xl font-bold tabular-nums text-red-600 sm:text-2xl dark:text-red-400">
               {counts.OPEN}
             </p>
             <p className="mt-0.5 hidden text-xs text-slate-500 sm:block dark:text-slate-400">Needs attention</p>
@@ -206,15 +200,16 @@ export function ComplaintsPage() {
 
           <button
             type="button"
+            aria-pressed={statusFilter === 'IN_PROGRESS'}
             onClick={() => setStatusFilter((prev) => (prev === 'IN_PROGRESS' ? 'ALL' : 'IN_PROGRESS'))}
-            className={`rounded-xl border p-4 text-left transition-colors ${
+            className={`pg-card-static p-3.5 text-left transition-colors sm:p-4 ${
               statusFilter === 'IN_PROGRESS'
-                ? 'border-amber-500 bg-amber-50/40 dark:border-amber-700 dark:bg-amber-950/20'
-                : 'border-slate-200 bg-white hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900'
+                ? 'border-amber-500 ring-2 ring-amber-500/20 dark:border-amber-500'
+                : 'hover:border-amber-400/50'
             }`}
           >
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">In Progress</p>
-            <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-amber-700 dark:text-amber-400">
+            <p className="mt-1 font-mono text-xl font-bold tabular-nums text-amber-700 sm:text-2xl dark:text-amber-400">
               {counts.IN_PROGRESS}
             </p>
             <p className="mt-0.5 hidden text-xs text-slate-500 sm:block dark:text-slate-400">Work started</p>
@@ -222,15 +217,16 @@ export function ComplaintsPage() {
 
           <button
             type="button"
+            aria-pressed={statusFilter === 'RESOLVED'}
             onClick={() => setStatusFilter((prev) => (prev === 'RESOLVED' ? 'ALL' : 'RESOLVED'))}
-            className={`rounded-xl border p-4 text-left transition-colors ${
+            className={`pg-card-static p-3.5 text-left transition-colors sm:p-4 ${
               statusFilter === 'RESOLVED'
-                ? 'border-emerald-600 bg-emerald-50/40 dark:border-emerald-700 dark:bg-emerald-950/20'
-                : 'border-slate-200 bg-white hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900'
+                ? 'border-emerald-500 ring-2 ring-emerald-500/20 dark:border-emerald-500'
+                : 'hover:border-emerald-400/50'
             }`}
           >
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Resolved</p>
-            <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
+            <p className="mt-1 font-mono text-xl font-bold tabular-nums text-emerald-700 sm:text-2xl dark:text-emerald-400">
               {counts.RESOLVED}
             </p>
             <p className="mt-0.5 hidden text-xs text-slate-500 sm:block dark:text-slate-400">Completed</p>
@@ -240,7 +236,7 @@ export function ComplaintsPage() {
         <div className="grid gap-6 lg:grid-cols-12">
           <div className="space-y-3 lg:col-span-5">
             {filtered.length === 0 ? (
-              <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
+              <div className="pg-card-static p-8 text-center text-sm text-slate-500 dark:text-slate-400">
                 No complaints in this view.
               </div>
             ) : (
@@ -251,10 +247,10 @@ export function ComplaintsPage() {
                     key={c.id}
                     type="button"
                     onClick={() => handleSelectComplaint(c.id)}
-                    className={`w-full rounded-xl border p-4 text-left transition-colors ${
+                    className={`pg-card-static w-full p-4 text-left transition-colors ${
                       selected
-                        ? 'border-teal-700 bg-emerald-50/30 dark:border-teal-500 dark:bg-slate-900'
-                        : 'border-slate-200 bg-white hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900'
+                        ? 'border-[#087BFA] ring-2 ring-[#087BFA]/15 dark:border-[#00D9E8]'
+                        : 'hover:border-[#087BFA]/40'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2 text-xs">

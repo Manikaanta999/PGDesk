@@ -129,9 +129,9 @@ export function BedPickerModal({
       open
       onClose={onClose}
       ariaLabel={copy.bedPickerTitle}
-      className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60 p-0 backdrop-blur-xs sm:items-center sm:p-4"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-[#050B24]/65 p-0 backdrop-blur-sm sm:items-center sm:p-4"
     >
-      <div className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl border-t border-slate-200 bg-white pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl sm:rounded-2xl sm:border sm:pb-4 dark:border-white/15 dark:bg-[#0D1821]">
+      <div className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl border-t border-slate-200 bg-white pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl sm:rounded-2xl sm:border sm:pb-4 dark:border-slate-800 dark:bg-[#0B132B]">
         {/* Drag pill on mobile */}
         <div className="flex shrink-0 justify-center pt-2.5 sm:hidden">
           <span className="h-1 w-10 rounded-full bg-slate-300 dark:bg-white/20" aria-hidden="true" />
@@ -150,7 +150,7 @@ export function BedPickerModal({
                   onSelectBed(nextFree);
                   onClose();
                 }}
-                className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-emerald-500/40 bg-emerald-500/12 px-2.5 py-1 text-xs font-semibold text-[#065F46] hover:bg-emerald-500/20 dark:text-emerald-300"
+                className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-[#087BFA]/35 bg-[#087BFA]/10 px-2.5 py-1 text-xs font-semibold text-[#087BFA] hover:bg-[#087BFA]/18 dark:border-[#00D9E8]/35 dark:text-[#00D9E8]"
               >
                 <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{copy.nextFreeBed}</span>
@@ -213,8 +213,8 @@ export function BedPickerModal({
                     }}
                     className={`inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
                       active
-                        ? 'border-[#065F46] bg-[#065F46] text-white dark:border-emerald-400 dark:bg-emerald-500 dark:text-slate-950'
-                        : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50 dark:border-white/20 dark:bg-[#10202C] dark:text-slate-100 dark:hover:bg-[#162C3C]'
+                        ? 'border-[#087BFA] bg-[#087BFA] text-white'
+                        : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50 dark:border-slate-700/80 dark:bg-[#070E28] dark:text-slate-100 dark:hover:bg-slate-800'
                     }`}
                   >
                     <span>{formatShortOrdinalFloor(floor.floorNumber, floor.floorName)}</span>
@@ -244,8 +244,8 @@ export function BedPickerModal({
                     onClick={() => setSelectedRoomNumber(room.roomNumber)}
                     className={`inline-flex min-h-[44px] shrink-0 flex-col items-start justify-center rounded-xl border px-3 py-1.5 text-left transition-colors ${
                       isRoomSelected
-                        ? 'border-emerald-500 bg-emerald-500/15 text-emerald-950 dark:border-emerald-400 dark:bg-emerald-500/20 dark:text-emerald-100'
-                        : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50 dark:border-white/15 dark:bg-[#10202C] dark:text-slate-100 dark:hover:bg-[#162C3C]'
+                        ? 'border-[#087BFA] bg-[#087BFA]/12 text-[#087BFA] dark:border-[#00D9E8] dark:bg-[#087BFA]/20 dark:text-[#00D9E8]'
+                        : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50 dark:border-slate-700/80 dark:bg-[#070E28] dark:text-slate-100 dark:hover:bg-slate-800'
                     }`}
                   >
                     <span className="font-mono text-xs font-bold whitespace-nowrap">
@@ -310,7 +310,7 @@ export function BedPickerModal({
                         isCurrentSelection
                           ? 'border-emerald-500 bg-emerald-500/20 text-emerald-950 ring-2 ring-emerald-500/60 dark:border-emerald-400 dark:text-white'
                           : available
-                            ? 'border-emerald-400/80 bg-white text-slate-900 hover:border-emerald-600 hover:bg-emerald-50/70 dark:border-emerald-500/40 dark:bg-[#0E1B24] dark:text-emerald-50 dark:hover:border-emerald-400 dark:hover:bg-[#132531]'
+                            ? 'border-emerald-400/80 bg-white text-slate-900 hover:border-emerald-600 hover:bg-emerald-50/70 dark:border-emerald-500/40 dark:bg-[#070E28] dark:text-emerald-50 dark:hover:border-emerald-400 dark:hover:bg-[#0D1A3B]'
                             : 'cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400 opacity-60 dark:border-white/10 dark:bg-slate-900/60 dark:text-slate-500'
                       }`}
                     >

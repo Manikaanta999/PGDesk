@@ -33,6 +33,7 @@ import {
   Star,
   UserPlus,
   Users,
+  Wallet,
   Wrench,
   X,
 } from 'lucide-react';
@@ -40,6 +41,8 @@ import { RecordPaymentModal, type RecordPaymentSubmitPayload } from '../../compo
 import type { WhatsappReceiptInfo } from '../../components/billing/WhatsappReceiptBadge';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { AccessibleModal } from '../../components/ui/AccessibleModal';
+import { ErrorRetryCard } from '../../components/ui/ErrorRetryCard';
+import { PageSkeleton } from '../../components/ui/PageSkeleton';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { useToast } from '../../context/ToastContext';
@@ -547,7 +550,7 @@ export function OverviewPage() {
       aria-label="Filter dashboard by hostel"
       value={selectedPropertyId}
       onChange={(e) => setSelectedPropertyId(e.target.value)}
-      className="min-h-[44px] max-w-[116px] rounded-xl border border-slate-300 bg-white px-2 py-1.5 text-[11px] font-semibold text-slate-800 focus:border-emerald-600 focus:outline-none sm:min-h-[38px] sm:max-w-[180px] sm:px-3 sm:text-xs dark:border-white/20 dark:bg-slate-900 dark:text-slate-100"
+      className="min-h-[44px] max-w-[116px] rounded-xl border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-semibold text-slate-800 focus:border-[#087BFA] focus:outline-none sm:min-h-[38px] sm:max-w-[180px] sm:px-3 sm:text-xs dark:border-slate-700/80 dark:bg-[#0B132B] dark:text-slate-100"
     >
       <option value="">All Hostels</option>
       {data?.properties.map((p) => (
@@ -573,42 +576,23 @@ export function OverviewPage() {
       moreBadgeCount={dockBadges.more}
     >
       {loading ? (
-        <div className="space-y-3">
-          <div className="grid grid-cols-4 gap-2">
-            {[1, 2, 3, 4].map((i) => (
-              <div key={i} className="h-20 animate-pulse rounded-2xl border border-slate-200/80 bg-white dark:border-slate-800 dark:bg-[#0E1A24]" />
-            ))}
-          </div>
-          <div className="grid grid-cols-2 gap-2.5">
-            <div className="h-14 animate-pulse rounded-2xl border border-slate-200/80 bg-white dark:border-slate-800 dark:bg-[#0E1A24]" />
-            <div className="h-14 animate-pulse rounded-2xl border border-slate-200/80 bg-white dark:border-slate-800 dark:bg-[#0E1A24]" />
-          </div>
-          <div className="h-36 animate-pulse rounded-2xl border border-slate-200/80 bg-white dark:border-slate-800 dark:bg-[#0E1A24]" />
-        </div>
+        <PageSkeleton variant="dashboard" label="Loading owner dashboard" />
       ) : loadError || !data ? (
-        <div className="mx-auto max-w-lg rounded-2xl border border-red-200 bg-white p-6 text-center dark:border-red-900/50 dark:bg-[#0E1A24]">
-          <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
-            Unable to Load Owner Dashboard
-          </h2>
-          <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
-            {loadError || 'Your session could not be verified. Please sign in again.'}
-          </p>
-          <div className="mt-5 flex flex-wrap justify-center gap-3">
-            <button
-              type="button"
-              onClick={() => void loadDashboard()}
-              className="inline-flex min-h-[44px] items-center rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B]"
-            >
-              Try Again
-            </button>
-            <button
-              type="button"
-              onClick={logout}
-              className="inline-flex min-h-[44px] items-center rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-            >
-              Sign In Again
-            </button>
-          </div>
+        <div className="mx-auto max-w-lg">
+          <ErrorRetryCard
+            title="Unable to Load Owner Dashboard"
+            message={loadError || 'Your session could not be verified. Please sign in again.'}
+            onRetry={() => void loadDashboard()}
+            secondaryAction={
+              <button
+                type="button"
+                onClick={logout}
+                className="pg-btn-secondary min-h-[42px] px-4 py-2 text-sm"
+              >
+                Sign In Again
+              </button>
+            }
+          />
         </div>
       ) : (
         <div className="space-y-3.5 sm:space-y-4">
@@ -617,9 +601,9 @@ export function OverviewPage() {
             <div className="grid grid-cols-4 gap-1.5 sm:gap-3">
               <Link
                 to="/dashboard/tenants"
-                className="flex min-h-[76px] flex-col items-center justify-center rounded-2xl border border-slate-200/90 bg-white px-1.5 py-2.5 text-center transition-colors hover:border-emerald-500/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:border-white/15 dark:bg-[#0E1B24]"
+                className="pg-card-static flex min-h-[76px] flex-col items-center justify-center px-1.5 py-2.5 text-center transition-colors hover:border-[#087BFA]/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087BFA]"
               >
-                <Users className="h-4 w-4 text-sky-600 dark:text-sky-400" aria-hidden="true" />
+                <Users className="h-4 w-4 text-[#087BFA] dark:text-[#00D9E8]" aria-hidden="true" />
                 <span className="mt-1 font-mono text-sm font-bold tabular-nums text-slate-950 sm:text-base dark:text-white">
                   {data.kpis.occupiedBeds}/{data.kpis.totalBeds}
                 </span>
@@ -630,7 +614,7 @@ export function OverviewPage() {
 
               <Link
                 to="/dashboard/properties?tab=rooms"
-                className="flex min-h-[76px] flex-col items-center justify-center rounded-2xl border border-emerald-400/50 bg-emerald-50/75 px-1.5 py-2.5 text-center transition-colors hover:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:border-emerald-500/35 dark:bg-emerald-950/35"
+                className="flex min-h-[76px] flex-col items-center justify-center rounded-2xl border border-emerald-500/35 bg-emerald-50/75 px-1.5 py-2.5 text-center transition-colors hover:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087BFA] dark:border-emerald-500/35 dark:bg-emerald-950/35"
               >
                 <BedDouble className="h-4 w-4 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
                 <span className="mt-1 font-mono text-sm font-bold tabular-nums text-emerald-900 sm:text-base dark:text-emerald-300">
@@ -643,10 +627,10 @@ export function OverviewPage() {
 
               <Link
                 to="/dashboard/billing"
-                className={`flex min-h-[76px] flex-col items-center justify-center rounded-2xl border px-1.5 py-2.5 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                className={`flex min-h-[76px] flex-col items-center justify-center rounded-2xl border px-1.5 py-2.5 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087BFA] ${
                   data.kpis.pendingThisMonth > 0
                     ? 'border-rose-400/50 bg-rose-50/75 dark:border-rose-500/35 dark:bg-rose-950/30'
-                    : 'border-slate-200/90 bg-white dark:border-white/15 dark:bg-[#0E1B24]'
+                    : 'pg-card-static'
                 }`}
               >
                 <IndianRupee
@@ -673,10 +657,10 @@ export function OverviewPage() {
 
               <Link
                 to="/dashboard/complaints?status=OPEN"
-                className={`flex min-h-[76px] flex-col items-center justify-center rounded-2xl border px-1.5 py-2.5 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                className={`flex min-h-[76px] flex-col items-center justify-center rounded-2xl border px-1.5 py-2.5 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087BFA] ${
                   data.kpis.openComplaints > 0
                     ? 'border-amber-400/60 bg-amber-50/75 dark:border-amber-500/40 dark:bg-amber-950/30'
-                    : 'border-slate-200/90 bg-white dark:border-white/15 dark:bg-[#0E1B24]'
+                    : 'pg-card-static'
                 }`}
               >
                 <AlertTriangle
@@ -711,7 +695,7 @@ export function OverviewPage() {
                     : pill.tone === 'emerald'
                       ? 'border-emerald-500/50 bg-emerald-500/12 text-emerald-900 dark:border-emerald-400/40 dark:text-emerald-200'
                       : pill.tone === 'cyan'
-                        ? 'border-cyan-500/50 bg-cyan-500/12 text-cyan-900 dark:border-cyan-400/40 dark:text-cyan-200'
+                        ? 'border-[#00D9E8]/50 bg-[#00D9E8]/12 text-cyan-900 dark:border-[#00D9E8]/40 dark:text-[#00D9E8]'
                         : 'border-amber-400/60 bg-amber-500/14 text-amber-950 dark:border-amber-500/45 dark:text-amber-200';
                 const PillIcon =
                   pill.category === 'rent'
@@ -726,7 +710,7 @@ export function OverviewPage() {
                     key={pill.id}
                     type="button"
                     onClick={() => openNotifSheet(pill.category)}
-                    className={`inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${pillToneClass}`}
+                    className={`inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087BFA] ${pillToneClass}`}
                   >
                     <PillIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                     <span className="whitespace-nowrap">{pill.pillLabel}</span>
@@ -741,10 +725,8 @@ export function OverviewPage() {
           <section aria-label="Daily Actions" className="grid grid-cols-2 gap-2.5">
             <Link
               to="/dashboard/tenants?new=1"
-              className={`flex min-h-[52px] items-center justify-center gap-2 rounded-2xl px-3.5 text-sm font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
-                hasZeroStudents
-                  ? 'bg-emerald-600 text-white shadow-sm shadow-emerald-600/25 hover:bg-emerald-700 dark:bg-emerald-500 dark:text-slate-950'
-                  : 'border border-slate-300 bg-white text-slate-900 hover:bg-slate-50 dark:border-white/20 dark:bg-[#0E1B24] dark:text-white dark:hover:bg-slate-800'
+              className={`min-h-[52px] rounded-2xl px-3.5 text-sm ${
+                hasZeroStudents ? 'pg-btn-primary' : 'pg-btn-secondary'
               }`}
             >
               <UserPlus className="h-4.5 w-4.5 shrink-0" aria-hidden="true" />
@@ -754,13 +736,11 @@ export function OverviewPage() {
             <button
               type="button"
               onClick={() => openRecordPay()}
-              className={`flex min-h-[52px] items-center justify-center gap-2 rounded-2xl px-3.5 text-sm font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
-                !hasZeroStudents
-                  ? 'bg-emerald-600 text-white shadow-sm shadow-emerald-600/25 hover:bg-emerald-700 dark:bg-emerald-500 dark:text-slate-950'
-                  : 'border border-slate-300 bg-white text-slate-900 hover:bg-slate-50 dark:border-white/20 dark:bg-[#0E1B24] dark:text-white dark:hover:bg-slate-800'
+              className={`min-h-[52px] rounded-2xl px-3.5 text-sm ${
+                !hasZeroStudents ? 'pg-btn-primary' : 'pg-btn-secondary'
               }`}
             >
-              <IndianRupee className="h-4.5 w-4.5 shrink-0" aria-hidden="true" />
+              <Wallet className="h-4.5 w-4.5 shrink-0" aria-hidden="true" />
               <span className="truncate">{copy.recordRentBtn}</span>
             </button>
           </section>
@@ -794,7 +774,7 @@ export function OverviewPage() {
               <button
                 type="button"
                 onClick={() => setPilotModalOpen(true)}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/10 px-3 py-1 text-xs font-semibold text-[#065F46] hover:bg-emerald-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:text-emerald-300"
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border border-[#087BFA]/35 bg-[#087BFA]/10 px-3 py-1 text-xs font-semibold text-[#087BFA] hover:bg-[#087BFA]/18 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087BFA] dark:border-[#00D9E8]/35 dark:text-[#00D9E8]"
               >
                 <Star className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
                 <span>{copy.pilotFreeChip.replace(/^★\s*/, '')}</span>
@@ -809,9 +789,9 @@ export function OverviewPage() {
           <section
             id="home-notifications"
             aria-label="Notifications"
-            className="rounded-2xl border border-slate-200/90 bg-white dark:border-white/15 dark:bg-[#0E1B24]"
+            className="pg-card-static overflow-hidden"
           >
-            <div className="flex items-center justify-between gap-2 border-b border-slate-200/80 px-3.5 py-2.5 dark:border-white/10">
+            <div className="flex items-center justify-between gap-2 border-b border-slate-200/80 px-3.5 py-2.5 dark:border-slate-800">
               <div className="flex items-center gap-2">
                 <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-300">
                   <Bell className="h-4 w-4" aria-hidden="true" />
@@ -825,19 +805,17 @@ export function OverviewPage() {
                   </span>
                 )}
               </div>
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => openNotifSheet('all')}
-                  className="inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-[#065F46] hover:bg-emerald-500/10 dark:text-emerald-300"
-                >
-                  <span>{copy.viewAllAlerts}</span>
-                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => openNotifSheet('all')}
+                className="inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-[#087BFA] hover:bg-[#087BFA]/10 dark:text-[#00D9E8]"
+              >
+                <span>{copy.manageAlertsBtn}</span>
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
             </div>
 
-            <div className="divide-y divide-slate-100 dark:divide-white/10">
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
               {/* UPI Proofs Waiting Review */}
               {data.kpis.pendingUpiApprovals > 0 && (
                 <div className="flex items-center justify-between gap-2.5 px-3.5 py-2.5">
@@ -856,7 +834,7 @@ export function OverviewPage() {
                   </div>
                   <Link
                     to="/dashboard/billing"
-                    className="inline-flex min-h-[36px] shrink-0 items-center rounded-lg bg-[#065F46] px-2.5 text-xs font-semibold text-white dark:bg-emerald-500 dark:text-slate-950"
+                    className="pg-btn-primary min-h-[36px] shrink-0 px-2.5 text-xs"
                   >
                     Verify
                   </Link>
@@ -896,7 +874,7 @@ export function OverviewPage() {
                         target="_blank"
                         rel="noreferrer"
                         aria-label={`WhatsApp remind ${item.tenantName}`}
-                        className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-emerald-700 hover:bg-emerald-50 dark:border-white/15 dark:text-emerald-300 dark:hover:bg-white/10"
+                        className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-emerald-700 hover:bg-emerald-50 dark:border-slate-700 dark:text-emerald-300 dark:hover:bg-white/10"
                       >
                         <MessageCircle className="h-4 w-4" aria-hidden="true" />
                       </a>
@@ -904,7 +882,7 @@ export function OverviewPage() {
                     <button
                       type="button"
                       onClick={() => openRecordPay(item)}
-                      className="inline-flex min-h-[36px] items-center rounded-lg bg-[#065F46] px-2.5 text-xs font-semibold text-white dark:bg-emerald-500 dark:text-slate-950"
+                      className="pg-btn-primary min-h-[36px] px-2.5 text-xs"
                     >
                       {copy.quickPayBtn}
                     </button>
@@ -928,9 +906,10 @@ export function OverviewPage() {
                   </div>
                   <Link
                     to={`/dashboard/complaints?status=${c.status}&id=${c.id}`}
-                    className="inline-flex min-h-[36px] shrink-0 items-center rounded-lg border border-slate-200 px-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 dark:border-white/15 dark:text-slate-200 dark:hover:bg-white/10"
+                    className="pg-btn-secondary min-h-[36px] shrink-0 gap-1 px-2.5 text-xs"
                   >
-                    Fix →
+                    <span>Fix</span>
+                    <ArrowRight className="h-3 w-3" aria-hidden="true" />
                   </Link>
                 </div>
               ))}
@@ -939,7 +918,7 @@ export function OverviewPage() {
               {newEnquiries.slice(0, 2).map((eq) => (
                 <div key={`alert-enq-${eq.id}`} className="flex items-center justify-between gap-2 px-3.5 py-2.5">
                   <div className="flex min-w-0 items-center gap-2.5">
-                    <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                    <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#087BFA]/12 text-[#087BFA] dark:bg-[#087BFA]/20 dark:text-[#00D9E8]">
                       <Inbox className="h-4 w-4" aria-hidden="true" />
                     </span>
                     <div className="min-w-0">
@@ -954,9 +933,10 @@ export function OverviewPage() {
                   </div>
                   <Link
                     to="/dashboard/leads"
-                    className="inline-flex min-h-[36px] shrink-0 items-center rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 text-xs font-semibold text-[#065F46] dark:text-emerald-300"
+                    className="pg-btn-secondary min-h-[36px] shrink-0 gap-1 px-2.5 text-xs"
                   >
-                    Lead →
+                    <span>Lead</span>
+                    <ArrowRight className="h-3 w-3" aria-hidden="true" />
                   </Link>
                 </div>
               ))}
@@ -977,9 +957,10 @@ export function OverviewPage() {
                   </div>
                   <Link
                     to="/dashboard/properties?tab=rooms"
-                    className="inline-flex min-h-[36px] shrink-0 items-center rounded-lg border border-slate-200 px-2.5 text-xs font-semibold text-slate-800 dark:border-white/15 dark:text-slate-200"
+                    className="pg-btn-secondary min-h-[36px] shrink-0 gap-1 px-2.5 text-xs"
                   >
-                    Room →
+                    <span>Room</span>
+                    <ArrowRight className="h-3 w-3" aria-hidden="true" />
                   </Link>
                 </div>
               ))}
@@ -1000,9 +981,10 @@ export function OverviewPage() {
                   </div>
                   <Link
                     to={`/dashboard/tenants/${m.id}`}
-                    className="inline-flex min-h-[36px] shrink-0 items-center rounded-lg border border-slate-200 px-2.5 text-xs font-semibold text-slate-800 dark:border-white/15 dark:text-slate-200"
+                    className="pg-btn-secondary min-h-[36px] shrink-0 gap-1 px-2.5 text-xs"
                   >
-                    Settle →
+                    <span>Settle</span>
+                    <ArrowRight className="h-3 w-3" aria-hidden="true" />
                   </Link>
                 </div>
               ))}
@@ -1014,7 +996,7 @@ export function OverviewPage() {
                     <span
                       className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
                         row.status === 'UNREAD'
-                          ? 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
+                          ? 'bg-[#087BFA]/12 text-[#087BFA] dark:bg-[#00D9E8]/15 dark:text-[#00D9E8]'
                           : 'bg-slate-100 text-slate-500 dark:bg-white/10 dark:text-slate-400'
                       }`}
                     >
@@ -1031,7 +1013,7 @@ export function OverviewPage() {
                     {row.linkUrl && (
                       <Link
                         to={row.linkUrl}
-                        className="inline-flex min-h-[34px] items-center rounded-lg border border-slate-200 px-2.5 text-xs font-semibold text-slate-800 dark:border-white/15 dark:text-slate-200"
+                        className="pg-btn-secondary min-h-[34px] px-2.5 text-xs"
                       >
                         Open
                       </Link>
@@ -1054,40 +1036,23 @@ export function OverviewPage() {
               {/* Empty / First-Run Onboarding Shortcuts */}
               {totalNotificationCount === 0 && visibleInboxRows.length === 0 && (
                 hasZeroStudents ? (
-                  <>
-                    <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
-                          <UserPlus className="h-4 w-4" aria-hidden="true" />
-                        </span>
-                        <span className="truncate text-xs font-semibold text-slate-900 dark:text-white">
-                          Import existing students
-                        </span>
-                      </div>
-                      <Link
-                        to={logbookRoute}
-                        className="inline-flex min-h-[36px] shrink-0 items-center rounded-lg bg-[#065F46] px-2.5 text-xs font-semibold text-white dark:bg-emerald-500 dark:text-slate-950"
-                      >
-                        Logbook →
-                      </Link>
+                  <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#00D9E8]/14 text-cyan-700 dark:text-[#00D9E8]">
+                        <Camera className="h-4 w-4" aria-hidden="true" />
+                      </span>
+                      <span className="truncate text-xs font-semibold text-slate-900 dark:text-white">
+                        Add hostel photos &amp; GPS
+                      </span>
                     </div>
-                    <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-cyan-500/15 text-cyan-700 dark:text-cyan-300">
-                          <Camera className="h-4 w-4" aria-hidden="true" />
-                        </span>
-                        <span className="truncate text-xs font-semibold text-slate-900 dark:text-white">
-                          Add hostel photos &amp; GPS
-                        </span>
-                      </div>
-                      <Link
-                        to={editMediaRoute}
-                        className="inline-flex min-h-[36px] shrink-0 items-center rounded-lg border border-slate-300 px-2.5 text-xs font-semibold text-slate-800 dark:border-white/20 dark:text-slate-200"
-                      >
-                        Upload →
-                      </Link>
-                    </div>
-                  </>
+                    <Link
+                      to={editMediaRoute}
+                      className="pg-btn-secondary min-h-[36px] shrink-0 gap-1 px-2.5 text-xs"
+                    >
+                      <span>Upload</span>
+                      <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                    </Link>
+                  </div>
                 ) : (
                   <div className="flex items-center gap-2.5 px-3.5 py-3 text-xs font-medium text-slate-600 dark:text-slate-300">
                     <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" aria-hidden="true" />
@@ -1101,37 +1066,39 @@ export function OverviewPage() {
           {/* 5. Compact Money Tiles (In · Out · Net) */}
           <section
             aria-label="Financial Analysis"
-            className="rounded-2xl border border-slate-200/90 bg-white p-3.5 dark:border-white/15 dark:bg-[#0E1B24]"
+            className="pg-card-static p-3.5"
           >
             <div className="mb-2.5 flex items-center justify-between gap-2">
               <span className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
                 {overviewPeriod}
               </span>
               <div className="flex items-center gap-2 text-xs font-semibold">
-                <Link to="/dashboard/expenses" className="text-[#065F46] hover:underline dark:text-emerald-300">
-                  {copy.expensesLink} →
+                <Link to="/dashboard/expenses" className="inline-flex items-center gap-1 text-[#087BFA] hover:underline dark:text-[#00D9E8]">
+                  <span>{copy.expensesLink}</span>
+                  <ArrowRight className="h-3 w-3" aria-hidden="true" />
                 </Link>
                 <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
-                <Link to="/dashboard/expenses#monthly-pnl" className="text-[#065F46] hover:underline dark:text-emerald-300">
-                  {copy.reportsLink} →
+                <Link to="/dashboard/expenses#monthly-pnl" className="inline-flex items-center gap-1 text-[#087BFA] hover:underline dark:text-[#00D9E8]">
+                  <span>{copy.reportsLink}</span>
+                  <ArrowRight className="h-3 w-3" aria-hidden="true" />
                 </Link>
               </div>
             </div>
 
             <div className="grid grid-cols-3 gap-2">
-              <div className="rounded-xl border border-slate-200/80 bg-slate-50 px-2.5 py-2 text-center dark:border-white/10 dark:bg-slate-950/60">
+              <div className="rounded-xl border border-slate-200/80 bg-slate-50/80 px-2.5 py-2 text-center dark:border-slate-800 dark:bg-[#070E28]">
                 <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">{copy.inLabel}</p>
                 <p className="mt-0.5 font-mono text-sm font-bold tabular-nums text-emerald-700 sm:text-base dark:text-emerald-400">
                   {formatCompactRupee(monthlyIncome)}
                 </p>
               </div>
-              <div className="rounded-xl border border-slate-200/80 bg-slate-50 px-2.5 py-2 text-center dark:border-white/10 dark:bg-slate-950/60">
+              <div className="rounded-xl border border-slate-200/80 bg-slate-50/80 px-2.5 py-2 text-center dark:border-slate-800 dark:bg-[#070E28]">
                 <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">{copy.outLabel}</p>
                 <p className="mt-0.5 font-mono text-sm font-bold tabular-nums text-slate-900 sm:text-base dark:text-white">
                   {formatCompactRupee(monthlyExpenses)}
                 </p>
               </div>
-              <div className="rounded-xl border border-slate-200/80 bg-slate-50 px-2.5 py-2 text-center dark:border-white/10 dark:bg-slate-950/60">
+              <div className="rounded-xl border border-slate-200/80 bg-slate-50/80 px-2.5 py-2 text-center dark:border-slate-800 dark:bg-[#070E28]">
                 <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">{copy.netLabel}</p>
                 <p
                   className={`mt-0.5 font-mono text-sm font-bold tabular-nums sm:text-base ${
@@ -1161,7 +1128,7 @@ export function OverviewPage() {
                       contentStyle={{ borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '12px' }}
                     />
                     <Legend verticalAlign="bottom" height={28} wrapperStyle={{ fontSize: '12px' }} />
-                    <Bar dataKey="collected" name="Collected" fill="#0F766E" radius={[4, 4, 0, 0]} isAnimationActive={false} />
+                    <Bar dataKey="collected" name="Collected" fill="#087BFA" radius={[4, 4, 0, 0]} isAnimationActive={false} />
                     <Bar dataKey="expense" name="Expenses" fill="#64748B" radius={[4, 4, 0, 0]} isAnimationActive={false} />
                   </BarChart>
                 </ResponsiveContainer>
@@ -1170,7 +1137,7 @@ export function OverviewPage() {
           </section>
 
           {/* 6. 1-Row Listing Strip (Listing ON/OFF · Photos · Leads · Directory) */}
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-500/25 bg-emerald-500/8 px-3.5 py-2.5 dark:border-emerald-400/20 dark:bg-[#0B1C24]">
+          <div className="pg-card-static flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
             <div className="flex items-center gap-1.5 text-xs font-semibold">
               <MapPin
                 className={`h-4 w-4 shrink-0 ${
@@ -1192,14 +1159,14 @@ export function OverviewPage() {
             <div className="flex items-center gap-1.5">
               <Link
                 to={editMediaRoute}
-                className="inline-flex min-h-[36px] items-center gap-1 rounded-lg bg-[#065F46] px-2.5 text-xs font-semibold text-white hover:bg-[#064E3B] dark:bg-emerald-500 dark:text-slate-950"
+                className="pg-btn-primary min-h-[36px] px-2.5 text-xs"
               >
                 <ImagePlus className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{copy.photosBtn}</span>
               </Link>
               <Link
                 to="/dashboard/leads"
-                className="inline-flex min-h-[36px] items-center rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 dark:border-white/20 dark:bg-slate-900 dark:text-slate-100"
+                className="pg-btn-secondary min-h-[36px] px-2.5 text-xs"
               >
                 {copy.leadsBtn(data.kpis.newLeads)}
               </Link>
@@ -1207,7 +1174,7 @@ export function OverviewPage() {
                 to="/hostels"
                 target="_blank"
                 aria-label={copy.directoryBtn}
-                className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 dark:border-white/20 dark:bg-slate-900 dark:text-slate-100"
+                className="pg-btn-secondary min-h-[36px] px-2.5 text-xs"
               >
                 <span className="hidden sm:inline">{copy.directoryBtn}</span>
                 <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1216,9 +1183,9 @@ export function OverviewPage() {
           </div>
 
           {/* 7. Compact Icon-First PG Assistant Strip */}
-          <div className="rounded-2xl border border-cyan-500/25 bg-cyan-500/6 p-3 dark:border-cyan-400/20 dark:bg-[#0A1822]">
+          <div className="pg-card-static border-[#00D9E8]/30 p-3 dark:border-[#00D9E8]/25">
             <div className="flex items-center gap-2">
-              <Sparkles className="h-4 w-4 shrink-0 text-cyan-600 dark:text-cyan-300" aria-hidden="true" />
+              <Sparkles className="h-4 w-4 shrink-0 text-[#087BFA] dark:text-[#00D9E8]" aria-hidden="true" />
               <span className="text-xs font-bold text-slate-900 dark:text-white">{copy.assistantLabel}</span>
               <div className="flex flex-1 items-center gap-1.5 overflow-x-auto no-scrollbar">
                 {(
@@ -1239,8 +1206,8 @@ export function OverviewPage() {
                       }
                       className={`inline-flex min-h-[34px] shrink-0 items-center rounded-full border px-2.5 text-[11px] font-semibold transition-colors ${
                         selected
-                          ? 'border-cyan-500 bg-cyan-500/20 text-cyan-950 dark:border-cyan-400 dark:text-cyan-100'
-                          : 'border-slate-300 bg-white text-slate-800 hover:border-cyan-500/50 dark:border-white/15 dark:bg-slate-900 dark:text-slate-200'
+                          ? 'border-[#087BFA] bg-[#087BFA]/15 text-[#087BFA] dark:border-[#00D9E8] dark:text-[#00D9E8]'
+                          : 'border-slate-200 bg-slate-50 text-slate-800 hover:border-[#087BFA]/50 dark:border-slate-700/80 dark:bg-[#070E28] dark:text-slate-200'
                       }`}
                     >
                       {prompt.label}
@@ -1251,7 +1218,7 @@ export function OverviewPage() {
             </div>
 
             {assistantResponse && (
-              <div className="mt-2.5 rounded-xl border border-slate-200 bg-white/95 p-3 dark:border-white/10 dark:bg-slate-950/75">
+              <div className="mt-2.5 rounded-xl border border-slate-200 bg-slate-50/80 p-3 dark:border-slate-800 dark:bg-[#070E28]">
                 <p className="text-xs font-semibold text-slate-900 dark:text-white">{assistantResponse.summary}</p>
                 {assistantResponse.bullets.length > 0 && (
                   <ul className="mt-1 list-inside list-disc space-y-0.5 text-xs text-slate-600 dark:text-slate-300">
@@ -1271,7 +1238,7 @@ export function OverviewPage() {
                           showToast('WhatsApp reminder draft copied.', 'success');
                         }
                       }}
-                      className="mt-2 inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-[#065F46] px-2.5 py-1 text-[11px] font-semibold text-white"
+                      className="pg-btn-primary mt-2 min-h-[34px] gap-1.5 px-2.5 py-1 text-[11px]"
                     >
                       <Copy className="h-3 w-3" />
                       <span>Copy</span>
@@ -1284,10 +1251,8 @@ export function OverviewPage() {
                       key={act.to + act.label}
                       to={act.to}
                       target={act.external ? '_blank' : undefined}
-                      className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2.5 text-xs font-semibold ${
-                        act.primary
-                          ? 'bg-[#065F46] text-white dark:bg-emerald-500 dark:text-slate-950'
-                          : 'border border-slate-300 bg-white text-slate-800 dark:border-white/15 dark:bg-slate-900 dark:text-slate-200'
+                      className={`min-h-[34px] px-2.5 text-xs ${
+                        act.primary ? 'pg-btn-primary' : 'pg-btn-secondary'
                       }`}
                     >
                       <span>{act.label}</span>
@@ -1310,7 +1275,7 @@ export function OverviewPage() {
           ariaLabel={copy.notificationsTitle}
           className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60 p-0 backdrop-blur-xs sm:items-center sm:p-4"
         >
-          <div className="flex max-h-[85vh] w-full max-w-lg flex-col rounded-t-3xl border-t border-slate-200 bg-white pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl sm:rounded-2xl sm:border sm:pb-4 dark:border-white/15 dark:bg-[#0D1821]">
+          <div className="flex max-h-[85vh] w-full max-w-lg flex-col rounded-t-3xl border-t border-slate-200 bg-white pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl sm:rounded-2xl sm:border sm:pb-4 dark:border-slate-800 dark:bg-[#0B132B]">
             <div className="flex justify-center pt-2.5 sm:hidden">
               <span className="h-1 w-10 rounded-full bg-slate-300 dark:bg-white/20" aria-hidden="true" />
             </div>
@@ -1334,7 +1299,7 @@ export function OverviewPage() {
                     type="button"
                     disabled={markingAllRead}
                     onClick={() => void handleMarkAllNotificationsRead()}
-                    className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2.5 text-xs font-semibold text-[#065F46] hover:bg-emerald-500/20 disabled:opacity-50 dark:text-emerald-300"
+                    className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-[#087BFA]/35 bg-[#087BFA]/10 px-2.5 text-xs font-semibold text-[#087BFA] hover:bg-[#087BFA]/18 disabled:opacity-50 dark:border-[#00D9E8]/35 dark:text-[#00D9E8]"
                   >
                     <Check className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>{copy.markAllReadBtn}</span>
@@ -1387,8 +1352,8 @@ export function OverviewPage() {
                     onClick={() => setNotifSheetTab(tab.id)}
                     className={`inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition-colors ${
                       selected
-                        ? 'border-emerald-500 bg-emerald-500/15 text-[#065F46] dark:border-emerald-400 dark:text-emerald-200'
-                        : 'border-slate-200 bg-slate-50 text-slate-600 hover:text-slate-900 dark:border-white/10 dark:bg-slate-900 dark:text-slate-300'
+                        ? 'border-[#087BFA] bg-[#087BFA]/12 text-[#087BFA] dark:border-[#00D9E8] dark:text-[#00D9E8]'
+                        : 'border-slate-200 bg-slate-50 text-slate-600 hover:text-slate-900 dark:border-slate-800 dark:bg-[#070E28] dark:text-slate-300'
                     }`}
                   >
                     <span>{tab.label}</span>
@@ -1482,7 +1447,7 @@ export function OverviewPage() {
                             type="button"
                             disabled={resolvingAlertId === item.id || !item.unread && item.resolveKind === 'inbox_read'}
                             onClick={() => void handleResolveNotificationItem(item)}
-                            className="inline-flex min-h-[38px] items-center rounded-lg bg-[#065F46] px-2.5 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-50 dark:bg-emerald-500 dark:text-slate-950"
+                            className="pg-btn-primary min-h-[38px] px-2.5 text-xs"
                           >
                             {resolveLabel}
                           </button>
@@ -1498,7 +1463,7 @@ export function OverviewPage() {
               <Link
                 to="/dashboard/inbox"
                 onClick={() => setNotifSheetOpen(false)}
-                className="inline-flex min-h-[38px] items-center gap-1 text-xs font-semibold text-[#065F46] hover:underline dark:text-emerald-300"
+                className="inline-flex min-h-[38px] items-center gap-1 text-xs font-semibold text-[#087BFA] hover:underline dark:text-[#00D9E8]"
               >
                 <span>{copy.viewAllAlerts}</span>
                 <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />

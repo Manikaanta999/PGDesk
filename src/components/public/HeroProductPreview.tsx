@@ -377,7 +377,7 @@ export function HeroProductPreview() {
                 >
                   <Check className="h-4 w-4" />
                   <span>
-                    {receiptApproved ? '✓ Receipt Sent on WhatsApp' : 'Approve & Send PDF Receipt'}
+                    {receiptApproved ? 'Receipt Sent on WhatsApp' : 'Approve & Send PDF Receipt'}
                   </span>
                 </button>
                 {receiptApproved && (

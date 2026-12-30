@@ -129,7 +129,7 @@ export function ElectricityBillSplitterPage() {
                 <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   1. Meter Reading / Bill Source
                 </span>
-                <div className="mt-2 grid grid-cols-3 gap-2 rounded-xl border border-slate-200 bg-[#FAFCFB] p-1 text-xs font-semibold dark:border-slate-700 dark:bg-slate-950">
+                <div className="mt-2 grid grid-cols-1 gap-2 rounded-xl border border-slate-200 bg-slate-50 p-1 text-xs font-semibold sm:grid-cols-3 dark:border-white/10 dark:bg-[#070E28]">
                   {[
                     { value: 'SUBMETER', label: 'Sub-meter Readings' },
                     { value: 'UNITS', label: 'Total Units (kWh)' },
@@ -139,9 +139,9 @@ export function ElectricityBillSplitterPage() {
                       key={opt.value}
                       type="button"
                       onClick={() => setMode(opt.value as 'SUBMETER' | 'UNITS' | 'TOTAL_BILL')}
-                      className={`rounded-lg px-2.5 py-2 transition-colors ${
+                      className={`min-h-[38px] rounded-lg px-2.5 py-2 transition-colors ${
                         mode === opt.value
-                          ? 'bg-[#065F46] text-white'
+                          ? 'bg-[#087BFA] text-white'
                           : 'text-slate-600 dark:text-slate-300'
                       }`}
                     >
@@ -232,13 +232,13 @@ export function ElectricityBillSplitterPage() {
                   <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                     2. Split Method &amp; Residents ({entries.length})
                   </span>
-                  <div className="inline-flex rounded-xl border border-slate-200 bg-[#FAFCFB] p-1 text-xs font-semibold dark:border-slate-700 dark:bg-slate-950">
+                  <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-1 text-xs font-semibold dark:border-white/10 dark:bg-[#070E28]">
                     <button
                       type="button"
                       onClick={() => setSplitMode('EQUAL')}
                       className={`rounded-lg px-2.5 py-1 transition-colors ${
                         splitMode === 'EQUAL'
-                          ? 'bg-[#065F46] text-white'
+                          ? 'bg-[#087BFA] text-white'
                           : 'text-slate-600 dark:text-slate-300'
                       }`}
                     >
@@ -249,7 +249,7 @@ export function ElectricityBillSplitterPage() {
                       onClick={() => setSplitMode('PRORATA_DAYS')}
                       className={`rounded-lg px-2.5 py-1 transition-colors ${
                         splitMode === 'PRORATA_DAYS'
-                          ? 'bg-[#065F46] text-white'
+                          ? 'bg-[#087BFA] text-white'
                           : 'text-slate-600 dark:text-slate-300'
                       }`}
                     >
@@ -311,7 +311,7 @@ export function ElectricityBillSplitterPage() {
                 <button
                   type="button"
                   onClick={addEntry}
-                  className="mt-3 inline-flex items-center gap-1.5 rounded-xl border border-dashed border-emerald-400 px-3.5 py-2 text-xs font-semibold text-[#065F46] hover:bg-emerald-50 dark:border-emerald-700 dark:text-emerald-400 dark:hover:bg-emerald-950/40"
+                  className="mt-3 inline-flex items-center gap-1.5 rounded-xl border border-dashed border-[#087BFA]/50 px-3.5 py-2 text-xs font-semibold text-[#087BFA] hover:bg-[#087BFA]/5 dark:border-[#00D9E8]/40 dark:text-[#00D9E8] dark:hover:bg-[#00D9E8]/10"
                 >
                   <Plus className="h-3.5 w-3.5" />
                   <span>Add Resident / Bed</span>
@@ -319,19 +319,19 @@ export function ElectricityBillSplitterPage() {
               </div>
             </div>
 
-            <div className="flex flex-col justify-between rounded-2xl bg-[#062822] p-6 text-white lg:col-span-5">
+            <div className="flex flex-col justify-between rounded-2xl border border-[#087BFA]/25 bg-[#050B24] p-6 text-white lg:col-span-5">
               <div>
-                <p className="text-xs font-semibold uppercase tracking-wider text-emerald-300">
+                <p className="text-xs font-semibold uppercase tracking-wider text-[#00D9E8]">
                   Monthly Split Breakdown
                 </p>
-                <div className="mt-3 flex items-baseline justify-between border-b border-emerald-900 pb-3">
-                  <span className="text-sm text-emerald-100/80">Total Payable EB</span>
+                <div className="mt-3 flex items-baseline justify-between border-b border-white/15 pb-3">
+                  <span className="text-sm text-slate-300">Total Payable EB</span>
                   <span className="font-mono text-3xl font-extrabold text-white">
                     ₹{result.totalBill.toLocaleString('en-IN')}
                   </span>
                 </div>
                 {mode !== 'TOTAL_BILL' && (
-                  <p className="mt-2 text-xs text-emerald-200/80">
+                  <p className="mt-2 text-xs text-slate-300">
                     {result.unitsConsumed} units × ₹{ratePerUnit} = ₹{result.meterCharge}
                     {result.commonCharges > 0 ? ` + ₹${result.commonCharges} common` : ''}
                   </p>
@@ -345,13 +345,13 @@ export function ElectricityBillSplitterPage() {
                     >
                       <div>
                         <p className="font-semibold text-white">{row.name}</p>
-                        <p className="text-[11px] text-emerald-200/75">
+                        <p className="text-[11px] text-slate-300">
                           {splitMode === 'PRORATA_DAYS'
                             ? `${row.daysStayed} days · ${row.sharePercent}%`
                             : `${row.sharePercent}% equal share`}
                         </p>
                       </div>
-                      <span className="font-mono text-base font-bold text-emerald-300">
+                      <span className="font-mono text-base font-bold text-[#00D9E8]">
                         ₹{row.amount.toFixed(0)}
                       </span>
                     </li>
@@ -365,7 +365,7 @@ export function ElectricityBillSplitterPage() {
                   onClick={copySummary}
                   className="inline-flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-white/15 px-3.5 py-2 text-xs font-semibold text-white hover:bg-white/25"
                 >
-                  {copied ? <Check className="h-4 w-4 text-emerald-300" /> : <Copy className="h-4 w-4" />}
+                  {copied ? <Check className="h-4 w-4 text-[#00D9E8]" /> : <Copy className="h-4 w-4" />}
                   <span>{copied ? 'Copied!' : 'Copy Result'}</span>
                 </button>
                 {!isExternalMessagingDisabled() && (
@@ -373,7 +373,7 @@ export function ElectricityBillSplitterPage() {
                     href={buildWhatsAppShareUrl(result.shareText)}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#10B981] px-3.5 py-2 text-xs font-bold text-[#062822] hover:bg-emerald-400"
+                    className="pg-btn-primary inline-flex min-h-[42px] flex-1 items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-bold"
                   >
                     <MessageCircle className="h-4 w-4" />
                     <span>WhatsApp Share</span>

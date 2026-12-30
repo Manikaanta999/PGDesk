@@ -6,6 +6,7 @@ import {
   ArrowRightLeft,
   BedDouble,
   BookmarkCheck,
+  Building2,
   CheckCircle2,
   Copy,
   ExternalLink,
@@ -33,7 +34,9 @@ import { HostelMediaEditor } from '../../components/properties/HostelMediaEditor
 import { VisualBedMapSection } from '../../components/properties/VisualBedMapSection';
 import { AccessibleModal } from '../../components/ui/AccessibleModal';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
+import { EmptyState } from '../../components/ui/EmptyState';
 import { ErrorRetryCard } from '../../components/ui/ErrorRetryCard';
+import { PageSkeleton } from '../../components/ui/PageSkeleton';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { useToast } from '../../context/ToastContext';
@@ -761,19 +764,41 @@ export function PropertiesPage() {
         {showHostelOverviewCards && (
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
           {loading
-            ? [1, 2].map((i) => (
-                <div key={i} className="h-40 animate-pulse rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900" />
-              ))
-            : properties.map((p) => {
+            ? (
+              <div className="md:col-span-2 lg:col-span-3">
+                <PageSkeleton variant="cards" rows={3} label="Loading hostels" />
+              </div>
+            )
+            : properties.length === 0 ? (
+              <div className="md:col-span-2 lg:col-span-3">
+                <EmptyState
+                  icon={<Building2 className="h-5 w-5" />}
+                  title="No active hostels yet"
+                  description="Add your first hostel or PG property to publish your listing and map floors and beds."
+                  action={
+                    user?.role === 'OWNER' ? (
+                      <button
+                        type="button"
+                        onClick={() => setShowAddProp(true)}
+                        className="pg-btn-primary min-h-[42px] px-4 py-2 text-sm"
+                      >
+                        <Plus className="h-4 w-4" aria-hidden="true" />
+                        <span>Add Hostel</span>
+                      </button>
+                    ) : undefined
+                  }
+                />
+              </div>
+            ) : properties.map((p) => {
                 const selected = p.id === activePropId;
                 const breakdown = buildBedStatusBreakdown(p.stats);
                 return (
                   <div
                     key={p.id}
-                    className={`flex flex-col justify-between rounded-xl border p-5 transition-colors ${
+                    className={`pg-card-static flex flex-col justify-between p-5 transition-colors ${
                       selected
-                        ? 'border-teal-700 bg-white dark:border-teal-500 dark:bg-slate-900'
-                        : 'border-slate-200 bg-white hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-slate-700'
+                        ? 'border-[#087BFA] ring-2 ring-[#087BFA]/15 dark:border-[#00D9E8]/70'
+                        : 'hover:border-[#087BFA]/40'
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
@@ -791,26 +816,6 @@ export function PropertiesPage() {
                         </p>
                       </button>
                       <div className="flex shrink-0 items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => openEditProperty(p)}
-                          aria-label={`Edit hostel ${p.name}`}
-                          title="Edit Hostel"
-                          className="rounded p-1.5 text-slate-500 hover:bg-slate-100 hover:text-[#065F46] dark:hover:bg-slate-800"
-                        >
-                          <Pencil className="h-3.5 w-3.5" />
-                        </button>
-                        {p.isPublic && (
-                          <Link
-                            to={`/pg/${p.slug}`}
-                            target="_blank"
-                            aria-label={`Open public listing for ${p.name}`}
-                            title="Open public page"
-                            className="rounded p-1.5 text-slate-500 hover:bg-slate-100 hover:text-[#065F46] dark:hover:bg-slate-800"
-                          >
-                            <ExternalLink className="h-3.5 w-3.5" />
-                          </Link>
-                        )}
                         {user?.role === 'OWNER' && (
                           <>
                             <button
@@ -818,18 +823,18 @@ export function PropertiesPage() {
                               onClick={() => setArchiveTarget(p)}
                               aria-label={`Move ${p.name} to Old / Closed Hostels`}
                               title="Move to Old / Closed Hostels (keep history)"
-                              className="rounded p-1.5 text-slate-500 hover:bg-amber-50 hover:text-amber-700 dark:hover:bg-amber-950"
+                              className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-amber-50 hover:text-amber-700 dark:hover:bg-amber-950/60"
                             >
-                              <Archive className="h-3.5 w-3.5" />
+                              <Archive className="h-4 w-4" aria-hidden="true" />
                             </button>
                             <button
                               type="button"
                               onClick={() => setDeleteTarget(p)}
                               aria-label={`Delete ${p.name}`}
                               title="Delete Empty Hostel"
-                              className="rounded p-1.5 text-slate-500 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950"
+                              className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/60"
                             >
-                              <Trash2 className="h-3.5 w-3.5" />
+                              <Trash2 className="h-4 w-4" aria-hidden="true" />
                             </button>
                           </>
                         )}
@@ -1101,7 +1106,7 @@ export function PropertiesPage() {
           ariaLabel={`${selectedBed.bed.bedLabel} · Room ${selectedBed.room.roomNumber}`}
           className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/65 p-0 backdrop-blur-md focus:outline-none sm:items-center sm:p-4"
         >
-          <div className="w-full max-w-md rounded-t-3xl border border-slate-200 bg-white px-5 pt-3 pb-[max(1.5rem,env(safe-area-inset-bottom))] shadow-2xl sm:rounded-2xl sm:p-6 dark:border-white/15 dark:bg-[#0E1B24]">
+          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-3xl border border-slate-200 bg-white px-5 pt-3 pb-[max(1.5rem,env(safe-area-inset-bottom))] shadow-2xl sm:rounded-2xl sm:p-6 dark:border-slate-800 dark:bg-[#0B132B]">
             <div className="mx-auto mb-3 h-1.5 w-12 rounded-full bg-slate-300 sm:hidden dark:bg-slate-700" aria-hidden="true" />
             <div className="flex items-start justify-between gap-3">
               <div>
@@ -1161,8 +1166,8 @@ export function PropertiesPage() {
                     </span>
                   )}
                   <Link
-                    to={`/dashboard/tenants/${selectedBed.bed.tenant.id}`}
-                    className="flex min-h-[68px] flex-col items-center justify-center gap-1.5 rounded-2xl border border-emerald-500/35 bg-emerald-500/10 px-2 py-2.5 text-xs font-semibold text-[#065F46] hover:bg-emerald-500/20 dark:text-emerald-300"
+                    to={`/dashboard/billing?search=${encodeURIComponent(selectedBed.bed.tenant.name)}`}
+                    className="flex min-h-[68px] flex-col items-center justify-center gap-1.5 rounded-2xl border border-[#087BFA]/35 bg-[#087BFA]/10 px-2 py-2.5 text-xs font-semibold text-[#087BFA] hover:bg-[#087BFA]/18 dark:border-[#00D9E8]/35 dark:text-[#00D9E8]"
                   >
                     <IndianRupee className="h-5 w-5" />
                     <span>{bedMapCopy.recordRent}</span>
@@ -1195,7 +1200,7 @@ export function PropertiesPage() {
                         `/dashboard/tenants?new=1&propertyId=${activePropId}&bedId=${selectedBed.bed.id}&rent=${selectedBed.bed.effectiveRent}`
                       )
                     }
-                    className="flex min-h-[76px] flex-col items-center justify-center gap-1.5 rounded-2xl bg-[#065F46] px-2 py-3 text-center text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-40 dark:bg-emerald-500 dark:text-slate-950"
+                    className="pg-btn-primary min-h-[76px] flex-col gap-1.5 rounded-2xl px-2 py-3 text-center text-xs"
                   >
                     <UserPlus className="h-5 w-5" />
                     <span>{bedMapCopy.assignStudent}</span>
@@ -1577,8 +1582,8 @@ export function PropertiesPage() {
                             }
                             className={`min-h-[34px] min-w-[40px] rounded-lg border px-2.5 py-1 font-mono text-xs font-bold transition-colors ${
                               selected
-                                ? 'border-[#065F46] bg-[#065F46] text-white dark:border-emerald-500 dark:bg-emerald-600'
-                                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200'
+                                ? 'border-[#087BFA] bg-[#087BFA] text-white'
+                                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-white/10 dark:bg-[#0B132B] dark:text-slate-200 dark:hover:bg-white/5'
                             }`}
                           >
                             {val === 10 ? '10+' : val}
@@ -1648,14 +1653,14 @@ export function PropertiesPage() {
               <button
                 type="button"
                 onClick={() => setEditingProp(null)}
-                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium dark:border-slate-700"
+                className="pg-btn-secondary min-h-10 px-4 py-2 text-xs"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={savingPropEdit}
-                className="rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
+                className="pg-btn-primary min-h-10 px-4 py-2 text-xs disabled:opacity-60"
               >
                 {savingPropEdit ? 'Saving...' : 'Save Changes'}
               </button>
@@ -1674,11 +1679,16 @@ export function PropertiesPage() {
         >
           <form
             onSubmit={handleSaveRoomEdit}
-            className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900"
+            className="pg-modal-panel max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B132B]"
           >
             <div className="flex items-center justify-between pb-4">
-              <h3 className="font-display text-lg font-semibold">Edit Room {editingRoom.roomNumber}</h3>
-              <button type="button" onClick={() => setEditingRoom(null)} aria-label="Close modal">
+              <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">Edit Room {editingRoom.roomNumber}</h3>
+              <button
+                type="button"
+                onClick={() => setEditingRoom(null)}
+                aria-label="Close modal"
+                className="inline-flex min-h-10 min-w-10 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-white/10"
+              >
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -1737,14 +1747,14 @@ export function PropertiesPage() {
               <button
                 type="button"
                 onClick={() => setEditingRoom(null)}
-                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium dark:border-slate-700"
+                className="pg-btn-secondary min-h-10 px-4 py-2 text-xs"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={savingRoomEdit}
-                className="rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
+                className="pg-btn-primary min-h-10 px-4 py-2 text-xs disabled:opacity-60"
               >
                 {savingRoomEdit ? 'Saving...' : 'Save Room Changes'}
               </button>
@@ -1763,11 +1773,16 @@ export function PropertiesPage() {
         >
           <form
             onSubmit={handleSaveRoomCapacity}
-            className="w-full max-w-sm rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900"
+            className="pg-modal-panel max-h-[90vh] w-full max-w-sm overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B132B]"
           >
             <div className="flex items-center justify-between pb-3">
-              <h3 className="font-display text-lg font-semibold">Room {capacityRoom.roomNumber} Capacity</h3>
-              <button type="button" onClick={() => setCapacityRoom(null)} aria-label="Close modal">
+              <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">Room {capacityRoom.roomNumber} Capacity</h3>
+              <button
+                type="button"
+                onClick={() => setCapacityRoom(null)}
+                aria-label="Close modal"
+                className="inline-flex min-h-10 min-w-10 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-white/10"
+              >
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -1784,21 +1799,21 @@ export function PropertiesPage() {
                 max={8}
                 value={capacityDraft}
                 onChange={(e) => setCapacityDraft(Number(e.target.value))}
-                className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-mono dark:border-slate-700 dark:bg-slate-950"
+                className="pg-input mt-1 w-full font-mono text-sm"
               />
             </div>
             <div className="mt-6 flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setCapacityRoom(null)}
-                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium dark:border-slate-700"
+                className="pg-btn-secondary min-h-10 px-4 py-2 text-xs"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={savingCapacity}
-                className="rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
+                className="pg-btn-primary min-h-10 px-4 py-2 text-xs disabled:opacity-60"
               >
                 {savingCapacity ? 'Saving...' : 'Save Capacity'}
               </button>
@@ -1816,11 +1831,16 @@ export function PropertiesPage() {
         >
           <form
             onSubmit={handleCreateProperty}
-            className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900"
+            className="pg-modal-panel max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B132B]"
           >
             <div className="flex items-center justify-between pb-4">
-              <h3 className="font-display text-lg font-semibold">Add New Hostel</h3>
-              <button type="button" onClick={() => setShowAddProp(false)} aria-label="Close modal">
+              <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">Add New Hostel</h3>
+              <button
+                type="button"
+                onClick={() => setShowAddProp(false)}
+                aria-label="Close modal"
+                className="inline-flex min-h-10 min-w-10 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-white/10"
+              >
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -2027,8 +2047,8 @@ export function PropertiesPage() {
                           onClick={() => setPropForm({ ...propForm, manualVacantBeds: val })}
                           className={`min-h-[34px] min-w-[40px] rounded-lg border px-2.5 py-1 font-mono text-xs font-bold transition-colors ${
                             selected
-                              ? 'border-[#065F46] bg-[#065F46] text-white dark:border-emerald-500 dark:bg-emerald-600'
-                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200'
+                              ? 'border-[#087BFA] bg-[#087BFA] text-white'
+                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-white/10 dark:bg-[#0B132B] dark:text-slate-200 dark:hover:bg-white/5'
                           }`}
                         >
                           {val === 10 ? '10+' : val}
@@ -2081,13 +2101,13 @@ export function PropertiesPage() {
               <button
                 type="button"
                 onClick={() => setShowAddProp(false)}
-                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium dark:border-slate-700"
+                className="pg-btn-secondary min-h-10 px-4 py-2 text-xs"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                className="rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B]"
+                className="pg-btn-primary min-h-10 px-4 py-2 text-xs"
               >
                 Create Hostel
               </button>
@@ -2105,9 +2125,9 @@ export function PropertiesPage() {
         >
           <form
             onSubmit={handleAddFloor}
-            className="w-full max-w-sm rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900"
+            className="pg-modal-panel max-h-[90vh] w-full max-w-sm overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B132B]"
           >
-            <h3 className="font-display text-lg font-semibold">Add Floor</h3>
+            <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">Add Floor</h3>
             <div className="mt-4 space-y-3">
               <div>
                 <label className="block text-xs font-medium">Floor Name</label>
@@ -2115,7 +2135,7 @@ export function PropertiesPage() {
                   required
                   value={floorForm.name}
                   onChange={(e) => setFloorForm({ ...floorForm, name: e.target.value })}
-                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                  className="pg-input mt-1 w-full text-sm"
                 />
               </div>
               <div>
@@ -2125,15 +2145,15 @@ export function PropertiesPage() {
                   required
                   value={floorForm.floorNumber}
                   onChange={(e) => setFloorForm({ ...floorForm, floorNumber: Number(e.target.value) })}
-                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                  className="pg-input mt-1 w-full font-mono text-sm"
                 />
               </div>
             </div>
             <div className="mt-6 flex justify-end gap-2">
-              <button type="button" onClick={() => setShowAddFloor(false)} className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium dark:border-slate-700">
+              <button type="button" onClick={() => setShowAddFloor(false)} className="pg-btn-secondary min-h-10 px-4 py-2 text-xs">
                 Cancel
               </button>
-              <button type="submit" className="rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white">
+              <button type="submit" className="pg-btn-primary min-h-10 px-4 py-2 text-xs">
                 Add Floor
               </button>
             </div>
@@ -2162,7 +2182,7 @@ export function PropertiesPage() {
           >
             <form
               onSubmit={handleAddRoom}
-              className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-xl sm:p-6 dark:border-white/15 dark:bg-[#0D1821]"
+              className="pg-modal-panel max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-xl sm:p-6 dark:border-white/10 dark:bg-[#0B132B]"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
@@ -2335,16 +2355,21 @@ export function PropertiesPage() {
         >
           <form
             onSubmit={(e) => void handleCreateArchivedProperty(e)}
-            className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900"
+            className="pg-modal-panel max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B132B]"
           >
             <div className="flex items-center justify-between pb-3">
               <div>
-                <h3 className="font-display text-lg font-semibold">Add Old / Closed Hostel</h3>
+                <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">Add Old / Closed Hostel</h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   Saved as archived for previous stays only — never billed or published.
                 </p>
               </div>
-              <button type="button" onClick={() => setShowAddArchivedProp(false)} aria-label="Close modal">
+              <button
+                type="button"
+                onClick={() => setShowAddArchivedProp(false)}
+                aria-label="Close modal"
+                className="inline-flex min-h-10 min-w-10 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-white/10"
+              >
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -2405,14 +2430,14 @@ export function PropertiesPage() {
               <button
                 type="button"
                 onClick={() => setShowAddArchivedProp(false)}
-                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium dark:border-slate-700"
+                className="pg-btn-secondary min-h-10 px-4 py-2 text-xs"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={savingArchivedProp}
-                className="rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
+                className="pg-btn-primary min-h-10 px-4 py-2 text-xs disabled:opacity-60"
               >
                 {savingArchivedProp ? 'Saving...' : 'Save Closed Hostel'}
               </button>

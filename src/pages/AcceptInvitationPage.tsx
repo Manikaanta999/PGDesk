@@ -1,6 +1,6 @@
 import { FormEvent, useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { AlertCircle, ArrowLeft, CheckCircle2 } from 'lucide-react';
+import { AlertCircle, ArrowLeft, CheckCircle2, Eye, EyeOff } from 'lucide-react';
 import { SeoHead } from '../components/seo/SeoHead';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
@@ -35,6 +35,8 @@ export function AcceptInvitationPage() {
   const [validating, setValidating] = useState(Boolean(token));
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -131,9 +133,9 @@ export function AcceptInvitationPage() {
           ) : (
             <form onSubmit={handleSubmit} className="mt-6 space-y-4">
               {preview && preview.valid && (
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5 text-xs text-emerald-950 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-200">
+                <div className="rounded-xl border border-[#087BFA]/30 bg-[#087BFA]/5 p-3.5 text-xs text-slate-900 dark:border-[#00D9E8]/25 dark:bg-[#00D9E8]/10 dark:text-slate-100">
                   <div className="flex items-center gap-1.5 font-semibold">
-                    <CheckCircle2 className="h-4 w-4 text-emerald-700 dark:text-emerald-400" />
+                    <CheckCircle2 className="h-4 w-4 text-[#087BFA] dark:text-[#00D9E8]" />
                     <span>{preview.organizationName} · {preview.role === 'TENANT' ? 'Resident Portal' : preview.role === 'MANAGER' ? 'Manager Access' : 'Owner Account'}</span>
                   </div>
                   <p className="mt-1">
@@ -152,33 +154,53 @@ export function AcceptInvitationPage() {
                 <label htmlFor="invitation-password" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                   Password (minimum 12 characters)
                 </label>
-                <input
-                  id="invitation-password"
-                  type="password"
-                  autoComplete="new-password"
-                  minLength={12}
-                  maxLength={100}
-                  required
-                  value={password}
-                  onChange={(event) => setPassword(event.target.value)}
-                  className="mt-1 w-full rounded-xl border border-slate-200 bg-[#FAFCFB] px-3 py-2.5 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                />
+                <div className="relative mt-1">
+                  <input
+                    id="invitation-password"
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    minLength={12}
+                    maxLength={100}
+                    required
+                    value={password}
+                    onChange={(event) => setPassword(event.target.value)}
+                    className="pg-input min-h-[44px] w-full pr-11 text-sm"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    className="absolute right-1 top-1/2 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-white/10"
+                  >
+                    {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
               </div>
               <div>
                 <label htmlFor="invitation-confirm-password" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                   Confirm password
                 </label>
-                <input
-                  id="invitation-confirm-password"
-                  type="password"
-                  autoComplete="new-password"
-                  minLength={12}
-                  maxLength={100}
-                  required
-                  value={confirmPassword}
-                  onChange={(event) => setConfirmPassword(event.target.value)}
-                  className="mt-1 w-full rounded-xl border border-slate-200 bg-[#FAFCFB] px-3 py-2.5 text-sm text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                />
+                <div className="relative mt-1">
+                  <input
+                    id="invitation-confirm-password"
+                    type={showConfirmPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    minLength={12}
+                    maxLength={100}
+                    required
+                    value={confirmPassword}
+                    onChange={(event) => setConfirmPassword(event.target.value)}
+                    className="pg-input min-h-[44px] w-full pr-11 text-sm"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowConfirmPassword((prev) => !prev)}
+                    aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                    className="absolute right-1 top-1/2 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-white/10"
+                  >
+                    {showConfirmPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
               </div>
               <button
                 type="submit"

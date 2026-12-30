@@ -74,7 +74,7 @@ export function DataTable<TData>({
             onChange={(e) => handleSearch(e.target.value)}
             placeholder={searchPlaceholder}
             aria-label={searchPlaceholder}
-            className="min-h-[40px] w-full rounded-xl border border-slate-200 bg-[#FAFCFB] py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-emerald-500 dark:focus:bg-slate-950"
+            className="min-h-[42px] w-full rounded-xl border border-slate-200 bg-slate-50/70 py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:border-[#087BFA] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#087BFA]/20 dark:border-slate-700/80 dark:bg-[#070E28] dark:text-slate-100 dark:focus:border-[#00D9E8]"
           />
         </div>
         {toolbarExtra && <div className="flex flex-wrap items-center gap-2">{toolbarExtra}</div>}
@@ -104,7 +104,7 @@ export function DataTable<TData>({
                 {table.getHeaderGroups().map((hg) => (
                   <tr
                     key={hg.id}
-                    className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400"
+                    className="border-b border-slate-200/80 bg-slate-50/80 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:bg-[#070E28]/80 dark:text-slate-400"
                   >
                     {hg.headers.map((header) => {
                       const stickyRight = Boolean((header.column.columnDef.meta as any)?.stickyRight);
@@ -113,7 +113,7 @@ export function DataTable<TData>({
                           key={header.id}
                           className={`whitespace-nowrap px-4 py-3 ${
                             stickyRight
-                              ? 'md:sticky md:right-0 md:z-10 md:border-l md:border-slate-200 md:bg-slate-50 md:shadow-[-6px_0_12px_-6px_rgba(15,23,42,0.08)] dark:md:border-slate-800 dark:md:bg-slate-950'
+                              ? 'md:sticky md:right-0 md:z-10 md:border-l md:border-slate-200 md:bg-slate-50 md:shadow-[-6px_0_12px_-6px_rgba(15,23,42,0.08)] dark:md:border-slate-800 dark:md:bg-[#070E28]'
                               : ''
                           }`}
                         >
@@ -146,9 +146,9 @@ export function DataTable<TData>({
                       return (
                         <td
                           key={cell.id}
-                          className={`px-4 py-3 text-slate-700 dark:text-slate-300 ${
+                          className={`px-4 py-3.5 text-slate-700 dark:text-slate-300 ${
                             stickyRight
-                              ? 'md:sticky md:right-0 md:z-10 md:border-l md:border-slate-100 md:bg-white md:shadow-[-6px_0_12px_-6px_rgba(15,23,42,0.08)] md:group-hover:bg-slate-50 dark:md:border-slate-800 dark:md:bg-slate-900 dark:md:group-hover:bg-slate-800'
+                              ? 'md:sticky md:right-0 md:z-10 md:border-l md:border-slate-100 md:bg-white md:shadow-[-6px_0_12px_-6px_rgba(15,23,42,0.08)] md:group-hover:bg-slate-50 dark:md:border-slate-800 dark:md:bg-[#0B132B] dark:md:group-hover:bg-slate-900'
                               : ''
                           }`}
                         >
@@ -172,9 +172,9 @@ export function DataTable<TData>({
                 onClick={() => table.previousPage()}
                 disabled={!table.getCanPreviousPage()}
                 aria-label="Previous page"
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-slate-200 px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
               >
-                <ChevronLeft className="h-3.5 w-3.5" />
+                <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
                 Prev
               </button>
               <span className="tabular-nums font-medium text-slate-700 dark:text-slate-300">
@@ -185,10 +185,10 @@ export function DataTable<TData>({
                 onClick={() => table.nextPage()}
                 disabled={!table.getCanNextPage()}
                 aria-label="Next page"
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-slate-200 px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
               >
                 Next
-                <ChevronRight className="h-3.5 w-3.5" />
+                <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
             </div>
           </div>

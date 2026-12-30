@@ -139,9 +139,9 @@ export function NoticesPage() {
         <button
           type="button"
           onClick={openCreateModal}
-          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#065F46] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] whitespace-nowrap"
+          className="pg-btn-primary min-h-[40px] px-3.5 py-2 text-xs whitespace-nowrap"
         >
-          <Plus className="h-3.5 w-3.5" />
+          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
           <span>Publish Notice</span>
         </button>
       }
@@ -153,7 +153,7 @@ export function NoticesPage() {
           onRetry={() => void loadData()}
         />
       ) : notices.length === 0 ? (
-        <div className="rounded-xl border border-slate-200 bg-white p-12 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
+        <div className="pg-card-static p-12 text-center text-sm text-slate-500 dark:text-slate-400">
           No notices published yet. Click Publish Notice to send an announcement to your hostels.
         </div>
       ) : (
@@ -163,16 +163,16 @@ export function NoticesPage() {
             return (
               <div
                 key={n.id}
-                className={`flex flex-col justify-between rounded-xl border p-5 ${
+                className={`pg-card-static flex flex-col justify-between p-5 ${
                   n.pinned
-                    ? 'border-emerald-600/50 bg-emerald-50/20 dark:border-teal-500/50 dark:bg-teal-950/20'
-                    : 'border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900'
+                    ? 'border-[#087BFA]/50 ring-1 ring-[#087BFA]/15 dark:border-[#00D9E8]/50'
+                    : ''
                 }`}
               >
                 <div>
                   <div className="flex items-start justify-between gap-3">
                     <div>
-                      <p className="text-xs font-medium text-[#065F46] dark:text-emerald-400">
+                      <p className="text-xs font-medium text-[#087BFA] dark:text-[#00D9E8]">
                         {n.propertyName} · {formatDateIN(n.createdAt)} {n.pinned ? '· Pinned' : ''}
                       </p>
                       <h2 className="mt-1 font-display text-base font-semibold text-slate-900 dark:text-white">
@@ -253,7 +253,7 @@ export function NoticesPage() {
         >
           <form
             onSubmit={handleSave}
-            className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900"
+            className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-3xl border border-slate-200 bg-white p-6 shadow-2xl sm:rounded-2xl dark:border-slate-800 dark:bg-[#0B132B]"
           >
             <div className="flex items-center justify-between pb-4">
               <h3 className="font-display text-lg font-semibold">
