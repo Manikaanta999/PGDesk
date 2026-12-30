@@ -377,15 +377,16 @@ export function DashboardLayout({ title, breadcrumb, actions, children }: Dashbo
               </h1>
             </div>
 
-            {/* Mobile compact account dropdown on top row */}
-            <div className="relative shrink-0 sm:hidden" ref={mobileAccountMenuRef}>
+            {/* Mobile compact EN / తెలుగు toggle + account dropdown on single clean row */}
+            <div className="flex shrink-0 items-center gap-1.5 sm:hidden" ref={mobileAccountMenuRef}>
+              <LanguageSwitcher compact />
               <button
                 type="button"
                 onClick={() => setAccountMenuOpen((o) => !o)}
                 aria-label="Open account menu"
                 aria-expanded={accountMenuOpen}
                 aria-haspopup="menu"
-                className="flex min-h-[44px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                className="flex min-h-[40px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
               >
                 <span className="flex h-6 w-6 items-center justify-center overflow-hidden rounded-full bg-teal-100 text-[11px] font-bold text-teal-800 dark:bg-teal-950 dark:text-teal-300">
                   <AuthorizedImage
@@ -451,9 +452,13 @@ export function DashboardLayout({ title, breadcrumb, actions, children }: Dashbo
             </div>
           </div>
 
-          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:shrink-0 sm:justify-end">
+          <div
+            className={`${actions ? 'flex' : 'hidden sm:flex'} w-full flex-wrap items-center gap-2 sm:w-auto sm:shrink-0 sm:justify-end`}
+          >
             {actions}
-            <LanguageSwitcher compact />
+            <div className="hidden sm:block">
+              <LanguageSwitcher compact />
+            </div>
 
             {/* Desktop compact Account Menu */}
             <div className="relative hidden sm:block" ref={desktopAccountMenuRef}>
