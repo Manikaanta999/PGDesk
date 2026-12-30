@@ -37,6 +37,7 @@ interface DashboardLayoutProps {
   title: string;
   breadcrumb?: string;
   actions?: React.ReactNode;
+  hideActionsOnMobile?: boolean;
   children: React.ReactNode;
 }
 
@@ -126,7 +127,13 @@ export function getVisibleMoreMenuItems(role: string | undefined): readonly More
   return MORE_MENU_ITEMS.filter((item) => !item.ownerOnly || role === 'OWNER');
 }
 
-export function DashboardLayout({ title, breadcrumb, actions, children }: DashboardLayoutProps) {
+export function DashboardLayout({
+  title,
+  breadcrumb,
+  actions,
+  hideActionsOnMobile = false,
+  children,
+}: DashboardLayoutProps) {
   const { user, organization, darkMode, toggleDarkMode, logout } = useAuth();
   const [moreOpen, setMoreOpen] = useState(false);
   const [desktopMoreOpen, setDesktopMoreOpen] = useState(false);
@@ -366,13 +373,15 @@ export function DashboardLayout({ title, breadcrumb, actions, children }: Dashbo
 
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col lg:min-h-0">
-        <header className="sticky top-0 z-30 flex flex-col gap-3 border-b border-white/70 bg-white/65 px-4 py-3 backdrop-blur-xl sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-6 dark:border-white/10 dark:bg-[#060F1E]/75">
+        <header className="sticky top-0 z-30 flex flex-col gap-3 border-b border-white/70 bg-white/75 px-3.5 py-2.5 backdrop-blur-xl sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-6 sm:py-3 dark:border-white/10 dark:bg-[#060F1E]/85">
           <div className="flex min-w-0 flex-1 items-center justify-between gap-2">
             <div className="min-w-0 flex-1">
               {breadcrumb && (
-                <p className="truncate text-xs text-slate-500 dark:text-slate-400">{breadcrumb}</p>
+                <p className="truncate text-[11px] font-medium text-slate-600 sm:text-xs dark:text-slate-300">
+                  {breadcrumb}
+                </p>
               )}
-              <h1 className="font-display truncate text-xl font-bold tracking-tight text-slate-900 sm:text-2xl dark:text-white">
+              <h1 className="font-display truncate text-lg font-bold tracking-tight text-slate-900 sm:text-2xl dark:text-white">
                 {title}
               </h1>
             </div>
@@ -386,7 +395,7 @@ export function DashboardLayout({ title, breadcrumb, actions, children }: Dashbo
                 aria-label="Open account menu"
                 aria-expanded={accountMenuOpen}
                 aria-haspopup="menu"
-                className="flex min-h-[40px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                className="flex min-h-[44px] items-center gap-1 rounded-xl border border-slate-300 bg-white px-2 text-xs font-medium text-slate-800 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:border-white/20 dark:bg-slate-900 dark:text-slate-100"
               >
                 <span className="flex h-6 w-6 items-center justify-center overflow-hidden rounded-full bg-teal-100 text-[11px] font-bold text-teal-800 dark:bg-teal-950 dark:text-teal-300">
                   <AuthorizedImage
@@ -453,7 +462,7 @@ export function DashboardLayout({ title, breadcrumb, actions, children }: Dashbo
           </div>
 
           <div
-            className={`${actions ? 'flex' : 'hidden sm:flex'} w-full flex-wrap items-center gap-2 sm:w-auto sm:shrink-0 sm:justify-end`}
+            className={`${actions && !hideActionsOnMobile ? 'flex' : 'hidden sm:flex'} w-full flex-wrap items-center gap-2 sm:w-auto sm:shrink-0 sm:justify-end`}
           >
             {actions}
             <div className="hidden sm:block">

@@ -12,11 +12,16 @@ export interface BedMapCopy {
   allFloors: string;
   addFloor: string;
   addRoom: string;
+  addMenuLabel: string;
   editHostel: string;
   editRoom: string;
   setCapacity: string;
   blocksView: string;
   listView: string;
+  searchPlaceholder: string;
+  clearSearch: string;
+  searchingAllFloors: string;
+  scrollFiltersMore: string;
   filterAll: string;
   filterVacant: string;
   filterOccupied: string;
@@ -26,6 +31,10 @@ export interface BedMapCopy {
   holdShort: string;
   fixShort: string;
   noticeShort: string;
+  statusVacantText: string;
+  statusOccupiedText: string;
+  statusHoldText: string;
+  statusFixText: string;
   noMatchingBeds: string;
   resetFilter: string;
   assignStudent: string;
@@ -38,6 +47,12 @@ export interface BedMapCopy {
   vacateBed: string;
   bedNoteLabel: string;
   tapBedHint: string;
+  existingShortcutTitle: string;
+  existingShortcutAction: string;
+  dismissShortcut: string;
+  ariaTapToAssign: string;
+  ariaTapToManage: string;
+  ariaTapToUpdate: string;
 }
 
 const BED_MAP_COPY: Record<LanguageCode, BedMapCopy> = {
@@ -50,11 +65,16 @@ const BED_MAP_COPY: Record<LanguageCode, BedMapCopy> = {
     allFloors: 'All',
     addFloor: '+ Floor',
     addRoom: 'Add Room & Beds',
+    addMenuLabel: '+ Add',
     editHostel: 'Edit Hostel',
     editRoom: 'Edit Room',
     setCapacity: 'Set Beds',
     blocksView: 'Blocks',
     listView: 'List',
+    searchPlaceholder: 'Search room # or student name...',
+    clearSearch: 'Clear search',
+    searchingAllFloors: 'Showing matches across all floors',
+    scrollFiltersMore: 'Scroll filters right',
     filterAll: 'All',
     filterVacant: 'Vacant',
     filterOccupied: 'Occupied',
@@ -64,8 +84,12 @@ const BED_MAP_COPY: Record<LanguageCode, BedMapCopy> = {
     holdShort: 'Hold',
     fixShort: 'Fix',
     noticeShort: 'Notice',
-    noMatchingBeds: 'No beds match this filter on the selected floor.',
-    resetFilter: 'Show All Beds',
+    statusVacantText: 'Vacant',
+    statusOccupiedText: 'Occupied',
+    statusHoldText: 'Hold',
+    statusFixText: 'Fix',
+    noMatchingBeds: 'No rooms or beds match your current search or filter.',
+    resetFilter: 'Reset filters',
     assignStudent: 'Assign Student',
     reserve: 'Reserve',
     maintenance: 'Maintenance',
@@ -75,7 +99,13 @@ const BED_MAP_COPY: Record<LanguageCode, BedMapCopy> = {
     shiftBed: 'Shift',
     vacateBed: 'Vacate',
     bedNoteLabel: 'Bed Note (Optional)',
-    tapBedHint: 'Tap any bed tile to assign, hold, or check student.',
+    tapBedHint: 'Tap any bed tile to assign, hold, or manage student.',
+    existingShortcutTitle: 'Have students already staying? Bulk-import rooms & balances safely.',
+    existingShortcutAction: 'Assign existing students',
+    dismissShortcut: 'Dismiss existing students shortcut',
+    ariaTapToAssign: 'Tap to assign student',
+    ariaTapToManage: 'Tap to manage resident',
+    ariaTapToUpdate: 'Tap to update bed status',
   },
   te: {
     sectionTitle: 'గదులు & బెడ్లు',
@@ -86,11 +116,16 @@ const BED_MAP_COPY: Record<LanguageCode, BedMapCopy> = {
     allFloors: 'అన్నీ',
     addFloor: '+ ఫ్లోర్',
     addRoom: 'గది చేర్చు',
+    addMenuLabel: '+ చేర్చు',
     editHostel: 'హాస్టల్ మార్చు',
     editRoom: 'గది మార్చు',
     setCapacity: 'బెడ్ల సంఖ్య',
     blocksView: 'బ్లాక్స్',
     listView: 'లిస్ట్',
+    searchPlaceholder: 'గది # లేదా పేరు వెతకండి...',
+    clearSearch: 'వెతుకుట క్లియర్ చేయి',
+    searchingAllFloors: 'అన్ని ఫ్లోర్లలో ఫలితాలు చూపిస్తున్నాము',
+    scrollFiltersMore: 'మరిన్ని ఫిల్టర్లు చూడండి',
     filterAll: 'అన్నీ',
     filterVacant: 'ఖాళీ',
     filterOccupied: 'నిండివి',
@@ -100,8 +135,12 @@ const BED_MAP_COPY: Record<LanguageCode, BedMapCopy> = {
     holdShort: 'రిజర్వ్',
     fixShort: 'రిపేర్',
     noticeShort: 'నోటీసు',
-    noMatchingBeds: 'ఈ ఫిల్టర్‌కు బెడ్లు లేవు.',
-    resetFilter: 'అన్నీ చూపు',
+    statusVacantText: 'ఖాళీ',
+    statusOccupiedText: 'నిండింది',
+    statusHoldText: 'రిజర్వ్',
+    statusFixText: 'రిపేర్',
+    noMatchingBeds: 'మీ వెతుకుట లేదా ఫిల్టర్‌కు గదులు లేవు.',
+    resetFilter: 'ఫిల్టర్లు రీసెట్ చేయి',
     assignStudent: 'విద్యార్థి చేర్చు',
     reserve: 'రిజర్వ్ చేయి',
     maintenance: 'రిపేర్ మార్క్',
@@ -112,6 +151,12 @@ const BED_MAP_COPY: Record<LanguageCode, BedMapCopy> = {
     vacateBed: 'ఖాళీ చేయి',
     bedNoteLabel: 'బెడ్ నోట్ (ఐచ్ఛికం)',
     tapBedHint: 'వివరాలు చూడటానికి లేదా చేర్చడానికి బెడ్ నొక్కండి.',
+    existingShortcutTitle: 'ఇప్పటికే విద్యార్థులు ఉన్నారా? ఒకేసారి పాత జాబితా చేర్చండి.',
+    existingShortcutAction: 'ఇప్పటికే ఉన్న విద్యార్థులను చేర్చండి',
+    dismissShortcut: 'ఈ సూచనను దాచు',
+    ariaTapToAssign: 'విద్యార్థిని చేర్చడానికి నొక్కండి',
+    ariaTapToManage: 'విద్యార్థి వివరాల కోసం నొక్కండి',
+    ariaTapToUpdate: 'బెడ్ స్థితి మార్చడానికి నొక్కండి',
   },
 };
 
@@ -158,4 +203,49 @@ export function getResidentFirstName(fullName: string): string {
   if (!clean) return 'Resident';
   const first = clean.split(/\s+/)[0] || clean;
   return first.charAt(0).toUpperCase() + first.slice(1);
+}
+
+export function matchesRoomOrStudentQuery(params: {
+  query: string;
+  roomNumber: string;
+  bedLabel: string;
+  tenantName?: string | null;
+  tenantPhone?: string | null;
+}): { roomMatch: boolean; bedMatch: boolean } {
+  const q = params.query.trim().toLowerCase();
+  if (!q) return { roomMatch: true, bedMatch: true };
+
+  const roomText = `room ${params.roomNumber}`.toLowerCase();
+  const roomMatch =
+    params.roomNumber.toLowerCase().includes(q) || roomText.includes(q);
+  const bedText = params.bedLabel.toLowerCase();
+  const tenantName = (params.tenantName || '').toLowerCase();
+  const tenantPhone = (params.tenantPhone || '').toLowerCase();
+  const bedMatch =
+    bedText.includes(q) ||
+    (tenantName.length > 0 && tenantName.includes(q)) ||
+    (tenantPhone.length > 0 && tenantPhone.includes(q));
+
+  return { roomMatch, bedMatch };
+}
+
+export function buildBedTileAriaLabel(params: {
+  roomNumber: string;
+  bedLabel: string;
+  status: 'VACANT' | 'OCCUPIED' | 'RESERVED' | 'MAINTENANCE';
+  tenantName?: string | null;
+  copy: BedMapCopy;
+}): string {
+  const { roomNumber, bedLabel, status, tenantName, copy } = params;
+  if (status === 'VACANT') {
+    return `Room ${roomNumber}, ${bedLabel}, ${copy.statusVacantText}. ${copy.ariaTapToAssign}`;
+  }
+  if (status === 'OCCUPIED') {
+    const occupant = tenantName ? ` by ${tenantName}` : '';
+    return `Room ${roomNumber}, ${bedLabel}, ${copy.statusOccupiedText}${occupant}. ${copy.ariaTapToManage}`;
+  }
+  if (status === 'RESERVED') {
+    return `Room ${roomNumber}, ${bedLabel}, ${copy.statusHoldText}. ${copy.ariaTapToUpdate}`;
+  }
+  return `Room ${roomNumber}, ${bedLabel}, ${copy.statusFixText}. ${copy.ariaTapToUpdate}`;
 }

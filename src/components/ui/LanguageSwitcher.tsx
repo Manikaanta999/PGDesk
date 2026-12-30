@@ -84,19 +84,22 @@ export function LanguageSwitcher({
         aria-label="Language selector"
         aria-expanded={open}
         aria-haspopup="menu"
-        className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-slate-200/90 bg-white/90 font-semibold text-slate-700 shadow-2xs transition-colors hover:border-emerald-500/40 hover:text-[#065F46] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/30 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-emerald-500/50 dark:hover:text-emerald-400 ${
-          compact ? 'min-h-[36px] px-2.5 py-1 text-xs' : 'min-h-[40px] px-3 py-1.5 text-xs sm:text-sm'
+        className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-slate-200/90 bg-white/90 font-semibold text-slate-800 shadow-2xs transition-colors hover:border-emerald-500/40 hover:text-[#065F46] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:border-white/20 dark:bg-slate-900 dark:text-slate-100 dark:hover:border-emerald-400/60 dark:hover:text-emerald-300 ${
+          compact ? 'min-h-[44px] px-2.5 py-1 text-xs sm:min-h-[36px]' : 'min-h-[44px] px-3 py-1.5 text-xs sm:text-sm'
         }`}
       >
-        <Globe className="h-3.5 w-3.5 text-[#065F46] dark:text-emerald-400" aria-hidden="true" />
-        <span className="font-mono text-slate-800 dark:text-slate-100">{language === 'te' ? 'తెలుగు' : 'EN'}</span>
-        <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">
+        <Globe className="h-3.5 w-3.5 shrink-0 text-[#065F46] dark:text-emerald-400" aria-hidden="true" />
+        <span className="font-mono text-slate-900 dark:text-white">{language === 'te' ? 'తెలుగు' : 'EN'}</span>
+        <span aria-hidden="true" className="text-slate-400 dark:text-slate-500">
           /
         </span>
-        <span className="text-slate-700 dark:text-slate-200">
+        <span className="text-slate-700 sm:hidden dark:text-slate-200">
+          {language === 'te' ? 'EN' : 'తె'}
+        </span>
+        <span className="hidden text-slate-700 sm:inline dark:text-slate-200">
           {language === 'te' ? 'EN' : 'తెలుగు'}
         </span>
-        <ChevronDown className="h-3 w-3 text-slate-400" aria-hidden="true" />
+        <ChevronDown className="h-3 w-3 shrink-0 text-slate-400" aria-hidden="true" />
       </button>
 
       {open && (

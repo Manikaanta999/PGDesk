@@ -694,8 +694,9 @@ export function PropertiesPage() {
 
   return (
     <DashboardLayout
-      title={isRoomsFocus ? bedMapCopy.sectionTitle : tHeading('heading.pageRooms')}
-      breadcrumb={isRoomsFocus ? undefined : 'Home / My Hostels & Rooms'}
+      title={bedMapCopy.sectionTitle}
+      breadcrumb={isRoomsFocus ? undefined : 'Home / Hostels'}
+      hideActionsOnMobile
       actions={
         user?.role === 'OWNER' ? (
           <div className="flex flex-wrap items-center gap-2">

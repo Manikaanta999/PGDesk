@@ -1,22 +1,31 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   BedDouble,
+  CheckCircle2,
   ChevronRight,
+  Clock,
   Layers,
   LayoutGrid,
   List as ListIcon,
   MoreVertical,
   Pencil,
   Plus,
+  Search,
+  User,
+  UserPlus,
+  Wrench,
   X,
 } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
 import {
+  buildBedTileAriaLabel,
   formatCompactBedCode,
   formatCompactRupee,
   formatShortOrdinalFloor,
   getBedMapCopy,
   getResidentFirstName,
+  matchesRoomOrStudentQuery,
   type BedMapViewMode,
   type BedStatusFilter,
 } from '../../lib/bedMapCopy';
@@ -64,6 +73,7 @@ export interface BedMapFloorItem {
 export interface CompactPropertySwitcherItem {
   id: number;
   name: string;
+  automationEnabled?: boolean;
   stats: {
     totalRooms: number;
     totalBeds: number;
@@ -90,27 +100,31 @@ interface VisualBedMapSectionProps {
 
 const TILE_STYLES: Record<
   BedMapBedItem['status'],
-  { card: string; dot: string; stateText: string }
+  { card: string; dot: string; badgeText: string; StatusIcon: typeof CheckCircle2 }
 > = {
   VACANT: {
-    card: 'border-emerald-300/85 bg-emerald-50/75 text-emerald-950 hover:border-emerald-500 dark:border-emerald-500/35 dark:bg-emerald-950/35 dark:text-emerald-100',
-    dot: 'bg-emerald-500',
-    stateText: 'text-emerald-700 dark:text-emerald-400',
+    card: 'border-emerald-400/90 bg-emerald-50/85 text-emerald-950 hover:border-emerald-600 dark:border-emerald-400/45 dark:bg-emerald-950/40 dark:text-emerald-50',
+    dot: 'bg-emerald-600 dark:bg-emerald-400',
+    badgeText: 'text-emerald-800 dark:text-emerald-300',
+    StatusIcon: Plus,
   },
   OCCUPIED: {
-    card: 'border-sky-300/85 bg-sky-50/75 text-sky-950 hover:border-sky-500 dark:border-sky-500/35 dark:bg-sky-950/35 dark:text-sky-100',
-    dot: 'bg-sky-500',
-    stateText: 'text-sky-700 dark:text-sky-300',
+    card: 'border-sky-400/90 bg-sky-50/85 text-sky-950 hover:border-sky-600 dark:border-sky-400/45 dark:bg-sky-950/40 dark:text-sky-50',
+    dot: 'bg-sky-600 dark:bg-sky-400',
+    badgeText: 'text-sky-900 dark:text-sky-200',
+    StatusIcon: User,
   },
   RESERVED: {
-    card: 'border-amber-300/85 bg-amber-50/75 text-amber-950 hover:border-amber-500 dark:border-amber-500/35 dark:bg-amber-950/35 dark:text-amber-100',
-    dot: 'bg-amber-500',
-    stateText: 'text-amber-700 dark:text-amber-300',
+    card: 'border-amber-400/90 bg-amber-50/85 text-amber-950 hover:border-amber-600 dark:border-amber-400/45 dark:bg-amber-950/40 dark:text-amber-50',
+    dot: 'bg-amber-600 dark:bg-amber-400',
+    badgeText: 'text-amber-900 dark:text-amber-200',
+    StatusIcon: Clock,
   },
   MAINTENANCE: {
-    card: 'border-rose-300/85 bg-rose-50/75 text-rose-950 hover:border-rose-500 dark:border-rose-500/35 dark:bg-rose-950/35 dark:text-rose-100',
-    dot: 'bg-rose-500',
-    stateText: 'text-rose-700 dark:text-rose-300',
+    card: 'border-rose-400/90 bg-rose-50/85 text-rose-950 hover:border-rose-600 dark:border-rose-400/45 dark:bg-rose-950/40 dark:text-rose-50',
+    dot: 'bg-rose-600 dark:bg-rose-400',
+    badgeText: 'text-rose-900 dark:text-rose-200',
+    StatusIcon: Wrench,
   },
 };
 
@@ -132,11 +146,16 @@ export function VisualBedMapSection({
 
   const [selectedFloorId, setSelectedFloorId] = useState<'ALL' | number>('ALL');
   const [statusFilter, setStatusFilter] = useState<BedStatusFilter>('ALL');
+  const [searchQuery, setSearchQuery] = useState('');
   const [viewMode, setViewMode] = useState<BedMapViewMode>('grid');
   const [openRoomMenuId, setOpenRoomMenuId] = useState<number | null>(null);
-  const [fabOpen, setFabOpen] = useState(false);
+  const [mobileAddMenuOpen, setMobileAddMenuOpen] = useState(false);
+  const [dismissedShortcutPropIds, setDismissedShortcutPropIds] = useState<number[]>([]);
+  const [filtersScrollableRight, setFiltersScrollableRight] = useState(false);
 
   const roomMenuWrapRef = useRef<HTMLDivElement | null>(null);
+  const mobileAddMenuRef = useRef<HTMLDivElement | null>(null);
+  const filterStripRef = useRef<HTMLDivElement | null>(null);
 
   // Sync default floor selection cleanly when activeProperty or floors reload
   useEffect(() => {
@@ -151,14 +170,28 @@ export function VisualBedMapSection({
   }, [activeProperty.id, floors]);
 
   useEffect(() => {
-    if (openRoomMenuId === null) return;
+    if (openRoomMenuId === null && !mobileAddMenuOpen) return;
     const handleOutside = (e: MouseEvent) => {
-      if (roomMenuWrapRef.current && !roomMenuWrapRef.current.contains(e.target as Node)) {
+      if (
+        openRoomMenuId !== null &&
+        roomMenuWrapRef.current &&
+        !roomMenuWrapRef.current.contains(e.target as Node)
+      ) {
         setOpenRoomMenuId(null);
+      }
+      if (
+        mobileAddMenuOpen &&
+        mobileAddMenuRef.current &&
+        !mobileAddMenuRef.current.contains(e.target as Node)
+      ) {
+        setMobileAddMenuOpen(false);
       }
     };
     const handleEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpenRoomMenuId(null);
+      if (e.key === 'Escape') {
+        setOpenRoomMenuId(null);
+        setMobileAddMenuOpen(false);
+      }
     };
     document.addEventListener('mousedown', handleOutside);
     document.addEventListener('keydown', handleEsc);
@@ -166,7 +199,22 @@ export function VisualBedMapSection({
       document.removeEventListener('mousedown', handleOutside);
       document.removeEventListener('keydown', handleEsc);
     };
-  }, [openRoomMenuId]);
+  }, [openRoomMenuId, mobileAddMenuOpen]);
+
+  const updateFilterScrollCue = useCallback(() => {
+    const el = filterStripRef.current;
+    if (!el) {
+      setFiltersScrollableRight(false);
+      return;
+    }
+    setFiltersScrollableRight(el.scrollWidth - el.clientWidth - el.scrollLeft > 8);
+  }, []);
+
+  useEffect(() => {
+    updateFilterScrollCue();
+    window.addEventListener('resize', updateFilterScrollCue);
+    return () => window.removeEventListener('resize', updateFilterScrollCue);
+  }, [updateFilterScrollCue, floors, language]);
 
   const liveCounts = useMemo(() => {
     let totalRooms = 0;
@@ -192,26 +240,77 @@ export function VisualBedMapSection({
     return { totalRooms, totalBeds, vacant, occupied, reserved, maintenance };
   }, [floors]);
 
+  const hasSearchQuery = searchQuery.trim().length > 0;
+
+  // When searching by room # or student name, search across ALL floors so owners don't miss Room 304 while viewing 1st floor
   const visibleFloors = useMemo(() => {
-    if (selectedFloorId === 'ALL') return floors;
+    if (hasSearchQuery || selectedFloorId === 'ALL') return floors;
     const match = floors.find((f) => f.id === selectedFloorId);
     return match ? [match] : floors;
-  }, [floors, selectedFloorId]);
+  }, [floors, selectedFloorId, hasSearchQuery]);
 
   const visibleRoomsWithMatchingBeds = useMemo(() => {
     return visibleFloors.map((floor) => {
-      const filteredRooms = floor.rooms
+      const items = floor.rooms
         .map((room) => {
-          const filteredBeds =
+          const statusMatchedBeds =
             statusFilter === 'ALL'
               ? room.beds
               : room.beds.filter((b) => b.status === statusFilter);
-          return { room, filteredBeds };
+
+          if (!hasSearchQuery) {
+            return {
+              room,
+              filteredBeds: statusMatchedBeds,
+              matchedBedIds: new Set<number>(),
+            };
+          }
+
+          let roomMatched = false;
+          const matchingBedIds = new Set<number>();
+          for (const bed of statusMatchedBeds) {
+            const res = matchesRoomOrStudentQuery({
+              query: searchQuery,
+              roomNumber: room.roomNumber,
+              bedLabel: bed.bedLabel,
+              tenantName: bed.tenant?.name,
+              tenantPhone: bed.tenant?.phone,
+            });
+            if (res.roomMatch) roomMatched = true;
+            if (res.bedMatch) matchingBedIds.add(bed.id);
+          }
+
+          // Edge case: room has 0 beds matching current status filter, still check room number match if statusFilter === 'ALL'
+          if (statusMatchedBeds.length === 0 && statusFilter === 'ALL') {
+            const res = matchesRoomOrStudentQuery({
+              query: searchQuery,
+              roomNumber: room.roomNumber,
+              bedLabel: '',
+            });
+            roomMatched = res.roomMatch;
+          }
+
+          const finalBeds = roomMatched
+            ? statusMatchedBeds
+            : statusMatchedBeds.filter((b) => matchingBedIds.has(b.id));
+
+          const includeRoom = roomMatched || matchingBedIds.size > 0;
+          return includeRoom
+            ? { room, filteredBeds: finalBeds, matchedBedIds: matchingBedIds }
+            : null;
         })
-        .filter(({ filteredBeds }) => statusFilter === 'ALL' || filteredBeds.length > 0);
-      return { floor, items: filteredRooms };
+        .filter(
+          (
+            entry
+          ): entry is {
+            room: BedMapRoomItem;
+            filteredBeds: BedMapBedItem[];
+            matchedBedIds: Set<number>;
+          } => entry !== null && (statusFilter === 'ALL' || entry.filteredBeds.length > 0)
+        );
+      return { floor, items };
     });
-  }, [visibleFloors, statusFilter]);
+  }, [visibleFloors, statusFilter, searchQuery, hasSearchQuery]);
 
   const totalMatchingRooms = visibleRoomsWithMatchingBeds.reduce(
     (sum, group) => sum + group.items.length,
@@ -221,24 +320,30 @@ export function VisualBedMapSection({
   const preferredFloorForAdd =
     selectedFloorId !== 'ALL' ? selectedFloorId : floors[0]?.id;
 
+  const showExistingStudentShortcut =
+    canManageHostel &&
+    liveCounts.occupied === 0 &&
+    liveCounts.totalBeds > 0 &&
+    activeProperty.automationEnabled !== true &&
+    !dismissedShortcutPropIds.includes(activeProperty.id);
+
   return (
-    <>
     <section
       id="bed-map"
-      className="relative rounded-2xl border border-slate-200/80 bg-white/85 p-3.5 shadow-xs backdrop-blur-xl sm:p-5 dark:border-white/10 dark:bg-[#071118]/92"
+      className="relative rounded-2xl border border-slate-200/90 bg-white/90 p-3.5 pb-28 shadow-xs backdrop-blur-xl sm:p-5 md:pb-6 dark:border-white/15 dark:bg-[#071118]/94"
     >
-      {/* Top Bar + Hostel Switcher + Grid/List Toggle */}
+      {/* Top Bar + View Toggle + Accessible Quick-Add Menu (replaces overlapping FAB) */}
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <h2 className="font-display text-lg font-bold tracking-tight text-slate-900 sm:text-xl dark:text-white">
+            <h2 className="font-display text-lg font-bold tracking-tight text-slate-950 sm:text-xl dark:text-white">
               {copy.sectionTitle}
             </h2>
-            <span className="hidden rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-[#065F46] sm:inline-flex dark:text-emerald-300">
+            <span className="hidden rounded-full border border-emerald-600/35 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-[#065F46] sm:inline-flex dark:border-emerald-400/35 dark:text-emerald-300">
               {activeProperty.name}
             </span>
           </div>
-          <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+          <p className="mt-0.5 text-xs text-slate-700 dark:text-slate-300">
             {copy.tapBedHint}
           </p>
         </div>
@@ -248,34 +353,95 @@ export function VisualBedMapSection({
           <div
             role="group"
             aria-label="Room layout mode"
-            className="inline-flex rounded-xl border border-slate-200 bg-slate-100/80 p-0.5 dark:border-white/10 dark:bg-[#0E1B24]"
+            className="inline-flex rounded-xl border border-slate-300 bg-slate-100 p-0.5 dark:border-white/20 dark:bg-[#0E1B24]"
           >
             <button
               type="button"
               onClick={() => setViewMode('grid')}
               aria-pressed={viewMode === 'grid'}
-              className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2.5 text-xs font-semibold transition-colors ${
+              className={`inline-flex min-h-[44px] items-center gap-1 rounded-lg px-2.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 sm:min-h-[36px] ${
                 viewMode === 'grid'
-                  ? 'bg-white text-slate-900 shadow-xs dark:bg-emerald-500 dark:text-slate-950'
-                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-300'
+                  ? 'bg-white text-slate-950 shadow-xs dark:bg-emerald-500 dark:text-slate-950'
+                  : 'text-slate-700 hover:text-slate-950 dark:text-slate-200 dark:hover:text-white'
               }`}
             >
-              <LayoutGrid className="h-3.5 w-3.5" />
+              <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{copy.blocksView}</span>
             </button>
             <button
               type="button"
               onClick={() => setViewMode('list')}
               aria-pressed={viewMode === 'list'}
-              className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2.5 text-xs font-semibold transition-colors ${
+              className={`inline-flex min-h-[44px] items-center gap-1 rounded-lg px-2.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 sm:min-h-[36px] ${
                 viewMode === 'list'
-                  ? 'bg-white text-slate-900 shadow-xs dark:bg-emerald-500 dark:text-slate-950'
-                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-300'
+                  ? 'bg-white text-slate-950 shadow-xs dark:bg-emerald-500 dark:text-slate-950'
+                  : 'text-slate-700 hover:text-slate-950 dark:text-slate-200 dark:hover:text-white'
               }`}
             >
-              <ListIcon className="h-3.5 w-3.5" />
+              <ListIcon className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{copy.listView}</span>
             </button>
+          </div>
+
+          {/* Mobile/Tablet Quick-Add Accessible Menu (zero overlap over bed tiles) */}
+          <div className="relative md:hidden" ref={mobileAddMenuRef}>
+            <button
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded={mobileAddMenuOpen}
+              onClick={() => setMobileAddMenuOpen((open) => !open)}
+              className="inline-flex min-h-[44px] items-center gap-1 rounded-xl bg-[#065F46] px-3 py-2 text-xs font-semibold text-white shadow-xs hover:bg-[#064E3B] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 focus-visible:ring-offset-2 dark:bg-emerald-500 dark:text-slate-950 dark:focus-visible:ring-offset-[#071118]"
+            >
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              <span>{copy.addMenuLabel.replace(/^\+\s*/, '')}</span>
+            </button>
+
+            {mobileAddMenuOpen && (
+              <div
+                role="menu"
+                aria-label="Add room, floor, or edit hostel"
+                className="absolute top-12 right-0 z-40 w-52 rounded-xl border border-slate-200 bg-white p-1.5 shadow-2xl dark:border-white/20 dark:bg-[#0E1B24]"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMobileAddMenuOpen(false);
+                    onOpenAddRoom(preferredFloorForAdd);
+                  }}
+                  className="flex min-h-[44px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-semibold text-slate-900 hover:bg-emerald-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:text-slate-100 dark:hover:bg-white/10"
+                >
+                  <BedDouble className="h-4 w-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                  <span>{copy.addRoom}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMobileAddMenuOpen(false);
+                    onOpenAddFloor();
+                  }}
+                  className="flex min-h-[44px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-semibold text-slate-900 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:text-slate-100 dark:hover:bg-white/10"
+                >
+                  <Layers className="h-4 w-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                  <span>{copy.addFloor}</span>
+                </button>
+                {canManageHostel && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMobileAddMenuOpen(false);
+                      onOpenEditHostel();
+                    }}
+                    className="flex min-h-[44px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-semibold text-slate-900 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:text-slate-100 dark:hover:bg-white/10"
+                  >
+                    <Pencil className="h-4 w-4 text-slate-600 dark:text-slate-300" aria-hidden="true" />
+                    <span>{copy.editHostel}</span>
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Desktop Quick Actions */}
@@ -284,33 +450,72 @@ export function VisualBedMapSection({
               <button
                 type="button"
                 onClick={onOpenEditHostel}
-                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-white/10 dark:bg-[#0E1B24] dark:text-slate-200 dark:hover:bg-slate-800"
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:border-white/20 dark:bg-[#0E1B24] dark:text-slate-100 dark:hover:bg-slate-800"
               >
-                <Pencil className="h-3.5 w-3.5" />
+                <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{copy.editHostel}</span>
               </button>
             )}
             <button
               type="button"
               onClick={onOpenAddFloor}
-              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-white/10 dark:bg-[#0E1B24] dark:text-slate-200 dark:hover:bg-slate-800"
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:border-white/20 dark:bg-[#0E1B24] dark:text-slate-100 dark:hover:bg-slate-800"
             >
-              <Layers className="h-3.5 w-3.5" />
+              <Layers className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{copy.addFloor}</span>
             </button>
             <button
               type="button"
               onClick={() => onOpenAddRoom(preferredFloorForAdd)}
-              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-[#065F46] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#064E3B] dark:bg-emerald-500 dark:text-slate-950 dark:hover:bg-emerald-400"
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#065F46] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#064E3B] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:bg-emerald-500 dark:text-slate-950 dark:hover:bg-emerald-400"
             >
-              <BedDouble className="h-3.5 w-3.5" />
+              <BedDouble className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{copy.addRoom}</span>
             </button>
           </div>
         </div>
       </div>
 
-      {/* Compact Property Switcher Pills (for multi-hostel owners without vertical scrolling) */}
+      {/* Existing-Student Shortcut when all beds are empty */}
+      {showExistingStudentShortcut && (
+        <div className="mt-3 flex flex-col gap-2.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-3 sm:flex-row sm:items-center sm:justify-between dark:border-emerald-400/35 dark:bg-emerald-950/40">
+          <div className="flex min-w-0 items-start justify-between gap-2 sm:items-center">
+            <div className="flex min-w-0 items-start gap-2 sm:items-center">
+              <UserPlus className="mt-0.5 h-4 w-4 shrink-0 text-[#065F46] sm:mt-0 dark:text-emerald-300" aria-hidden="true" />
+              <p className="text-xs leading-relaxed font-medium text-emerald-950 dark:text-emerald-100">
+                {copy.existingShortcutTitle}
+              </p>
+            </div>
+            <button
+              type="button"
+              aria-label={copy.dismissShortcut}
+              onClick={() => setDismissedShortcutPropIds((ids) => [...ids, activeProperty.id])}
+              className="-mt-1 -mr-1 inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-emerald-800 hover:bg-emerald-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 sm:hidden dark:text-emerald-200"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <Link
+              to={`/dashboard/properties/${activeProperty.id}/logbook`}
+              className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-lg bg-[#065F46] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 sm:min-h-[40px] sm:w-auto dark:bg-emerald-500 dark:text-slate-950"
+            >
+              <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{copy.existingShortcutAction}</span>
+            </Link>
+            <button
+              type="button"
+              aria-label={copy.dismissShortcut}
+              onClick={() => setDismissedShortcutPropIds((ids) => [...ids, activeProperty.id])}
+              className="hidden h-10 w-10 items-center justify-center rounded-lg text-emerald-800 hover:bg-emerald-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 sm:inline-flex dark:text-emerald-200"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Compact Property Switcher Pills (for multi-hostel owners) */}
       {allProperties.length > 1 && (
         <div className="mt-3 flex gap-1.5 overflow-x-auto pb-1 no-scrollbar">
           {allProperties.map((p) => {
@@ -319,15 +524,16 @@ export function VisualBedMapSection({
               <button
                 key={p.id}
                 type="button"
+                aria-pressed={active}
                 onClick={() => onSelectProperty(p.id)}
-                className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
+                className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 sm:min-h-[36px] ${
                   active
-                    ? 'border-[#065F46] bg-[#065F46]/10 text-[#065F46] dark:border-emerald-500/60 dark:bg-emerald-500/15 dark:text-emerald-300'
-                    : 'border-slate-200 text-slate-600 hover:border-slate-300 dark:border-white/10 dark:text-slate-300'
+                    ? 'border-[#065F46] bg-[#065F46]/15 text-[#065F46] dark:border-emerald-400 dark:bg-emerald-500/20 dark:text-emerald-200'
+                    : 'border-slate-300 text-slate-800 hover:border-slate-400 dark:border-white/20 dark:bg-[#10202C] dark:text-slate-100'
                 }`}
               >
                 <span className="max-w-[140px] truncate">{p.name}</span>
-                <span className="font-mono text-[11px] opacity-80">({p.stats.vacantBeds})</span>
+                <span className="font-mono text-[11px] opacity-90">({p.stats.vacantBeds})</span>
               </button>
             );
           })}
@@ -336,62 +542,101 @@ export function VisualBedMapSection({
 
       {/* 4 Compact Summary Pills */}
       <div className="mt-3 grid grid-cols-4 gap-2">
-        <div className="rounded-xl border border-slate-200/80 bg-slate-50/80 px-2.5 py-2 text-center dark:border-white/10 dark:bg-[#0E1B24]">
-          <p className="font-mono text-base font-bold tabular-nums text-slate-900 dark:text-white">
+        <div className="rounded-xl border border-slate-300/90 bg-slate-50 px-2 py-2 text-center dark:border-white/15 dark:bg-[#0E1B24]">
+          <p className="font-mono text-base font-bold tabular-nums text-slate-950 dark:text-white">
             {liveCounts.totalRooms}
           </p>
-          <p className="truncate text-[11px] font-medium text-slate-500 dark:text-slate-400">
+          <p className="truncate text-[11px] font-semibold text-slate-700 dark:text-slate-300">
             {copy.rooms}
           </p>
         </div>
-        <div className="rounded-xl border border-slate-200/80 bg-slate-50/80 px-2.5 py-2 text-center dark:border-white/10 dark:bg-[#0E1B24]">
-          <p className="font-mono text-base font-bold tabular-nums text-slate-900 dark:text-white">
+        <div className="rounded-xl border border-slate-300/90 bg-slate-50 px-2 py-2 text-center dark:border-white/15 dark:bg-[#0E1B24]">
+          <p className="font-mono text-base font-bold tabular-nums text-slate-950 dark:text-white">
             {liveCounts.totalBeds}
           </p>
-          <p className="truncate text-[11px] font-medium text-slate-500 dark:text-slate-400">
+          <p className="truncate text-[11px] font-semibold text-slate-700 dark:text-slate-300">
             {copy.beds}
           </p>
         </div>
-        <div className="rounded-xl border border-sky-200/80 bg-sky-50/70 px-2.5 py-2 text-center dark:border-sky-500/25 dark:bg-sky-950/30">
-          <p className="font-mono text-base font-bold tabular-nums text-sky-700 dark:text-sky-300">
+        <div className="rounded-xl border border-sky-300 bg-sky-50 px-2 py-2 text-center dark:border-sky-400/35 dark:bg-sky-950/35">
+          <p className="font-mono text-base font-bold tabular-nums text-sky-900 dark:text-sky-200">
             {liveCounts.occupied}
           </p>
-          <p className="truncate text-[11px] font-medium text-sky-700/80 dark:text-sky-300/80">
+          <p className="truncate text-[11px] font-semibold text-sky-900 dark:text-sky-200">
             {copy.busy}
           </p>
         </div>
-        <div className="rounded-xl border border-emerald-300/80 bg-emerald-50/80 px-2.5 py-2 text-center dark:border-emerald-500/35 dark:bg-emerald-950/35">
-          <p className="font-mono text-base font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
+        <div className="rounded-xl border border-emerald-400 bg-emerald-50 px-2 py-2 text-center dark:border-emerald-400/45 dark:bg-emerald-950/40">
+          <p className="font-mono text-base font-bold tabular-nums text-emerald-900 dark:text-emerald-300">
             {liveCounts.vacant}
           </p>
-          <p className="truncate text-[11px] font-medium text-emerald-700/80 dark:text-emerald-300/90">
+          <p className="truncate text-[11px] font-semibold text-emerald-900 dark:text-emerald-200">
             {copy.free}
           </p>
         </div>
       </div>
 
-      {/* Sticky Horizontal Floor Tabs */}
-      <div className="sticky top-[62px] z-20 -mx-3.5 mt-3 border-y border-slate-200/70 bg-white/90 px-3.5 py-2 backdrop-blur-md sm:-mx-5 sm:px-5 dark:border-white/10 dark:bg-[#071118]/92">
+      {/* Sticky Search + Floor Tabs + Status Filters Dock */}
+      <div className="sticky top-[62px] z-20 -mx-3.5 mt-3 space-y-2 border-y border-slate-200 bg-white/95 px-3.5 py-2.5 backdrop-blur-md sm:-mx-5 sm:top-[68px] sm:px-5 dark:border-white/15 dark:bg-[#071118]/96">
+        {/* Search bar: Room # & Student Name */}
+        <div className="relative flex items-center">
+          <Search
+            className="pointer-events-none absolute left-3.5 h-4 w-4 text-slate-500 dark:text-slate-300"
+            aria-hidden="true"
+          />
+          <input
+            type="text"
+            inputMode="search"
+            enterKeyHint="search"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder={copy.searchPlaceholder}
+            aria-label={copy.searchPlaceholder}
+            className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-slate-50 py-2 pr-12 pl-10 text-sm text-slate-950 placeholder:text-slate-500 focus-visible:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:border-white/20 dark:bg-[#0E1B24] dark:text-white dark:placeholder:text-slate-400"
+          />
+          {hasSearchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              aria-label={copy.clearSearch}
+              className="absolute right-1 inline-flex h-10 w-10 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-200/70 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:text-slate-300 dark:hover:bg-white/10 dark:hover:text-white"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+
+        {hasSearchQuery && floors.length > 1 && (
+          <p className="text-[11px] font-medium text-cyan-700 dark:text-cyan-300">
+            {copy.searchingAllFloors}
+          </p>
+        )}
+
+        {/* Horizontal Floor Tabs (high-contrast inactive borders & labels) */}
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
           {floors.map((floor) => {
             const emptyOnFloor = floor.rooms.reduce(
               (s, r) => s + r.beds.filter((b) => b.status === 'VACANT').length,
               0
             );
-            const isSelected = selectedFloorId === floor.id;
+            const isSelected = !hasSearchQuery && selectedFloorId === floor.id;
             return (
               <button
                 key={floor.id}
                 type="button"
-                onClick={() => setSelectedFloorId(floor.id)}
-                className={`inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+                aria-pressed={isSelected}
+                onClick={() => {
+                  setSearchQuery('');
+                  setSelectedFloorId(floor.id);
+                }}
+                className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 sm:min-h-[38px] ${
                   isSelected
                     ? 'border-[#065F46] bg-[#065F46] text-white dark:border-emerald-400 dark:bg-emerald-500 dark:text-slate-950'
-                    : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 dark:border-white/10 dark:bg-[#0E1B24] dark:text-slate-200'
+                    : 'border-slate-300 bg-white text-slate-900 hover:border-slate-400 dark:border-white/25 dark:bg-[#10202C] dark:text-slate-100'
                 }`}
               >
                 <span>{formatShortOrdinalFloor(floor.floorNumber, floor.name)}</span>
-                <span className="opacity-65">•</span>
+                <span aria-hidden="true" className="opacity-75">•</span>
                 <span className="font-mono tabular-nums">{emptyOnFloor}</span>
               </button>
             );
@@ -400,11 +645,12 @@ export function VisualBedMapSection({
           {floors.length > 1 && (
             <button
               type="button"
+              aria-pressed={!hasSearchQuery && selectedFloorId === 'ALL'}
               onClick={() => setSelectedFloorId('ALL')}
-              className={`inline-flex min-h-[38px] shrink-0 items-center gap-1 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors ${
-                selectedFloorId === 'ALL'
+              className={`inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 sm:min-h-[38px] ${
+                !hasSearchQuery && selectedFloorId === 'ALL'
                   ? 'border-[#065F46] bg-[#065F46] text-white dark:border-emerald-400 dark:bg-emerald-500 dark:text-slate-950'
-                  : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 dark:border-white/10 dark:bg-[#0E1B24] dark:text-slate-300'
+                  : 'border-slate-300 bg-white text-slate-900 hover:border-slate-400 dark:border-white/25 dark:bg-[#10202C] dark:text-slate-100'
               }`}
             >
               <span>{copy.allFloors}</span>
@@ -415,97 +661,120 @@ export function VisualBedMapSection({
           <button
             type="button"
             onClick={onOpenAddFloor}
-            className="inline-flex min-h-[38px] shrink-0 items-center gap-1 rounded-full border border-dashed border-emerald-500/50 bg-emerald-500/5 px-3 py-1.5 text-xs font-semibold text-[#065F46] hover:bg-emerald-500/15 dark:text-emerald-300"
+            className="inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-full border border-dashed border-emerald-600/70 bg-emerald-50 px-3.5 py-1.5 text-xs font-semibold text-[#065F46] hover:bg-emerald-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 sm:min-h-[38px] dark:border-emerald-400/60 dark:bg-emerald-950/50 dark:text-emerald-200"
           >
             {copy.addFloor}
           </button>
         </div>
 
-        {/* Tappable Status Filter Chips */}
-        <div className="mt-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-          {(
-            [
-              { key: 'ALL', label: copy.filterAll, count: liveCounts.totalBeds, dot: 'bg-slate-400' },
-              { key: 'VACANT', label: copy.filterVacant, count: liveCounts.vacant, dot: 'bg-emerald-500' },
-              { key: 'OCCUPIED', label: copy.filterOccupied, count: liveCounts.occupied, dot: 'bg-sky-500' },
-              { key: 'RESERVED', label: copy.filterReserved, count: liveCounts.reserved, dot: 'bg-amber-500' },
-              { key: 'MAINTENANCE', label: copy.filterMaintenance, count: liveCounts.maintenance, dot: 'bg-rose-500' },
-            ] as const
-          ).map((chip) => {
-            const active = statusFilter === chip.key;
-            return (
-              <button
-                key={chip.key}
-                type="button"
-                aria-pressed={active}
-                onClick={() => setStatusFilter(chip.key)}
-                className={`inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-xl border px-2.5 py-1 text-xs font-medium transition-colors ${
-                  active
-                    ? 'border-slate-800 bg-slate-900 text-white dark:border-emerald-400/60 dark:bg-emerald-500/20 dark:text-emerald-200'
-                    : 'border-slate-200/80 bg-slate-50 text-slate-600 hover:bg-slate-100 dark:border-white/10 dark:bg-[#0E1B24] dark:text-slate-300'
-                }`}
-              >
-                {chip.key !== 'ALL' && <span className={`h-2 w-2 rounded-full ${chip.dot}`} />}
-                <span>{chip.label}</span>
-                <span className="font-mono text-[11px] tabular-nums opacity-80">{chip.count}</span>
-              </button>
-            );
-          })}
+        {/* Horizontally Scrollable Status Filter Chips + Right-Edge Scroll Cue */}
+        <div className="relative">
+          <div
+            ref={filterStripRef}
+            onScroll={updateFilterScrollCue}
+            className="flex items-center gap-1.5 overflow-x-auto pr-7 no-scrollbar"
+          >
+            {(
+              [
+                { key: 'ALL', label: copy.filterAll, count: liveCounts.totalBeds, dot: 'bg-slate-600 dark:bg-slate-300', Icon: LayoutGrid },
+                { key: 'VACANT', label: copy.filterVacant, count: liveCounts.vacant, dot: 'bg-emerald-500', Icon: CheckCircle2 },
+                { key: 'OCCUPIED', label: copy.filterOccupied, count: liveCounts.occupied, dot: 'bg-sky-500', Icon: User },
+                { key: 'RESERVED', label: copy.filterReserved, count: liveCounts.reserved, dot: 'bg-amber-500', Icon: Clock },
+                { key: 'MAINTENANCE', label: copy.filterMaintenance, count: liveCounts.maintenance, dot: 'bg-rose-500', Icon: Wrench },
+              ] as const
+            ).map(({ key, label, count, dot, Icon }) => {
+              const active = statusFilter === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setStatusFilter(key)}
+                  className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 sm:min-h-[36px] ${
+                    active
+                      ? 'border-slate-900 bg-slate-900 text-white dark:border-emerald-400 dark:bg-emerald-500/25 dark:text-emerald-100'
+                      : 'border-slate-300 bg-white text-slate-900 hover:bg-slate-100 dark:border-white/20 dark:bg-[#10202C] dark:text-slate-100'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5 shrink-0 opacity-85" aria-hidden="true" />
+                  {key !== 'ALL' && <span className={`h-2 w-2 shrink-0 rounded-full ${dot}`} aria-hidden="true" />}
+                  <span>{label}</span>
+                  <span className="font-mono text-[11px] tabular-nums opacity-90">{count}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {filtersScrollableRight && (
+            <button
+              type="button"
+              aria-label={copy.scrollFiltersMore}
+              onClick={() => {
+                filterStripRef.current?.scrollBy({ left: 140, behavior: 'smooth' });
+              }}
+              className="absolute top-0 right-0 flex h-full w-9 items-center justify-end bg-gradient-to-l from-white via-white/95 to-transparent pr-1 text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:from-[#071118] dark:via-[#071118]/95 dark:text-slate-200"
+            >
+              <ChevronRight className="h-4 w-4" aria-hidden="true" />
+            </button>
+          )}
         </div>
       </div>
 
       {/* Rooms & Compact Bed Grid */}
       <div className="mt-4 space-y-4">
         {floors.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-slate-300 p-8 text-center dark:border-white/15">
-            <p className="text-sm text-slate-500 dark:text-slate-400">
+          <div className="rounded-2xl border border-dashed border-slate-300 p-8 text-center dark:border-white/20">
+            <p className="text-sm text-slate-700 dark:text-slate-200">
               No floors added yet. Tap &quot;{copy.addFloor}&quot; to begin mapping rooms.
             </p>
           </div>
         ) : totalMatchingRooms === 0 ? (
-          <div className="rounded-2xl border border-dashed border-slate-300 p-6 text-center dark:border-white/15">
-            <p className="text-sm text-slate-600 dark:text-slate-300">{copy.noMatchingBeds}</p>
+          <div className="rounded-2xl border border-dashed border-slate-300 p-6 text-center dark:border-white/20">
+            <p className="text-sm text-slate-700 dark:text-slate-200">{copy.noMatchingBeds}</p>
             <button
               type="button"
-              onClick={() => setStatusFilter('ALL')}
-              className="mt-3 inline-flex min-h-[40px] items-center rounded-xl bg-[#065F46] px-4 py-2 text-xs font-semibold text-white dark:bg-emerald-500 dark:text-slate-950"
+              onClick={() => {
+                setSearchQuery('');
+                setStatusFilter('ALL');
+              }}
+              className="mt-3 inline-flex min-h-[44px] items-center rounded-xl bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 dark:bg-emerald-500 dark:text-slate-950"
             >
               {copy.resetFilter}
             </button>
           </div>
         ) : (
           visibleRoomsWithMatchingBeds.map(({ floor, items }) => {
-            if (items.length === 0 && statusFilter !== 'ALL') return null;
+            if (items.length === 0 && (statusFilter !== 'ALL' || hasSearchQuery)) return null;
             return (
               <div key={floor.id} className="space-y-2.5">
-                {selectedFloorId === 'ALL' && (
+                {(selectedFloorId === 'ALL' || hasSearchQuery) && (
                   <div className="flex items-center justify-between px-1">
-                    <h3 className="font-display text-sm font-semibold text-slate-700 dark:text-slate-200">
+                    <h3 className="font-display text-sm font-semibold text-slate-800 dark:text-slate-100">
                       {floor.name}
                     </h3>
-                    <span className="text-xs text-slate-500 tabular-nums dark:text-slate-400">
-                      {floor.rooms.length} {copy.rooms}
+                    <span className="text-xs font-medium text-slate-700 tabular-nums dark:text-slate-300">
+                      {items.length} {copy.rooms}
                     </span>
                   </div>
                 )}
 
                 {floor.rooms.length === 0 ? (
-                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-slate-200 p-4 dark:border-white/10">
-                    <p className="text-sm text-slate-600 dark:text-slate-300">
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-slate-300 p-4 dark:border-white/20">
+                    <p className="text-sm text-slate-700 dark:text-slate-200">
                       No rooms on {floor.name} yet.
                     </p>
                     <button
                       type="button"
                       onClick={() => onOpenAddRoom(floor.id)}
-                      className="pg-btn-primary min-h-10 px-3 py-2 text-xs"
+                      className="pg-btn-primary min-h-[44px] px-3.5 py-2 text-xs"
                     >
-                      <Plus className="h-3.5 w-3.5" />
+                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>{copy.addRoom}</span>
                     </button>
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-                    {items.map(({ room, filteredBeds }) => {
+                    {items.map(({ room, filteredBeds, matchedBedIds }) => {
                       const freeCount = room.beds.filter((b) => b.status === 'VACANT').length;
                       const menuOpen = openRoomMenuId === room.id;
                       const gridColsClass =
@@ -518,20 +787,20 @@ export function VisualBedMapSection({
                       return (
                         <article
                           key={room.id}
-                          className="relative rounded-2xl border border-slate-200/90 bg-white p-3 transition-colors dark:border-white/10 dark:bg-[#0E1B24]"
+                          className="relative rounded-2xl border border-slate-300/90 bg-white p-3 transition-colors dark:border-white/15 dark:bg-[#0E1B24]"
                         >
-                          {/* Compact 1-Row Room Header */}
+                          {/* Compact 1-Row Room Header with WCAG AA Contrast */}
                           <div className="flex items-center justify-between gap-1.5 pb-2.5">
                             <div className="min-w-0">
                               <div className="flex items-baseline gap-1 whitespace-nowrap">
-                                <span className="font-mono text-[13px] font-bold text-slate-900 whitespace-nowrap dark:text-white">
+                                <span className="font-mono text-[13px] font-bold text-slate-950 whitespace-nowrap dark:text-white">
                                   Room {room.roomNumber}
                                 </span>
-                                <span className="font-mono text-[11px] font-semibold text-slate-500 whitespace-nowrap dark:text-slate-400">
+                                <span className="font-mono text-[11px] font-semibold text-slate-700 whitespace-nowrap dark:text-slate-200">
                                   · {formatCompactRupee(room.rentPerBed)}
                                 </span>
                               </div>
-                              <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                              <p className="truncate text-[11px] font-medium text-slate-700 dark:text-slate-300">
                                 {room.roomType} · {room.isAc ? 'AC' : 'Non-AC'}
                               </p>
                             </div>
@@ -543,8 +812,8 @@ export function VisualBedMapSection({
                               <span
                                 className={`rounded-full px-2 py-0.5 font-mono text-[11px] font-bold tabular-nums ${
                                   freeCount > 0
-                                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                                    : 'bg-slate-200/80 text-slate-600 dark:bg-white/10 dark:text-slate-300'
+                                    ? 'bg-emerald-500/20 text-emerald-900 dark:text-emerald-200'
+                                    : 'bg-slate-200 text-slate-800 dark:bg-white/15 dark:text-slate-100'
                                 }`}
                               >
                                 {freeCount} {copy.free}
@@ -555,15 +824,15 @@ export function VisualBedMapSection({
                                 aria-label={`Room ${room.roomNumber} actions`}
                                 aria-expanded={menuOpen}
                                 onClick={() => setOpenRoomMenuId(menuOpen ? null : room.id)}
-                                className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-white"
+                                className="flex h-11 w-11 items-center justify-center rounded-xl text-slate-700 hover:bg-slate-100 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 sm:h-9 sm:w-9 dark:text-slate-200 dark:hover:bg-white/10 dark:hover:text-white"
                               >
-                                <MoreVertical className="h-4 w-4" />
+                                <MoreVertical className="h-4 w-4" aria-hidden="true" />
                               </button>
 
                               {menuOpen && (
                                 <div
                                   role="menu"
-                                  className="absolute top-10 right-0 z-30 w-44 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-white/15 dark:bg-[#071118]"
+                                  className="absolute top-11 right-0 z-30 w-44 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-white/20 dark:bg-[#071118]"
                                 >
                                   <button
                                     type="button"
@@ -572,9 +841,9 @@ export function VisualBedMapSection({
                                       setOpenRoomMenuId(null);
                                       onOpenEditRoom(room);
                                     }}
-                                    className="flex min-h-[40px] w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-white/10"
+                                    className="flex min-h-[44px] w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-slate-800 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:text-slate-100 dark:hover:bg-white/10"
                                   >
-                                    <Pencil className="h-3.5 w-3.5" />
+                                    <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                                     <span>{copy.editRoom} ({formatINR(room.rentPerBed)})</span>
                                   </button>
                                   <button
@@ -584,9 +853,9 @@ export function VisualBedMapSection({
                                       setOpenRoomMenuId(null);
                                       onOpenRoomCapacity(room);
                                     }}
-                                    className="flex min-h-[40px] w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-white/10"
+                                    className="flex min-h-[44px] w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-slate-800 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:text-slate-100 dark:hover:bg-white/10"
                                   >
-                                    <Layers className="h-3.5 w-3.5" />
+                                    <Layers className="h-3.5 w-3.5" aria-hidden="true" />
                                     <span>{copy.setCapacity} ({room.capacity})</span>
                                   </button>
                                 </div>
@@ -600,42 +869,60 @@ export function VisualBedMapSection({
                               {filteredBeds.map((bed, idx) => {
                                 const st = TILE_STYLES[bed.status];
                                 const shortLabel = formatCompactBedCode(bed.bedLabel, idx);
+                                const isSearchHit = hasSearchQuery && matchedBedIds.has(bed.id);
+                                const { StatusIcon } = st;
                                 return (
                                   <button
                                     key={bed.id}
                                     type="button"
-                                    title={`${bed.bedLabel} · ${bed.tenant ? formatTitleCase(bed.tenant.name) : bed.status}`}
+                                    aria-label={buildBedTileAriaLabel({
+                                      roomNumber: room.roomNumber,
+                                      bedLabel: bed.bedLabel,
+                                      status: bed.status,
+                                      tenantName: bed.tenant?.name,
+                                      copy,
+                                    })}
                                     onClick={() => onSelectBed(bed, room)}
-                                    className={`flex min-h-[72px] flex-col justify-between rounded-xl border p-2 text-left transition-all active:scale-[0.97] ${st.card}`}
+                                    className={`flex min-h-[78px] flex-col justify-between rounded-xl border p-2 text-left transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2 active:scale-[0.97] dark:focus-visible:ring-emerald-400 dark:focus-visible:ring-offset-[#0E1B24] ${st.card} ${
+                                      isSearchHit ? 'ring-2 ring-cyan-400 shadow-sm' : ''
+                                    }`}
                                   >
                                     <div className="flex w-full items-center justify-between gap-1">
                                       <span className="font-mono text-xs font-bold tabular-nums">
                                         {shortLabel}
                                       </span>
-                                      <span className={`h-2 w-2 shrink-0 rounded-full ${st.dot}`} />
+                                      <span className="inline-flex items-center gap-1">
+                                        <StatusIcon className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                        <span className={`h-2 w-2 shrink-0 rounded-full ${st.dot}`} aria-hidden="true" />
+                                      </span>
                                     </div>
                                     <div className="min-w-0">
                                       {bed.tenant ? (
-                                        <p className={`truncate text-xs font-semibold ${st.stateText}`}>
-                                          {getResidentFirstName(bed.tenant.name)}
-                                        </p>
+                                        <>
+                                          <p className={`truncate text-xs font-semibold ${st.badgeText}`}>
+                                            {getResidentFirstName(bed.tenant.name)}
+                                          </p>
+                                          <p className="text-[10px] font-medium text-sky-900/90 dark:text-sky-200/90">
+                                            {bed.tenant.status === 'NOTICE' ? copy.noticeShort : copy.statusOccupiedText}
+                                          </p>
+                                        </>
                                       ) : bed.status === 'VACANT' ? (
-                                        <p className={`text-xs font-semibold ${st.stateText}`}>
-                                          {copy.addShort}
-                                        </p>
+                                        <>
+                                          <p className={`text-xs font-semibold ${st.badgeText}`}>
+                                            {copy.addShort}
+                                          </p>
+                                          <p className="text-[10px] font-medium text-emerald-900/85 dark:text-emerald-200/90">
+                                            {copy.statusVacantText}
+                                          </p>
+                                        </>
                                       ) : bed.status === 'RESERVED' ? (
-                                        <p className={`text-xs font-semibold ${st.stateText}`}>
+                                        <p className={`text-xs font-semibold ${st.badgeText}`}>
                                           {copy.holdShort}
                                         </p>
                                       ) : (
-                                        <p className={`text-xs font-semibold ${st.stateText}`}>
+                                        <p className={`text-xs font-semibold ${st.badgeText}`}>
                                           {copy.fixShort}
                                         </p>
-                                      )}
-                                      {bed.tenant?.status === 'NOTICE' && (
-                                        <span className="block truncate text-[10px] font-bold text-amber-600 dark:text-amber-400">
-                                          {copy.noticeShort}
-                                        </span>
                                       )}
                                     </div>
                                   </button>
@@ -646,29 +933,41 @@ export function VisualBedMapSection({
                             <div className="space-y-1.5">
                               {filteredBeds.map((bed) => {
                                 const st = TILE_STYLES[bed.status];
+                                const isSearchHit = hasSearchQuery && matchedBedIds.has(bed.id);
+                                const { StatusIcon } = st;
                                 return (
                                   <button
                                     key={bed.id}
                                     type="button"
+                                    aria-label={buildBedTileAriaLabel({
+                                      roomNumber: room.roomNumber,
+                                      bedLabel: bed.bedLabel,
+                                      status: bed.status,
+                                      tenantName: bed.tenant?.name,
+                                      copy,
+                                    })}
                                     onClick={() => onSelectBed(bed, room)}
-                                    className={`flex min-h-[44px] w-full items-center justify-between rounded-xl border px-3 py-2 text-left text-xs ${st.card}`}
+                                    className={`flex min-h-[48px] w-full items-center justify-between rounded-xl border px-3 py-2 text-left text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2 dark:focus-visible:ring-emerald-400 dark:focus-visible:ring-offset-[#0E1B24] ${st.card} ${
+                                      isSearchHit ? 'ring-2 ring-cyan-400 shadow-sm' : ''
+                                    }`}
                                   >
                                     <div className="flex min-w-0 items-center gap-2">
-                                      <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${st.dot}`} />
+                                      <StatusIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                      <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${st.dot}`} aria-hidden="true" />
                                       <div className="min-w-0">
                                         <span className="font-mono font-bold">{bed.bedLabel}</span>
-                                        <span className="ml-2 truncate opacity-85">
+                                        <span className="ml-2 truncate font-medium">
                                           {bed.tenant
-                                            ? formatTitleCase(bed.tenant.name)
+                                            ? `${formatTitleCase(bed.tenant.name)} (${copy.statusOccupiedText})`
                                             : bed.status === 'VACANT'
-                                              ? copy.free
+                                              ? copy.statusVacantText
                                               : bed.status === 'RESERVED'
-                                                ? copy.holdShort
-                                                : copy.fixShort}
+                                                ? copy.statusHoldText
+                                                : copy.statusFixText}
                                         </span>
                                       </div>
                                     </div>
-                                    <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-60" />
+                                    <ChevronRight className="h-4 w-4 shrink-0 opacity-75" aria-hidden="true" />
                                   </button>
                                 );
                               })}
@@ -684,59 +983,26 @@ export function VisualBedMapSection({
           })
         )}
       </div>
-    </section>
 
-    {/* Viewport-Pinned Thumb-Zone FAB above Mobile Bottom Navigation */}
-    <div className="fixed right-4 bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-30 flex flex-col items-end gap-2 md:hidden">
-      {fabOpen && (
-        <div className="flex flex-col items-end gap-2 rounded-2xl border border-slate-200 bg-white/95 p-2 shadow-2xl backdrop-blur-xl dark:border-white/15 dark:bg-[#0E1B24]/95">
-          <button
-            type="button"
-            onClick={() => {
-              setFabOpen(false);
-              onOpenAddRoom(preferredFloorForAdd);
-            }}
-            className="flex min-h-[44px] items-center gap-2 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white"
-          >
-            <BedDouble className="h-4 w-4" />
-            <span>{copy.addRoom}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setFabOpen(false);
-              onOpenAddFloor();
-            }}
-            className="flex min-h-[44px] w-full items-center gap-2 rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:border-white/10 dark:text-slate-200"
-          >
-            <Layers className="h-4 w-4" />
-            <span>{copy.addFloor}</span>
-          </button>
-          {canManageHostel && (
-            <button
-              type="button"
-              onClick={() => {
-                setFabOpen(false);
-                onOpenEditHostel();
-              }}
-              className="flex min-h-[44px] w-full items-center gap-2 rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:border-white/10 dark:text-slate-200"
-            >
-              <Pencil className="h-4 w-4" />
-              <span>{copy.editHostel}</span>
-            </button>
-          )}
-        </div>
-      )}
-      <button
-        type="button"
-        aria-label={fabOpen ? 'Close quick add actions' : 'Add floor or room'}
-        aria-expanded={fabOpen}
-        onClick={() => setFabOpen((o) => !o)}
-        className="flex h-14 w-14 items-center justify-center rounded-full bg-emerald-600 text-white shadow-lg shadow-emerald-950/35 transition-transform active:scale-95 dark:bg-emerald-500 dark:text-slate-950"
-      >
-        {fabOpen ? <X className="h-6 w-6" /> : <Plus className="h-6 w-6" />}
-      </button>
-    </div>
-    </>
+      {/* Bottom Quick-Add Strip cleanly below rooms inside pb-28 clearance (mobile/tablet) */}
+      <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-slate-200 pt-4 md:hidden dark:border-white/10">
+        <button
+          type="button"
+          onClick={() => onOpenAddRoom(preferredFloorForAdd)}
+          className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#065F46] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 dark:bg-emerald-500 dark:text-slate-950"
+        >
+          <BedDouble className="h-4 w-4" aria-hidden="true" />
+          <span>{copy.addRoom}</span>
+        </button>
+        <button
+          type="button"
+          onClick={onOpenAddFloor}
+          className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:border-white/20 dark:bg-[#0E1B24] dark:text-slate-100"
+        >
+          <Layers className="h-4 w-4" aria-hidden="true" />
+          <span>{copy.addFloor}</span>
+        </button>
+      </div>
+    </section>
   );
 }
