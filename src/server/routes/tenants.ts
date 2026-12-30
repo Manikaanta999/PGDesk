@@ -627,13 +627,18 @@ export function createAdmitTenantHandler(deps: HistoricalStayHandlersDeps = {}) 
 
       await auditWriter(tx, {
         organizationId: user.organizationId,
+        propertyId: tenant.propertyId,
         actorUserId: user.id,
         actorName: user.name,
         actorRole: user.role,
         action: 'TENANT_ONBOARDED',
+        module: 'STUDENT',
+        eventCategory: 'CREATE',
         entityType: 'TENANT',
         entityId: tenant.id,
+        idempotencyKey: `tenant-onboarded:${tenant.id}`,
         metadata: {
+          propertyId: tenant.propertyId,
           bedId: bed.id,
           bedLabel: bed.bedLabel,
           enquiryId: data.enquiryId ?? null,
@@ -1342,14 +1347,18 @@ tenantsRouter.post('/:id/unlink', requireAuth, requireRole('OWNER'),  async (req
           isNull(schema.tenants.deletedAt)
         )
       )
-      .returning({ id: schema.tenants.id });
+      .returning({ id: schema.tenants.id, propertyId: schema.tenants.propertyId });
     if (!tenant) return res.status(404).json({ error: 'Tenant record not found.' });
 
     await logAudit({
       user,
+      propertyId: tenant.propertyId,
       action: 'TENANT_ACCOUNT_UNLINKED',
+      module: 'STUDENT',
+      eventCategory: 'DELETE',
       entityType: 'TENANT',
       entityId: tenant.id,
+      metadata: { propertyId: tenant.propertyId },
     });
     return res.status(204).end();
   } catch (err) {
@@ -1358,8 +1367,9 @@ tenantsRouter.post('/:id/unlink', requireAuth, requireRole('OWNER'),  async (req
   }
 });
 
-export function createUpdateTenantHandler(deps: { database?: typeof db } = {}) {
+export function createUpdateTenantHandler(deps: { database?: typeof db; auditWriter?: typeof recordAuditTx } = {}) {
   const database = deps.database ?? db;
+  const auditWriter = deps.auditWriter ?? recordAuditTx;
   return async (req: AuthRequest, res: any) => {
     try {
       const user = req.user!;
@@ -1668,7 +1678,7 @@ export function createUpdateTenantHandler(deps: { database?: typeof db } = {}) {
           }
         }
 
-        return tx
+        const [savedTenant] = await tx
           .update(schema.tenants)
           .set({
             name: d.name,
@@ -1693,6 +1703,48 @@ export function createUpdateTenantHandler(deps: { database?: typeof db } = {}) {
           })
           .where(eq(schema.tenants.id, lockedTenant.id))
           .returning();
+
+        const changedFields: string[] = [];
+        if (d.name !== lockedTenant.name) changedFields.push('name');
+        if (nextPhone !== lockedTenant.phone) changedFields.push('phone');
+        if (normalizedNextEmail !== undefined && normalizedNextEmail !== lockedTenant.email) changedFields.push('email');
+        if (d.monthlyRent !== undefined && d.monthlyRent !== lockedTenant.monthlyRent) changedFields.push('monthlyRent');
+        if (d.securityDeposit !== undefined && d.securityDeposit !== lockedTenant.securityDeposit) changedFields.push('securityDeposit');
+        if (savedTenant.occupation !== lockedTenant.occupation) changedFields.push('occupation');
+        if (savedTenant.idType !== lockedTenant.idType) changedFields.push('idType');
+        if (documentChanged) changedFields.push('idDocument');
+        if (photoChanged) changedFields.push('photo');
+        if (changedFields.length > 0) {
+          await auditWriter(tx, {
+            organizationId: user.organizationId,
+            propertyId: lockedTenant.propertyId,
+            actorUserId: user.id,
+            actorName: user.name,
+            actorRole: user.role,
+            action: 'TENANT_UPDATED',
+            module: 'STUDENT',
+            eventCategory: 'UPDATE',
+            entityType: 'TENANT',
+            entityId: lockedTenant.id,
+            previousValue: {
+              monthlyRent: lockedTenant.monthlyRent,
+              securityDeposit: lockedTenant.securityDeposit,
+              occupation: lockedTenant.occupation,
+              idType: lockedTenant.idType,
+            },
+            newValue: {
+              monthlyRent: savedTenant.monthlyRent,
+              securityDeposit: savedTenant.securityDeposit,
+              occupation: savedTenant.occupation,
+              idType: savedTenant.idType,
+            },
+            metadata: {
+              propertyId: lockedTenant.propertyId,
+              changedFields,
+            },
+          });
+        }
+        return [savedTenant];
       });
 
       return res.json({ tenant: updated });
@@ -1757,13 +1809,18 @@ export function createUpdateTenantKycStatusHandler(deps: HistoricalStayHandlersD
 
       await auditWriter(tx, {
         organizationId: user.organizationId,
+        propertyId: tenant.propertyId,
         actorUserId: user.id,
         actorName: user.name,
         actorRole: user.role,
         action: 'TENANT_KYC_STATUS_UPDATED',
+        module: 'STUDENT',
+        eventCategory: 'STATUS_CHANGE',
         entityType: 'TENANT',
         entityId: tenant.id,
-        metadata: { kycVerifiedStatus: status },
+        previousValue: { kycVerifiedStatus: tenant.kycVerifiedStatus },
+        newValue: { kycVerifiedStatus: status },
+        metadata: { propertyId: tenant.propertyId, kycVerifiedStatus: status },
       });
 
       return saved;
@@ -2001,13 +2058,19 @@ tenantsRouter.post('/:id/transfer', requireAuth, requireRole('OWNER', 'MANAGER')
 
       await recordAuditTx(tx, {
         organizationId: user.organizationId,
+        propertyId: target.propertyId,
         actorUserId: user.id,
         actorName: user.name,
         actorRole: user.role,
         action: 'TENANT_TRANSFERRED',
+        module: 'STUDENT',
+        eventCategory: 'STATUS_CHANGE',
         entityType: 'TENANT',
         entityId: updatedTenant.id,
+        previousValue: { propertyId: tenant.propertyId, bedId: tenant.bedId },
+        newValue: { propertyId: target.propertyId, bedId: target.id },
         metadata: {
+          propertyId: target.propertyId,
           fromPropertyId: tenant.propertyId,
           fromBedId: tenant.bedId,
           toPropertyId: target.propertyId,
@@ -2208,13 +2271,19 @@ tenantsRouter.post('/:id/move-out', requireAuth, requireRole('OWNER', 'MANAGER')
 
       await recordAuditTx(tx, {
         organizationId: user.organizationId,
+        propertyId: updated.propertyId,
         actorUserId: user.id,
         actorName: user.name,
         actorRole: user.role,
         action: 'TENANT_MOVED_OUT',
+        module: 'STUDENT',
+        eventCategory: 'STATUS_CHANGE',
         entityType: 'TENANT',
         entityId: updated.id,
+        previousValue: { status: lockedTenant.status },
+        newValue: { status: 'LEFT', leaveDate: parsed.data.leaveDate },
         metadata: {
+          propertyId: updated.propertyId,
           leaveDate: parsed.data.leaveDate,
           netRefundable: settlement.netRefundable,
           depositStatus: parsed.data.depositStatus,

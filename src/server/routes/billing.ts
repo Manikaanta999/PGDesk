@@ -396,13 +396,23 @@ billingRouter.post('/generate', requireAuth, requireRole('OWNER', 'MANAGER'),  a
       respectBillingDay: false,
     });
 
-    await logAudit({
-      user,
-      action: 'INVOICES_GENERATED',
-      entityType: 'INVOICE_BATCH',
-      entityId: `${year}-${month}`,
-      metadata: { createdCount, updatedOverdueCount },
-    });
+    if (createdCount > 0 || updatedOverdueCount > 0) {
+      await logAudit({
+        user,
+        propertyId: targetPropIds.length === 1 ? targetPropIds[0] : null,
+        action: 'INVOICES_GENERATED',
+        module: 'RENT',
+        eventCategory: 'FINANCIAL',
+        entityType: 'INVOICE_BATCH',
+        entityId: `${year}-${month}`,
+        metadata: {
+          propertyId: targetPropIds.length === 1 ? targetPropIds[0] : null,
+          billingPeriod: `${year}-${String(month).padStart(2, '0')}`,
+          createdCount,
+          updatedOverdueCount,
+        },
+      });
+    }
 
     return res.json({ createdCount, updatedOverdueCount });
   } catch (err) {
@@ -603,13 +613,24 @@ export function createRecordPaymentHandler(deps: BillingPaymentMutationDeps = {}
 
         await auditWriter(tx, {
           organizationId: user.organizationId,
+          propertyId: updatedInvoice.propertyId,
           actorUserId: user.id,
           actorName: user.name,
           actorRole: user.role,
           action: 'PAYMENT_RECORDED',
+          module: 'PAYMENT',
+          eventCategory: 'FINANCIAL',
           entityType: 'PAYMENT',
           entityId: payment.id,
-          metadata: { invoiceId: updatedInvoice.id, amount: d.amount, method: d.method },
+          idempotencyKey: `billing-pay:${payment.id}`,
+          metadata: {
+            propertyId: updatedInvoice.propertyId,
+            invoiceId: updatedInvoice.id,
+            amount: d.amount,
+            method: d.method,
+            isPartialPayment: newPaid < updatedInvoice.amount,
+            remainingBalance: Math.max(0, updatedInvoice.amount - newPaid),
+          },
         });
 
         return {
@@ -1050,17 +1071,25 @@ export function createReviewPaymentHandler(deps: BillingPaymentMutationDeps = {}
 
         await auditWriter(tx, {
           organizationId: user.organizationId,
+          propertyId: invoice.propertyId,
           actorUserId: user.id,
           actorName: user.name,
           actorRole: user.role,
           action: `UPI_PAYMENT_${decision}D`,
+          module: 'PAYMENT',
+          eventCategory: 'FINANCIAL',
           entityType: 'PAYMENT',
           entityId: updatedPayment.id,
+          idempotencyKey: `upi-rev:${updatedPayment.id}:${newApprovalStatus}`,
           metadata: {
+            propertyId: invoice.propertyId,
             invoiceId: updatedPayment.invoiceId,
             amount: updatedPayment.amount,
             method: updatedPayment.method,
             hasReference: Boolean(updatedPayment.reference?.trim()),
+            ...(decision === 'APPROVE'
+              ? { isPartialPayment: approvedPaidAfterThis < invoice.amount }
+              : {}),
           },
         });
 
@@ -1334,13 +1363,23 @@ export function createReversePaymentHandler(deps: BillingPaymentMutationDeps = {
 
         await auditWriter(tx, {
           organizationId: user.organizationId,
+          propertyId: updatedInvoice.propertyId,
           actorUserId: user.id,
           actorName: user.name,
           actorRole: user.role,
           action: 'PAYMENT_REVERSED',
+          module: 'PAYMENT',
+          eventCategory: 'FINANCIAL',
           entityType: 'PAYMENT',
           entityId: reversal.id,
-          metadata: { originalPaymentId: original.id, invoiceId: updatedInvoice.id },
+          idempotencyKey: `pay-rev:${reversal.id}`,
+          metadata: {
+            propertyId: updatedInvoice.propertyId,
+            originalPaymentId: original.id,
+            invoiceId: updatedInvoice.id,
+            amount: original.amount,
+            reason: parsed.data.reason,
+          },
         });
 
         return { reversal, invoice: updatedInvoice, originalPaymentId: original.id };

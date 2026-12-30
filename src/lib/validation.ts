@@ -695,4 +695,21 @@ export const confirmDeleteAccountOtpSchema = z.object({
     .refine((v) => v.toUpperCase() === 'DELETE', 'Type DELETE to confirm permanent account deletion'),
 });
 
+export const createDailyLogbookEntrySchema = z.object({
+  propertyId: z.coerce.number().int().positive(),
+  entryDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Enter a valid entry date (YYYY-MM-DD)'),
+  shift: z.enum(['MORNING', 'EVENING', 'NIGHT', 'GENERAL']).default('GENERAL'),
+  category: z.enum(['CHECK_IN', 'CHECK_OUT', 'VISITOR', 'MAINTENANCE', 'HANDOVER', 'INCIDENT', 'NOTE']).default('NOTE'),
+  summary: z.string().trim().min(3, 'Enter a concise summary (min 3 characters)').max(180),
+  details: z.string().trim().max(1500).optional().default(''),
+  tenantId: z.coerce.number().int().positive().nullable().optional(),
+  correctsEntryId: z.coerce.number().int().positive().nullable().optional(),
+  idempotencyKey: z.string().trim().min(8).max(128).optional(),
+});
+
+export const voidDailyLogbookEntrySchema = z.object({
+  reason: z.string().trim().min(3, 'Enter a reason (min 3 characters) to void this log entry').max(300),
+});
+
+
 

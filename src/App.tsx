@@ -93,6 +93,9 @@ const ExpensesPage = lazy(() =>
 const LeadsPage = lazy(() =>
   import('./pages/dashboard/LeadsPage').then((m) => ({ default: m.LeadsPage }))
 );
+const LogbookActivityPage = lazy(() =>
+  import('./pages/dashboard/LogbookActivityPage').then((m) => ({ default: m.LogbookActivityPage }))
+);
 const LogbookSetupPage = lazy(() =>
   import('./pages/dashboard/LogbookSetupPage').then((m) => ({ default: m.LogbookSetupPage }))
 );
@@ -368,6 +371,14 @@ export default function App() {
                   element={
                     <RequireRoleRoute allowed={['OWNER', 'MANAGER']}>
                       <ExpensesPage />
+                    </RequireRoleRoute>
+                  }
+                />
+                <Route
+                  path="/dashboard/logbook"
+                  element={
+                    <RequireRoleRoute allowed={['OWNER', 'MANAGER']}>
+                      <LogbookActivityPage />
                     </RequireRoleRoute>
                   }
                 />

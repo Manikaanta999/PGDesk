@@ -8,6 +8,7 @@ import {
   ChevronDown,
   CreditCard,
   HelpCircle,
+  History,
   Home,
   ImagePlus,
   Inbox,
@@ -64,6 +65,7 @@ const NAV_ITEMS = [
   { id: 'complaints', to: '/dashboard/complaints', label: 'Complaints', icon: MessageSquareWarning },
   { id: 'leads', to: '/dashboard/leads', label: 'Room Enquiries', icon: Inbox },
   { id: 'notices', to: '/dashboard/notices', label: 'Notices', icon: Megaphone },
+  { id: 'logbook', to: '/dashboard/logbook', label: 'Activity Logbook', icon: History },
   { id: 'settings', to: '/dashboard/settings', label: 'Settings', icon: Settings },
   { id: 'about', to: '/dashboard/about', label: 'About PGMantra', icon: Info },
 ] as const;
@@ -129,6 +131,13 @@ export const MORE_MENU_ITEMS: readonly MoreMenuItem[] = [
   },
   { id: 'leads', to: '/dashboard/leads', label: 'Enquiries', sub: 'Follow up on room calls', icon: Inbox },
   { id: 'notices', to: '/dashboard/notices', label: 'Notices', sub: 'Post updates to students', icon: Megaphone },
+  {
+    id: 'logbook',
+    to: '/dashboard/logbook',
+    label: 'Activity Logbook',
+    sub: 'Audit trail & daily shift notes',
+    icon: History,
+  },
   {
     id: 'reports',
     to: '/dashboard/expenses#monthly-pnl',

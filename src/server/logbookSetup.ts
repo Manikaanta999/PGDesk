@@ -1,6 +1,7 @@
 import { and, eq, isNull } from 'drizzle-orm';
 import { db, schema } from '../db/index.ts';
 import type { logbookSetupSchema } from '../lib/validation.ts';
+import { recordAuditTx } from './audit.ts';
 import { allocateNextFyInvoiceNumber } from './billingEngine.ts';
 import {
   isLogbookAutomationActive,
@@ -41,6 +42,8 @@ export async function activateLogbookSetup(params: {
   organizationId: number;
   propertyId: number;
   userId: number;
+  actorName?: string;
+  actorRole?: string;
   input: LogbookSetupInput;
   asOfDate: string;
 }): Promise<{ activatedAt: Date | null; alreadyActivated: boolean; review: LogbookReview | null }> {
@@ -129,6 +132,26 @@ export async function activateLogbookSetup(params: {
         })
         .where(eq(schema.properties.id, params.propertyId));
 
+      await recordAuditTx(tx, {
+        organizationId: params.organizationId,
+        propertyId: params.propertyId,
+        actorUserId: params.userId,
+        actorName: params.actorName ?? 'Hostel Owner',
+        actorRole: params.actorRole ?? 'OWNER',
+        action: 'LOGBOOK_SETUP_ACTIVATED',
+        module: 'LOGBOOK',
+        eventCategory: 'STATUS_CHANGE',
+        entityType: 'PROPERTY',
+        entityId: params.propertyId,
+        idempotencyKey: `logbook-activated:${params.propertyId}`,
+        metadata: {
+          propertyId: params.propertyId,
+          mode: params.input.mode,
+          tenantsImportedCount: 0,
+          paymentsImportedCount: 0,
+        },
+      });
+
       return { activatedAt, alreadyActivated: false, review: null };
     }
 
@@ -150,6 +173,26 @@ export async function activateLogbookSetup(params: {
           updatedAt: activatedAt,
         })
         .where(eq(schema.properties.id, params.propertyId));
+
+      await recordAuditTx(tx, {
+        organizationId: params.organizationId,
+        propertyId: params.propertyId,
+        actorUserId: params.userId,
+        actorName: params.actorName ?? 'Hostel Owner',
+        actorRole: params.actorRole ?? 'OWNER',
+        action: 'LOGBOOK_SETUP_ACTIVATED',
+        module: 'LOGBOOK',
+        eventCategory: 'STATUS_CHANGE',
+        entityType: 'PROPERTY',
+        entityId: params.propertyId,
+        idempotencyKey: `logbook-activated:${params.propertyId}`,
+        metadata: {
+          propertyId: params.propertyId,
+          mode: params.input.mode,
+          tenantsImportedCount: 0,
+          paymentsImportedCount: 0,
+        },
+      });
 
       return { activatedAt, alreadyActivated: false, review: null };
     }
@@ -323,6 +366,26 @@ export async function activateLogbookSetup(params: {
         updatedAt: activatedAt,
       })
       .where(eq(schema.properties.id, params.propertyId));
+
+    await recordAuditTx(tx, {
+      organizationId: params.organizationId,
+      propertyId: params.propertyId,
+      actorUserId: params.userId,
+      actorName: params.actorName ?? 'Hostel Owner',
+      actorRole: params.actorRole ?? 'OWNER',
+      action: 'LOGBOOK_SETUP_ACTIVATED',
+      module: 'LOGBOOK',
+      eventCategory: 'STATUS_CHANGE',
+      entityType: 'PROPERTY',
+      entityId: params.propertyId,
+      idempotencyKey: `logbook-activated:${params.propertyId}`,
+      metadata: {
+        propertyId: params.propertyId,
+        mode: params.input.mode,
+        tenantsImportedCount: params.input.tenants.length,
+        paymentsImportedCount: params.input.payments.length,
+      },
+    });
 
     return { activatedAt, alreadyActivated: false, review };
   });

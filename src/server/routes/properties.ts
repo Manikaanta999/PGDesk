@@ -520,12 +520,15 @@ export function createPropertyWriteHandlers(deps: PropertyAttachmentDeps = {}) {
 
         await auditTxWriter(tx, {
           organizationId: user.organizationId,
+          propertyId: created.id,
           actorUserId: user.id,
           actorName: user.name,
           actorRole: user.role,
           action: 'PROPERTY_CREATED',
           entityType: 'PROPERTY',
           entityId: created.id,
+          idempotencyKey: `prop-created:${created.id}`,
+          metadata: { propertyId: created.id, city: created.city, genderType: created.genderType },
         });
 
         const socialLinks = parsed.data.socialLinks
@@ -770,12 +773,14 @@ export function createPropertyWriteHandlers(deps: PropertyAttachmentDeps = {}) {
 
         await auditTxWriter(tx, {
           organizationId: user.organizationId,
+          propertyId: updated.id,
           actorUserId: user.id,
           actorName: user.name,
           actorRole: user.role,
           action: 'PROPERTY_UPDATED',
           entityType: 'PROPERTY',
           entityId: updated.id,
+          metadata: { propertyId: updated.id, isPublic: updated.isPublic },
         });
 
         const hasExtrasUpdate =
@@ -1162,6 +1167,8 @@ propertiesRouter.post('/:id/logbook/activate', requireAuth, requireRole('OWNER')
       organizationId: user.organizationId,
       propertyId: propId,
       userId: user.id,
+      actorName: user.name,
+      actorRole: user.role,
       input: parsed.data,
       asOfDate: new Date().toISOString().slice(0, 10),
     });
@@ -1333,6 +1340,25 @@ propertiesRouter.post('/:id/floors', requireAuth, requireRole('OWNER', 'MANAGER'
           floorNumber: parsed.data.floorNumber,
         })
         .returning();
+
+      await recordAuditTx(tx, {
+        organizationId: user.organizationId,
+        propertyId: propId,
+        actorUserId: user.id,
+        actorName: user.name,
+        actorRole: user.role,
+        action: 'FLOOR_CREATED',
+        module: 'ROOM',
+        eventCategory: 'CREATE',
+        entityType: 'FLOOR',
+        entityId: created.id,
+        idempotencyKey: `floor-created:${created.id}`,
+        metadata: {
+          propertyId: propId,
+          floorNumber: created.floorNumber,
+          floorName: created.name,
+        },
+      });
       return { created };
     });
 
@@ -1513,6 +1539,28 @@ propertiesRouter.post('/:id/rooms', requireAuth, requireRole('OWNER', 'MANAGER')
         )
         .returning();
 
+      await recordAuditTx(tx, {
+        organizationId: user.organizationId,
+        propertyId: propId,
+        actorUserId: user.id,
+        actorName: user.name,
+        actorRole: user.role,
+        action: 'ROOM_CREATED',
+        module: 'ROOM',
+        eventCategory: 'CREATE',
+        entityType: 'ROOM',
+        entityId: room.id,
+        idempotencyKey: `room-created:${room.id}`,
+        metadata: {
+          propertyId: propId,
+          floorId: room.floorId,
+          roomNumber: room.roomNumber,
+          roomType: room.roomType,
+          bedCount: beds.length,
+          rentPerBed: room.rentPerBed,
+        },
+      });
+
       return { room, beds };
     });
 
@@ -1628,12 +1676,29 @@ export function createRoomAndBedMutationHandlers(deps: PropertyAttachmentDeps = 
 
         await auditTxWriter(tx, {
           organizationId: user.organizationId,
+          propertyId: room.propertyId,
           actorUserId: user.id,
           actorName: user.name,
           actorRole: user.role,
           action: 'ROOM_UPDATED',
+          module: 'ROOM',
+          eventCategory: 'UPDATE',
           entityType: 'ROOM',
           entityId: room.id,
+          previousValue: {
+            roomNumber: existing.roomNumber,
+            roomType: existing.roomType,
+            isAc: existing.isAc,
+            attachedBath: existing.attachedBath,
+            rentPerBed: existing.rentPerBed,
+          },
+          newValue: {
+            roomNumber: room.roomNumber,
+            roomType: room.roomType,
+            isAc: room.isAc,
+            attachedBath: room.attachedBath,
+            rentPerBed: room.rentPerBed,
+          },
           metadata: {
             propertyId: room.propertyId,
             roomNumber: room.roomNumber,
@@ -1776,6 +1841,40 @@ export function createRoomAndBedMutationHandlers(deps: PropertyAttachmentDeps = 
             )
           )
           .returning();
+
+        if (
+          saved.status !== existing.status ||
+          saved.monthlyRentOverride !== existing.monthlyRentOverride ||
+          saved.notes !== existing.notes
+        ) {
+          await auditTxWriter(tx, {
+            organizationId: user.organizationId,
+            propertyId: existing.propertyId,
+            actorUserId: user.id,
+            actorName: user.name,
+            actorRole: user.role,
+            action: 'BED_STATUS_UPDATED',
+            module: 'ROOM',
+            eventCategory: saved.status !== existing.status ? 'STATUS_CHANGE' : 'UPDATE',
+            entityType: 'BED',
+            entityId: saved.id,
+            previousValue: {
+              status: existing.status,
+              monthlyRentOverride: existing.monthlyRentOverride,
+            },
+            newValue: {
+              status: saved.status,
+              monthlyRentOverride: saved.monthlyRentOverride,
+            },
+            metadata: {
+              propertyId: existing.propertyId,
+              roomId: existing.roomId,
+              bedLabel: saved.bedLabel,
+              previousStatus: existing.status,
+              newStatus: saved.status,
+            },
+          });
+        }
         return saved;
       });
 
@@ -1810,6 +1909,7 @@ propertiesRouter.patch('/rooms/:roomId/capacity', requireAuth, requireRole('OWNE
       organizationId: user.organizationId,
       canAccessProperty: (propertyId) => canAccessProperty(user, propertyId),
       capacity: parsed.data.capacity,
+      actor: { id: user.id, name: user.name, role: user.role },
     });
 
     return res.json(result);
@@ -1837,6 +1937,7 @@ propertiesRouter.post('/rooms/:roomId/beds', requireAuth, requireRole('OWNER', '
       canAccessProperty: (propertyId) => canAccessProperty(user, propertyId),
       count: parsed.data.count,
       monthlyRentOverride: parsed.data.monthlyRentOverride,
+      actor: { id: user.id, name: user.name, role: user.role },
     });
 
     return res.status(201).json({ beds: result.addedBeds, capacity: result.capacity });

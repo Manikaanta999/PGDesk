@@ -12,7 +12,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { useToast } from '../../context/ToastContext';
 import { apiFetch } from '../../lib/api';
-import { formatDateIN } from '../../lib/format';
+import { formatDateIN, formatDateTimeIST, formatLocalDateTime } from '../../lib/format';
 import { PASSWORD_MIN_LENGTH, validateNewPassword } from '../../lib/passwordPolicy';
 import { isPilotOrganization } from '../../lib/subscriptionPolicy';
 
@@ -92,7 +92,18 @@ export function SettingsPage() {
   const [adminConfirmPassword, setAdminConfirmPassword] = useState('');
   const [adminResetBusy, setAdminResetBusy] = useState(false);
 
-  const [auditLogs, setAuditLogs] = useState<Array<{ id: number; actorName: string; actorRole: string; action: string; entityType: string; createdAt: string }>>([]);
+  const [auditLogs, setAuditLogs] = useState<
+    Array<{
+      id: number;
+      actorName: string;
+      actorRole: string;
+      action: string;
+      module?: string;
+      entityType: string;
+      description?: string;
+      createdAt: string;
+    }>
+  >([]);
   const [saving, setSaving] = useState(false);
 
   const [showInvite, setShowInvite] = useState(false);
@@ -801,19 +812,37 @@ export function SettingsPage() {
                   </div>
 
                   <div className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
-                    <h2 className="pb-4 font-display text-base font-semibold">Sensitive Action Audit Log</h2>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-4">
+                      <h2 className="font-display text-base font-semibold">Recent Activity &amp; Audit Log</h2>
+                      <Link
+                        to="/dashboard/logbook"
+                        className="text-xs font-semibold text-[#087BFA] hover:underline dark:text-[#00D9E8]"
+                      >
+                        Open Full Activity Logbook &rarr;
+                      </Link>
+                    </div>
                     <div className="divide-y divide-slate-100 text-xs dark:divide-slate-800">
                       {auditLogs.map((log) => (
-                        <div key={log.id} className="flex items-center justify-between py-2.5">
-                          <div>
-                            <p className="font-mono font-medium text-slate-800 dark:text-slate-200">{log.action}</p>
-                            <p className="text-slate-500">
-                              {log.actorName} ({log.actorRole}) · {log.entityType}
+                        <div key={log.id} className="flex items-start justify-between gap-3 py-2.5">
+                          <div className="min-w-0">
+                            <p className="font-medium text-slate-800 dark:text-slate-200">
+                              {log.description || log.action}
+                            </p>
+                            <p className="mt-0.5 text-slate-500">
+                              {log.actorName} ({log.actorRole}) · {log.module || log.entityType}
                             </p>
                           </div>
-                          <span className="text-slate-400 tabular-nums">{formatDateIN(log.createdAt)}</span>
+                          <span
+                            title={formatDateTimeIST(log.createdAt)}
+                            className="shrink-0 text-slate-400 tabular-nums"
+                          >
+                            {formatLocalDateTime(log.createdAt)}
+                          </span>
                         </div>
                       ))}
+                      {auditLogs.length === 0 && (
+                        <p className="py-4 text-center text-slate-500">No recent activity recorded yet.</p>
+                      )}
                     </div>
                   </div>
                 </div>

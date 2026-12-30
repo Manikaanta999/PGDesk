@@ -110,6 +110,20 @@ export function formatDateTimeIST(dateStr: string | Date | null | undefined): st
   return `${IST_DATETIME_FORMATTER.format(d)} IST`;
 }
 
+export function formatLocalDateTime(dateStr: string | Date | null | undefined): string {
+  if (!dateStr) return '—';
+  const d = typeof dateStr === 'string' ? new Date(dateStr) : dateStr;
+  if (Number.isNaN(d.getTime())) return '—';
+  return new Intl.DateTimeFormat(undefined, {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  }).format(d);
+}
+
 export function formatMonthYear(month: number, year: number): string {
   const idx = Math.max(0, Math.min(11, month - 1));
   return `${MONTHS_SHORT[idx]} ${year}`;

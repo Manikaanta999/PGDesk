@@ -236,12 +236,16 @@ export async function createExpenseRecord(
 
     await auditWriter(tx, {
       organizationId: input.actor.organizationId,
+      propertyId: created.propertyId,
       actorUserId: input.actor.id,
       actorName: input.actor.name,
       actorRole: input.actor.role,
       action: 'EXPENSE_RECORDED',
+      module: 'EXPENSE',
+      eventCategory: 'FINANCIAL',
       entityType: 'EXPENSE',
       entityId: created.id,
+      idempotencyKey: `exp-created:${created.id}`,
       metadata: {
         propertyId: created.propertyId,
         category: created.category,
@@ -362,13 +366,20 @@ export async function adjustExpense(
 
     await auditWriter(tx, {
       organizationId: input.actor.organizationId,
+      propertyId: expense.propertyId,
       actorUserId: input.actor.id,
       actorName: input.actor.name,
       actorRole: input.actor.role,
       action: input.adjustment.type === 'CORRECTION' ? 'EXPENSE_CORRECTED' : 'EXPENSE_REVERSED',
+      module: 'EXPENSE',
+      eventCategory: 'FINANCIAL',
       entityType: 'EXPENSE',
       entityId: expense.id,
+      previousValue: { amount: currentAmount },
+      newValue: { amount: currentAmount + amountDelta, status: input.adjustment.type === 'REVERSAL' ? 'REVERSED' : 'ACTIVE' },
+      idempotencyKey: `exp-adj:${created.id}`,
       metadata: {
+        propertyId: expense.propertyId,
         adjustmentId: created.id,
         amountDelta: created.amountDelta,
         targetAmount: created.targetAmount,

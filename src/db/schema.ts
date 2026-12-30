@@ -1035,18 +1035,33 @@ export const auditLogs = pgTable(
     organizationId: integer('organization_id')
       .references(() => organizations.id)
       .notNull(),
+    propertyId: integer('property_id').references(() => properties.id),
     actorUserId: integer('actor_user_id').references(() => users.id),
     actorName: text('actor_name').notNull(),
     actorRole: text('actor_role').notNull(),
     action: text('action').notNull(),
+    module: text('module').notNull().default('SYSTEM'),
+    eventCategory: text('event_category').notNull().default('OPERATION'),
     entityType: text('entity_type').notNull(),
     entityId: text('entity_id').notNull(),
+    description: text('description'),
+    previousValue: jsonb('previous_value').$type<Record<string, unknown> | null>(),
+    newValue: jsonb('new_value').$type<Record<string, unknown> | null>(),
+    correlationId: text('correlation_id'),
+    idempotencyKey: text('idempotency_key'),
     metadata: jsonb('metadata').$type<Record<string, unknown>>().notNull().default({}),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
   (table) => [
     index('audit_logs_org_idx').on(table.organizationId),
     index('audit_logs_created_idx').on(table.createdAt),
+    index('audit_logs_org_property_created_idx').on(table.organizationId, table.propertyId, table.createdAt),
+    index('audit_logs_org_module_created_idx').on(table.organizationId, table.module, table.createdAt),
+    index('audit_logs_org_category_created_idx').on(table.organizationId, table.eventCategory, table.createdAt),
+    index('audit_logs_org_actor_created_idx').on(table.organizationId, table.actorUserId, table.createdAt),
+    uniqueIndex('audit_logs_org_idempotency_idx')
+      .on(table.organizationId, table.idempotencyKey)
+      .where(sql`${table.idempotencyKey} IS NOT NULL`),
   ]
 );
 
@@ -1296,6 +1311,11 @@ export const dailyLogbookEntries = pgTable(
     recordedByUserId: integer('recorded_by_user_id')
       .references(() => users.id)
       .notNull(),
+    entryStatus: text('entry_status').notNull().default('ACTIVE'),
+    correctsEntryId: integer('corrects_entry_id'),
+    voidedAt: timestamp('voided_at'),
+    voidedByUserId: integer('voided_by_user_id').references(() => users.id),
+    voidReason: text('void_reason'),
     idempotencyKey: text('idempotency_key'),
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
@@ -1308,6 +1328,10 @@ export const dailyLogbookEntries = pgTable(
     check(
       'daily_logbook_entries_category_check',
       sql`${table.category} IN ('CHECK_IN', 'CHECK_OUT', 'VISITOR', 'MAINTENANCE', 'HANDOVER', 'INCIDENT', 'NOTE')`
+    ),
+    check(
+      'daily_logbook_entries_status_check',
+      sql`${table.entryStatus} IN ('ACTIVE', 'VOIDED')`
     ),
     index('daily_logbook_entries_org_idx').on(table.organizationId),
     index('daily_logbook_entries_property_date_idx').on(table.propertyId, table.entryDate),

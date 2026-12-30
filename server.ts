@@ -32,6 +32,7 @@ import { accountRouter } from './src/server/routes/account.ts';
 import { adminAuthRouter } from './src/server/routes/adminAuth.ts';
 import { authRouter } from './src/server/routes/auth.ts';
 import { billingRouter } from './src/server/routes/billing.ts';
+import { logbookRouter } from './src/server/routes/logbook.ts';
 import { cronRouter } from './src/server/routes/cron.ts';
 import { dashboardRouter } from './src/server/routes/dashboard.ts';
 import { filesRouter } from './src/server/routes/files.ts';
@@ -118,6 +119,7 @@ async function startServer() {
   app.use('/api/properties', propertiesRouter);
   app.use('/api/tenants', tenantsRouter);
   app.use('/api/billing', billingRouter);
+  app.use('/api/logbook', logbookRouter);
 app.use('/api/subscription-billing', subscriptionBillingRouter);
 app.use('/api/notification-wallet', notificationWalletRouter);
 app.use('/api/notification-campaigns', notificationCampaignRouter);

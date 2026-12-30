@@ -159,11 +159,15 @@ export function createCronRouter(deps: CronRouterDeps = {}): Router {
               actorName: 'Automated Billing Cron',
               actorRole: 'SYSTEM',
               action: 'CRON_DAILY_BILLING',
+              module: 'RENT',
+              eventCategory: 'SYSTEM',
               entityType: 'INVOICE_BATCH',
               entityId: asOfDate,
+              idempotencyKey: `cron-billing:${org.id}:${asOfDate}:${result.createdCount}:${result.updatedOverdueCount}`,
               metadata: {
                 createdCount: result.createdCount,
                 updatedOverdueCount: result.updatedOverdueCount,
+                asOfDate,
               },
             });
           }

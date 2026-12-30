@@ -360,6 +360,9 @@ function createTransactionalTestDb(initial: Partial<TableState>) {
               onConflictDoNothing() {
                 return {
                   returning: async () => execInsert(),
+                  then(onFulfilled: (v: unknown) => unknown, onRejected?: (r: unknown) => unknown) {
+                    return Promise.resolve(execInsert()).then(onFulfilled, onRejected);
+                  },
                 };
               },
               returning: async () => execInsert(),
@@ -577,6 +580,8 @@ test('Properties and rooms reject concurrent or normalized duplicates with 409 c
       address: 'Main Road, Vadlamudi, Andhra Pradesh',
       city: 'Guntur',
       locality: 'Vadlamudi',
+      latitude: 16.233,
+      longitude: 80.551,
       genderType: 'BOYS',
       contactName: 'Ramesh Naidu',
       contactPhone: '9876543210',
@@ -598,9 +603,10 @@ test('Properties and rooms reject concurrent or normalized duplicates with 409 c
     assert.deepEqual(statuses, [201, 409]);
 
     // 2. Retry same Idempotency-Key replays cleanly without creating another property
+    const winningKey = p1.status === 201 ? 'prop-key-aaa1' : 'prop-key-aaa2';
     const replayRes = await fetch(`${baseUrl}/api/properties`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'prop-key-aaa1' },
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': winningKey },
       body: JSON.stringify(propReqBody),
     });
     assert.ok(replayRes.status === 200 || replayRes.status === 201);

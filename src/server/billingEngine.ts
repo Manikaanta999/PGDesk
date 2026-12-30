@@ -9,6 +9,7 @@ import {
   reconcileInvoiceWithPayments,
 } from '../lib/billing.ts';
 import { isLogbookAutomationActive } from './logbookSetupPolicy.ts';
+import { recordAuditTx } from './audit.ts';
 import { isActiveHostelProperty } from './historicalLogbookPolicy.ts';
 import { getTenantsWithExistingBillingCoverage } from './billingEnginePolicy.ts';
 
@@ -245,6 +246,28 @@ export async function runBillingCycleForOrg(
               updatedAt: now,
             })
             .where(eq(schema.invoices.id, lockedInv.id));
+          if (liveFinal.status === 'OVERDUE' && lockedInv.status !== 'OVERDUE') {
+            await recordAuditTx(tx, {
+              organizationId: org.id,
+              propertyId: lockedInv.propertyId,
+              actorUserId: null,
+              actorName: 'Billing Engine',
+              actorRole: 'SYSTEM',
+              action: 'RENT_MARKED_OVERDUE',
+              module: 'RENT',
+              eventCategory: 'STATUS_CHANGE',
+              entityType: 'INVOICE',
+              entityId: lockedInv.id,
+              previousValue: { status: lockedInv.status, amount: lockedInv.amount },
+              newValue: { status: liveFinal.status, amount: liveAmount },
+              idempotencyKey: `inv-overdue:${lockedInv.id}:${asOfDate}`,
+              metadata: {
+                propertyId: lockedInv.propertyId,
+                updatedOverdueCount: 1,
+                asOfDate,
+              },
+            });
+          }
           updatedOverdueCount += 1;
         }
       }

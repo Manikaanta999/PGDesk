@@ -652,10 +652,12 @@ test('billing payment mutations write audits inside db.transaction, roll back on
     assert.equal(committedState.audits.length, 1);
     assert.equal(committedState.audits[0].action, 'UPI_PAYMENT_APPROVED');
     assert.deepEqual(committedState.audits[0].metadata, {
+      propertyId: 1,
       invoiceId: 100,
       amount: 5000,
       method: 'UPI',
       hasReference: true,
+      isPartialPayment: true,
     });
     assert.doesNotMatch(JSON.stringify(committedState.audits[0]), /UTR-SENSITIVE-998877/);
 
@@ -670,8 +672,11 @@ test('billing payment mutations write audits inside db.transaction, roll back on
     assert.equal(committedState.audits.length, 2);
     assert.equal(committedState.audits[1].action, 'PAYMENT_REVERSED');
     assert.deepEqual(committedState.audits[1].metadata, {
+      propertyId: 1,
       originalPaymentId: 71,
       invoiceId: 100,
+      amount: 3000,
+      reason: 'Entered twice by mistake',
     });
   } finally {
     await closeServer(server);

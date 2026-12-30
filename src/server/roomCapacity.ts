@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { and, asc, count, eq, inArray, isNull } from 'drizzle-orm';
 import { db, schema } from '../db/index.ts';
 import { checkPlanBedLimit } from '../lib/billing.ts';
+import { recordAuditTx, type AuditTxExecutor } from './audit.ts';
 import { isActiveHostelProperty } from './historicalLogbookPolicy.ts';
 import { bedLabelForNumber, MAX_ROOM_CAPACITY } from './roomCapacityPolicy.ts';
 
@@ -21,6 +22,8 @@ interface RoomCapacityInput {
   roomId: number;
   organizationId: number;
   canAccessProperty: (propertyId: number) => boolean;
+  actor?: { id: number; name: string; role: string };
+  auditWriter?: typeof recordAuditTx;
   database?: typeof db;
 }
 
@@ -225,6 +228,31 @@ async function changeCapacity(
         )
       )
       .orderBy(asc(schema.beds.id));
+
+    if (beds.length !== roomBeds.length) {
+      const auditFn = input.auditWriter ?? recordAuditTx;
+      await auditFn(tx as unknown as AuditTxExecutor, {
+        organizationId: input.organizationId,
+        propertyId: room.propertyId,
+        actorUserId: input.actor?.id ?? null,
+        actorName: input.actor?.name ?? 'Hostel Staff',
+        actorRole: input.actor?.role ?? 'OWNER',
+        action: addedBeds.length > 0 && monthlyRentOverride !== undefined ? 'BED_ADDED' : 'ROOM_CAPACITY_CHANGED',
+        module: 'ROOM',
+        eventCategory: 'UPDATE',
+        entityType: 'ROOM',
+        entityId: room.id,
+        previousValue: { capacity: roomBeds.length },
+        newValue: { capacity: beds.length, addedCount: addedBeds.length },
+        metadata: {
+          propertyId: room.propertyId,
+          roomNumber: room.roomNumber,
+          previousCapacity: roomBeds.length,
+          newCapacity: beds.length,
+          addedCount: addedBeds.length,
+        },
+      });
+    }
 
     return {
       capacity: beds.length,

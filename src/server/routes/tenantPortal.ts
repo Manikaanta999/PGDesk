@@ -22,7 +22,7 @@ import {
   parseUploadedFileId,
 } from './authorization.ts';
 import { AuthRequest, requireAuth, requireRole } from '../../middleware/auth.ts';
-import { logAudit } from '../audit.ts';
+import { logAudit, recordAuditTx } from '../audit.ts';
 import { findOrgPaymentConflict, normalizePaymentReference, normalizePaymentScreenshotRef } from '../paymentDeduplication.ts';
 import { enqueueOutboxNotificationSafe } from '../transactionalOutbox.ts';
 import { logServerError } from '../safeLogger.ts';
@@ -828,6 +828,29 @@ router.post('/payments', authenticate, requireRole('TENANT'), async (req: AuthRe
         })
         .returning();
 
+      if (!deps.db) {
+        await recordAuditTx(tx, {
+          organizationId: tenant.organizationId,
+          propertyId: tenant.propertyId,
+          actorUserId: user.id,
+          actorName: tenant.name,
+          actorRole: 'TENANT',
+          action: 'PAYMENT_SUBMITTED',
+          module: 'PAYMENT',
+          eventCategory: 'FINANCIAL',
+          entityType: 'PAYMENT',
+          entityId: payment.id,
+          idempotencyKey: `tenant-pay-sub:${payment.id}`,
+          metadata: {
+            propertyId: tenant.propertyId,
+            invoiceId: payment.invoiceId,
+            amount: payment.amount,
+            method: 'UPI',
+            hasReference: Boolean(payment.reference?.trim()),
+          },
+        });
+      }
+
       return { payment };
     });
 
@@ -995,6 +1018,28 @@ router.post('/complaints', authenticate, requireRole('TENANT'), async (req: Auth
         })
         .returning();
 
+      if (!deps.db) {
+        await recordAuditTx(tx, {
+          organizationId: tenant.organizationId,
+          propertyId: tenant.propertyId,
+          actorUserId: user.id,
+          actorName: tenant.name,
+          actorRole: 'TENANT',
+          action: 'COMPLAINT_CREATED',
+          module: 'COMPLAINT',
+          eventCategory: 'CREATE',
+          entityType: 'COMPLAINT',
+          entityId: created.id,
+          idempotencyKey: `cmp-created:${created.id}`,
+          metadata: {
+            propertyId: tenant.propertyId,
+            category: created.category,
+            priority: created.priority,
+            tenantId: tenant.id,
+          },
+        });
+      }
+
       return { created, idempotentReplay: false as const };
     });
 
@@ -1150,6 +1195,23 @@ router.post('/complaints/:id/comments', authenticate, requireRole('TENANT'), asy
           idempotencyKey,
         })
         .returning();
+
+      if (!deps.db) {
+        await recordAuditTx(tx, {
+          organizationId: tenant.organizationId,
+          propertyId: tenant.propertyId,
+          actorUserId: user.id,
+          actorName: tenant.name,
+          actorRole: 'TENANT',
+          action: 'COMPLAINT_COMMENT_ADDED',
+          module: 'COMPLAINT',
+          eventCategory: 'UPDATE',
+          entityType: 'COMPLAINT',
+          entityId: complaintId,
+          idempotencyKey: `cmp-cmt:${created.id}`,
+          metadata: { propertyId: tenant.propertyId, complaintId },
+        });
+      }
       return { comment: created, idempotentReplay: false };
     });
 
@@ -1282,10 +1344,15 @@ router.post('/move-out-request', authenticate, requireRole('TENANT'), async (req
 
     await auditLogger({
       user,
+      propertyId: tenant.propertyId,
       action: 'STUDENT_MOVE_OUT_REQUESTED',
+      module: 'STUDENT',
+      eventCategory: 'STATUS_CHANGE',
       entityType: 'TENANT',
       entityId: tenant.id,
+      idempotencyKey: `moveout-req:${createdRequest.id}`,
       metadata: {
+        propertyId: tenant.propertyId,
         requestId: createdRequest.id,
         requestedLeaveDate: parsed.data.requestedLeaveDate,
       },

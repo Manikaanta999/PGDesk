@@ -328,13 +328,22 @@ export function createPostComplaintHandler(deps: OperationsComplaintDeps = {}) {
 
         await auditTxWriter(tx, {
           organizationId: user.organizationId,
+          propertyId: tenant.propertyId,
           actorUserId: user.id,
           actorName: user.name,
           actorRole: user.role,
           action: 'COMPLAINT_CREATED',
+          module: 'COMPLAINT',
+          eventCategory: 'CREATE',
           entityType: 'COMPLAINT',
           entityId: created.id,
-          metadata: { propertyId: tenant.propertyId, category: created.category, priority: created.priority },
+          idempotencyKey: `cmp-created:${created.id}`,
+          metadata: {
+            propertyId: tenant.propertyId,
+            category: created.category,
+            priority: created.priority,
+            tenantId: tenant.id,
+          },
         });
 
         return { created, idempotentReplay: false as const };
@@ -437,25 +446,69 @@ operationsRouter.patch('/complaints/:id', requireAuth, requireRole('OWNER', 'MAN
     if (!existing) return res.status(404).json({ error: 'Complaint not found' });
     if (!canAccessProperty(user, existing.propertyId)) return res.status(403).json({ error: 'Access denied' });
 
-    const [updated] = await db
-      .update(schema.complaints)
-      .set({
-        status: parsed.data.status ?? existing.status,
-        priority: parsed.data.priority ?? existing.priority,
-        assignedToUserId:
-          parsed.data.assignedToUserId !== undefined ? parsed.data.assignedToUserId : existing.assignedToUserId,
-        resolvedAt: parsed.data.status === 'RESOLVED' ? new Date() : existing.resolvedAt,
-        updatedAt: new Date(),
-      })
-      .where(eq(schema.complaints.id, id))
-      .returning();
+    const updated = await db.transaction(async (tx) => {
+      const [saved] = await tx
+        .update(schema.complaints)
+        .set({
+          status: parsed.data.status ?? existing.status,
+          priority: parsed.data.priority ?? existing.priority,
+          assignedToUserId:
+            parsed.data.assignedToUserId !== undefined ? parsed.data.assignedToUserId : existing.assignedToUserId,
+          resolvedAt:
+            parsed.data.status === 'RESOLVED'
+              ? new Date()
+              : parsed.data.status
+                ? null
+                : existing.resolvedAt,
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.complaints.id, id))
+        .returning();
 
-    await logAudit({
-      user,
-      action: 'COMPLAINT_UPDATED',
-      entityType: 'COMPLAINT',
-      entityId: id,
-      metadata: { status: updated.status, priority: updated.priority, assignedToUserId: updated.assignedToUserId },
+      let semanticAction = 'COMPLAINT_UPDATED';
+      if (parsed.data.status === 'RESOLVED' && existing.status !== 'RESOLVED') {
+        semanticAction = 'COMPLAINT_RESOLVED';
+      } else if (existing.status === 'RESOLVED' && parsed.data.status && parsed.data.status !== 'RESOLVED') {
+        semanticAction = 'COMPLAINT_REOPENED';
+      } else if (
+        parsed.data.assignedToUserId !== undefined &&
+        parsed.data.assignedToUserId !== existing.assignedToUserId &&
+        parsed.data.status === undefined
+      ) {
+        semanticAction = 'COMPLAINT_ASSIGNED';
+      } else if (parsed.data.status && parsed.data.status !== existing.status) {
+        semanticAction = 'COMPLAINT_STATUS_CHANGED';
+      }
+
+      await recordAuditTx(tx, {
+        organizationId: user.organizationId,
+        propertyId: existing.propertyId,
+        actorUserId: user.id,
+        actorName: user.name,
+        actorRole: user.role,
+        action: semanticAction,
+        module: 'COMPLAINT',
+        eventCategory: 'STATUS_CHANGE',
+        entityType: 'COMPLAINT',
+        entityId: id,
+        previousValue: {
+          status: existing.status,
+          priority: existing.priority,
+          assignedToUserId: existing.assignedToUserId,
+        },
+        newValue: {
+          status: saved.status,
+          priority: saved.priority,
+          assignedToUserId: saved.assignedToUserId,
+        },
+        metadata: {
+          propertyId: existing.propertyId,
+          status: saved.status,
+          priority: saved.priority,
+          assignedToUserId: saved.assignedToUserId,
+        },
+      });
+      return saved;
     });
 
     if (existing.tenantId && parsed.data.status && parsed.data.status !== existing.status) {
@@ -578,17 +631,23 @@ operationsRouter.post('/complaints/:id/comments', requireAuth, requireRole('OWNE
           idempotencyKey,
         })
         .returning();
-      return { comment: createdComment, idempotentReplay: false };
-    });
 
-    if (!commentResult.idempotentReplay) {
-      await logAudit({
-        user,
+      await recordAuditTx(tx, {
+        organizationId: user.organizationId,
+        propertyId: existing.propertyId,
+        actorUserId: user.id,
+        actorName: user.name,
+        actorRole: user.role,
         action: 'COMPLAINT_COMMENT_ADDED',
+        module: 'COMPLAINT',
+        eventCategory: 'UPDATE',
         entityType: 'COMPLAINT',
         entityId: complaintId,
+        idempotencyKey: `cmp-cmt:${createdComment.id}`,
+        metadata: { propertyId: existing.propertyId, complaintId },
       });
-    }
+      return { comment: createdComment, idempotentReplay: false };
+    });
 
     return res.status(commentResult.idempotentReplay ? 200 : 201).json({
       comment: commentResult.comment,
@@ -731,9 +790,13 @@ operationsRouter.post('/notices', requireAuth, requireRole('OWNER', 'MANAGER'), 
 
     await logAudit({
       user,
+      propertyId: created.propertyId,
       action: 'NOTICE_PUBLISHED',
+      module: 'NOTICE',
+      eventCategory: 'CREATE',
       entityType: 'NOTICE',
       entityId: created.id,
+      idempotencyKey: `notice-pub:${created.id}`,
       metadata: { propertyId: created.propertyId, pinned: created.pinned },
     });
 
@@ -826,7 +889,10 @@ operationsRouter.patch('/notices/:id', requireAuth, requireRole('OWNER', 'MANAGE
 
     await logAudit({
       user,
+      propertyId: updated.propertyId,
       action: 'NOTICE_UPDATED',
+      module: 'NOTICE',
+      eventCategory: 'UPDATE',
       entityType: 'NOTICE',
       entityId: id,
       metadata: { propertyId: updated.propertyId, pinned: updated.pinned },
@@ -872,9 +938,13 @@ operationsRouter.delete('/notices/:id', requireAuth, requireRole('OWNER', 'MANAG
       );
     await logAudit({
       user,
+      propertyId: existing.propertyId,
       action: 'NOTICE_ARCHIVED',
+      module: 'NOTICE',
+      eventCategory: 'DELETE',
       entityType: 'NOTICE',
       entityId: id,
+      idempotencyKey: `notice-arch:${id}`,
       metadata: { propertyId: existing.propertyId },
     });
     return res.json({ ok: true });
@@ -1508,11 +1578,18 @@ export interface SettingsGetDeps {
   }>>;
   loadAuditLogs?: (organizationId: number) => Promise<Array<{
     id: number;
+    propertyId?: number | null;
     actorName: string;
     actorRole: string;
     action: string;
+    module?: string | null;
+    eventCategory?: string | null;
     entityType: string;
     entityId: string;
+    description?: string | null;
+    previousValue?: Record<string, unknown> | null;
+    newValue?: Record<string, unknown> | null;
+    correlationId?: string | null;
     metadata: unknown;
     createdAt: Date;
   }>>;
@@ -1554,17 +1631,24 @@ export function createGetSettingsHandler(deps: SettingsGetDeps = {}) {
       db
         .select({
           id: schema.auditLogs.id,
+          propertyId: schema.auditLogs.propertyId,
           actorName: schema.auditLogs.actorName,
           actorRole: schema.auditLogs.actorRole,
           action: schema.auditLogs.action,
+          module: schema.auditLogs.module,
+          eventCategory: schema.auditLogs.eventCategory,
           entityType: schema.auditLogs.entityType,
           entityId: schema.auditLogs.entityId,
+          description: schema.auditLogs.description,
+          previousValue: schema.auditLogs.previousValue,
+          newValue: schema.auditLogs.newValue,
+          correlationId: schema.auditLogs.correlationId,
           metadata: schema.auditLogs.metadata,
           createdAt: schema.auditLogs.createdAt,
         })
         .from(schema.auditLogs)
         .where(eq(schema.auditLogs.organizationId, organizationId))
-        .orderBy(desc(schema.auditLogs.createdAt))
+        .orderBy(desc(schema.auditLogs.createdAt), desc(schema.auditLogs.id))
         .limit(20));
 
   const loadProperties =
@@ -1609,11 +1693,18 @@ export function createGetSettingsHandler(deps: SettingsGetDeps = {}) {
       const auditLogs = rawAuditLogs.map((row) =>
         redactAuditLogForRead({
           id: row.id,
+          propertyId: row.propertyId ?? null,
           actorName: row.actorName,
           actorRole: row.actorRole,
           action: row.action,
+          module: row.module ?? undefined,
+          eventCategory: row.eventCategory ?? undefined,
           entityType: row.entityType,
           entityId: row.entityId,
+          description: row.description ?? undefined,
+          previousValue: row.previousValue ?? null,
+          newValue: row.newValue ?? null,
+          correlationId: row.correlationId ?? null,
           metadata: row.metadata,
           createdAt: row.createdAt,
         })
