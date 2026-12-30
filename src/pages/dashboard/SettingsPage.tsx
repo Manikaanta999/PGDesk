@@ -340,7 +340,7 @@ export function SettingsPage() {
             : 'Home / Settings / Account & Security'
       }
     >
-      <div className="space-y-6">
+      <div className="min-w-0 space-y-6 overflow-x-clip">
         {loadError && (
           <ErrorRetryCard
             title="Could not load settings"

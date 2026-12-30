@@ -2,11 +2,13 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Bell,
   CheckCircle2,
+  ChevronDown,
   Eye,
   EyeOff,
   KeyRound,
   LogOut,
   Mail,
+  Monitor,
   Phone,
   ShieldCheck,
   Smartphone,
@@ -15,6 +17,7 @@ import {
 } from 'lucide-react';
 import { FileUploadField, type FileUploadFieldHandle } from '../ui/FileUploadField';
 import { useAuth } from '../../context/AuthContext';
+import { useLanguage } from '../../context/LanguageContext';
 import { useToast } from '../../context/ToastContext';
 import { apiFetch } from '../../lib/api';
 import { formatDateIN, formatIndianPhone } from '../../lib/format';
@@ -74,6 +77,52 @@ interface AccountSettingsPanelProps {
   initialSection?: 'profile' | 'security' | 'notifications';
 }
 
+interface ParsedUserAgentSummary {
+  deviceLabel: string;
+  browser: string;
+  os: string | null;
+  isMobile: boolean;
+  rawUserAgent: string;
+}
+
+export function parseUserAgentSummary(userAgent?: string | null): ParsedUserAgentSummary {
+  const rawUserAgent = String(userAgent || '').trim();
+  if (!rawUserAgent) {
+    return { deviceLabel: 'Web Browser', browser: 'Web Browser', os: null, isMobile: false, rawUserAgent: '' };
+  }
+
+  const isMobile = /Mobile|Android|iPhone|iPad|iPod|CriOS|FxiOS|EdgA|SamsungBrowser/i.test(rawUserAgent);
+
+  let os: string | null = null;
+  if (/iPhone/i.test(rawUserAgent)) os = 'iPhone';
+  else if (/iPad/i.test(rawUserAgent)) os = 'iPad';
+  else if (/Android/i.test(rawUserAgent)) os = 'Android';
+  else if (/Windows/i.test(rawUserAgent)) os = 'Windows';
+  else if (/CrOS/i.test(rawUserAgent)) os = 'Chromebook';
+  else if (/Macintosh|Mac OS X/i.test(rawUserAgent)) os = 'Mac';
+  else if (/Linux/i.test(rawUserAgent)) os = 'Linux';
+
+  let browser = 'Web Browser';
+  if (/SamsungBrowser/i.test(rawUserAgent)) {
+    browser = 'Samsung Internet';
+  } else if (/Edg(?:A|iOS)?\//i.test(rawUserAgent)) {
+    browser = isMobile ? 'Edge Mobile' : 'Edge';
+  } else if (/OPR\/|Opera/i.test(rawUserAgent)) {
+    browser = isMobile ? 'Opera Mobile' : 'Opera';
+  } else if (/FxiOS\/|Firefox\//i.test(rawUserAgent)) {
+    browser = isMobile ? 'Firefox Mobile' : 'Firefox';
+  } else if (/CriOS\/|Chrome\//i.test(rawUserAgent)) {
+    browser = isMobile ? 'Chrome Mobile' : 'Chrome';
+  } else if (/Safari\//i.test(rawUserAgent)) {
+    browser = isMobile ? 'Safari Mobile' : 'Safari';
+  } else if (!rawUserAgent.includes('/') && rawUserAgent.length <= 40) {
+    browser = rawUserAgent;
+  }
+
+  const deviceLabel = os ? `${browser} on ${os}` : browser;
+  return { deviceLabel, browser, os, isMobile, rawUserAgent };
+}
+
 function formatSecurityActionLabel(action: string): string {
   switch (action) {
     case 'PASSWORD_SET':
@@ -111,7 +160,10 @@ function formatSecurityActionLabel(action: string): string {
 
 export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSettingsPanelProps) {
   const { authPolicy: contextPolicy, refreshSession, applySessionToken, logoutAll } = useAuth();
+  const { language } = useLanguage();
+  const isTe = language === 'te';
   const { showToast } = useToast();
+  const [expandedSessionIds, setExpandedSessionIds] = useState<Record<number, boolean>>({});
 
   const [section, setSection] = useState<'profile' | 'security' | 'notifications'>(initialSection);
   const [data, setData] = useState<AccountDataResponse | null>(null);
@@ -508,7 +560,7 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
     .join('');
 
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 space-y-6 overflow-x-clip">
       {/* Sub-section Tabs */}
       <div className="flex flex-wrap gap-2">
         <button
@@ -876,11 +928,11 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
       </div>
 
       {section === 'security' && (
-        <div className="grid gap-6 lg:grid-cols-12">
+        <div className="grid min-w-0 gap-6 lg:grid-cols-12">
           {/* Set / Reset / Change Password Card */}
           <form
             onSubmit={handleChangePassword}
-            className="rounded-xl border border-slate-200 bg-white p-6 lg:col-span-5 dark:border-slate-800 dark:bg-slate-900"
+            className="min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white p-4 sm:p-6 lg:col-span-5 dark:border-slate-800 dark:bg-slate-900"
           >
             <div className="flex items-center gap-2 border-b border-slate-200 pb-4 dark:border-slate-800">
               <KeyRound className="h-4 w-4 text-[#065F46] dark:text-emerald-400" />
@@ -1004,69 +1056,132 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
           </form>
 
           {/* Active Sessions & Recent Security Events */}
-          <div className="space-y-6 lg:col-span-7">
-            <div className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4 dark:border-slate-800">
-                <div>
-                  <h2 className="font-display text-base font-semibold">Active Devices &amp; Sessions</h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Sign out all other browsers or phones, or end every session including this device.
+          <div className="min-w-0 space-y-6 lg:col-span-7">
+            <div className="min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white p-4 sm:p-6 dark:border-slate-800 dark:bg-slate-900">
+              <div className="flex min-w-0 flex-col gap-3 overflow-hidden border-b border-slate-200 pb-4 dark:border-slate-800">
+                <div className="min-w-0">
+                  <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+                    {isTe ? 'యాక్టివ్ పరికరాలు & సెషన్లు' : 'Active Devices & Sessions'}
+                  </h2>
+                  <p className="mt-1 break-words text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                    {isTe
+                      ? 'ఇతర బ్రౌజర్లు లేదా ఫోన్ల నుండి సైన్ అవుట్ చేయండి, లేదా ఈ పరికరంతో సహా అన్ని సెషన్లను ముగించండి.'
+                      : 'Sign out all other browsers or phones, or end every session including this device.'}
                   </p>
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="grid min-w-0 grid-cols-1 gap-2.5 sm:grid-cols-2">
                   <button
                     type="button"
                     onClick={handleRevokeOtherSessions}
                     disabled={revokingOthers || loggingOutAll}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-red-50 hover:text-red-700 disabled:opacity-60 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-red-950/40 dark:hover:text-red-400"
+                    className="inline-flex min-h-[44px] w-full min-w-0 items-center justify-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-center text-xs font-semibold text-slate-700 hover:bg-emerald-50 hover:text-emerald-800 disabled:opacity-60 sm:min-h-[38px] dark:border-slate-700 dark:text-slate-200 dark:hover:bg-emerald-950/35 dark:hover:text-emerald-300"
                   >
-                    <LogOut className="h-3.5 w-3.5" />
-                    <span>{revokingOthers ? 'Signing out...' : 'Log out from other devices'}</span>
+                    <LogOut className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span className="min-w-0 leading-snug">
+                      {revokingOthers
+                        ? isTe
+                          ? 'సైన్ అవుట్ అవుతోంది...'
+                          : 'Signing out...'
+                        : isTe
+                          ? 'ఇతర పరికరాల నుండి లాగ్ అవుట్'
+                          : 'Log out from other devices'}
+                    </span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setConfirmLogoutAllOpen(true)}
                     disabled={revokingOthers || loggingOutAll}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:opacity-60 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300 dark:hover:bg-red-950/70"
+                    className="inline-flex min-h-[44px] w-full min-w-0 items-center justify-center gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-center text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-60 sm:min-h-[38px] dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300 dark:hover:bg-rose-950/70"
                   >
-                    <LogOut className="h-3.5 w-3.5" />
-                    <span>{loggingOutAll ? 'Signing out...' : 'Log out from all devices'}</span>
+                    <LogOut className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span className="min-w-0 leading-snug">
+                      {loggingOutAll
+                        ? isTe
+                          ? 'సైన్ అవుట్ అవుతోంది...'
+                          : 'Signing out...'
+                        : isTe
+                          ? 'అన్ని పరికరాల నుండి లాగ్ అవుట్'
+                          : 'Log out from all devices'}
+                    </span>
                   </button>
                 </div>
               </div>
 
               <div className="mt-3 divide-y divide-slate-100 text-xs dark:divide-slate-800">
                 {sessions.length === 0 ? (
-                  <p className="py-3 text-slate-500">Current browser session active.</p>
+                  <p className="py-3 text-slate-500">
+                    {isTe ? 'ప్రస్తుత బ్రౌజర్ సెషన్ యాక్టివ్‌గా ఉంది.' : 'Current browser session active.'}
+                  </p>
                 ) : (
-                  sessions.map((s) => (
-                    <div key={s.id} className="flex items-start justify-between gap-3 py-3">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <Smartphone className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                          <p className="truncate font-medium text-slate-900 dark:text-white">
-                            {s.userAgent || 'Web Browser'}
-                          </p>
+                  sessions.map((s) => {
+                    const summary = parseUserAgentSummary(s.userAgent);
+                    const uaExpanded = Boolean(expandedSessionIds[s.id]);
+                    const DeviceIcon = summary.isMobile ? Smartphone : Monitor;
+                    return (
+                      <div key={s.id} className="min-w-0 py-3">
+                        <div className="flex min-w-0 items-start justify-between gap-2.5">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex min-w-0 items-center gap-2">
+                              <DeviceIcon className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
+                              <p className="min-w-0 truncate text-sm font-medium text-slate-900 dark:text-white">
+                                {summary.deviceLabel}
+                              </p>
+                            </div>
+                            <p className="mt-0.5 break-words text-xs text-slate-500 dark:text-slate-400">
+                              {isTe ? 'చివరి యాక్టివ్' : 'Last active'}: {formatDateIN(s.lastSeenAt)}
+                              {s.ipAddress ? ` · ${s.ipAddress}` : ''}
+                            </p>
+                            {summary.rawUserAgent && summary.rawUserAgent !== summary.deviceLabel && (
+                              <div className="mt-1.5 min-w-0">
+                                <button
+                                  type="button"
+                                  aria-expanded={uaExpanded}
+                                  onClick={() =>
+                                    setExpandedSessionIds((prev) => ({
+                                      ...prev,
+                                      [s.id]: !prev[s.id],
+                                    }))
+                                  }
+                                  className="inline-flex min-h-[28px] max-w-full min-w-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-700 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                                >
+                                  <span className="min-w-0 truncate">
+                                    {uaExpanded
+                                      ? isTe
+                                        ? 'వివరాలు దాచు'
+                                        : 'Hide browser details'
+                                      : summary.rawUserAgent}
+                                  </span>
+                                  <ChevronDown
+                                    className={`h-3 w-3 shrink-0 transition-transform ${uaExpanded ? 'rotate-180' : ''}`}
+                                    aria-hidden="true"
+                                  />
+                                </button>
+                                {uaExpanded && (
+                                  <p className="mt-1 break-all rounded-lg border border-slate-200/80 bg-slate-50 px-2.5 py-1.5 font-mono text-[11px] leading-relaxed text-slate-600 dark:border-slate-800 dark:bg-slate-950/70 dark:text-slate-300">
+                                    {summary.rawUserAgent}
+                                  </p>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                          {s.isCurrent ? (
+                            <span className="inline-flex shrink-0 items-center rounded-full bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                              {isTe ? 'ప్రస్తుత పరికరం' : 'Current device'}
+                            </span>
+                          ) : (
+                            <span className="inline-flex shrink-0 items-center rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-600 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300">
+                              {isTe ? 'యాక్టివ్' : 'Active'}
+                            </span>
+                          )}
                         </div>
-                        <p className="mt-0.5 text-slate-500 dark:text-slate-400">
-                          Last active: {formatDateIN(s.lastSeenAt)}
-                          {s.ipAddress ? ` · ${s.ipAddress}` : ''}
-                        </p>
                       </div>
-                      {s.isCurrent ? (
-                        <span className="shrink-0 font-semibold text-emerald-700 dark:text-emerald-400">
-                          Current device
-                        </span>
-                      ) : (
-                        <span className="shrink-0 text-slate-500 dark:text-slate-400">Active</span>
-                      )}
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
             </div>
 
-            <div className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+            <div className="min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white p-4 sm:p-6 dark:border-slate-800 dark:bg-slate-900">
               <h2 className="border-b border-slate-200 pb-3 font-display text-base font-semibold dark:border-slate-800">
                 Recent Account Security Activity
               </h2>
@@ -1087,7 +1202,7 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
             </div>
 
             {/* Danger Zone: OTP-Verified Account Deletion for Owners & Tenants */}
-            <div className="rounded-xl border border-red-200 bg-red-50/40 p-6 dark:border-red-900/60 dark:bg-red-950/20">
+            <div className="min-w-0 overflow-hidden rounded-xl border border-red-200 bg-red-50/40 p-4 sm:p-6 dark:border-red-900/60 dark:bg-red-950/20">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <div className="flex items-center gap-2 text-red-700 dark:text-red-400">

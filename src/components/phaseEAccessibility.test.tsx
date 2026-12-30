@@ -6,7 +6,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { AuthContext, type AuthContextValue } from '../context/AuthContext.tsx';
 import { LanguageProvider } from '../context/LanguageContext.tsx';
 import { ToastProvider } from '../context/ToastContext.tsx';
-import { AccountSettingsPanel } from './account/AccountSettingsPanel.tsx';
+import { AccountSettingsPanel, parseUserAgentSummary } from './account/AccountSettingsPanel.tsx';
 import { AboutPgMantraContent } from './about/AboutPgMantraContent.tsx';
 import { DashboardLayout, getVisibleMoreMenuItems, MORE_MENU_ITEMS } from './layout/DashboardLayout.tsx';
 import { PLATFORM_ADMIN_NAV_ITEMS } from './platform/PlatformAdminLayout.tsx';
@@ -2509,6 +2509,145 @@ test('Redesigned Residents screen renders container-query cards, highest-due ord
         await Promise.resolve();
       });
       assert.ok(container.textContent.includes('No matches'));
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('Active Devices & Sessions card uses readable UA labels, expandable raw UA, min-w-0 overflow-hidden, and responsive action buttons', async () => {
+  assert.equal(
+    parseUserAgentSummary(
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+    ).deviceLabel,
+    'Chrome on Windows'
+  );
+  assert.equal(
+    parseUserAgentSummary(
+      'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36'
+    ).deviceLabel,
+    'Chrome Mobile on Android'
+  );
+  assert.equal(
+    parseUserAgentSummary(
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1'
+    ).deviceLabel,
+    'Safari Mobile on iPhone'
+  );
+  assert.equal(parseUserAgentSummary('').deviceLabel, 'Web Browser');
+
+  const originalFetch = globalThis.fetch;
+  const mobileUa =
+    'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+  const desktopUa =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        profile: {
+          id: 2,
+          name: 'Owner A',
+          email: 'owner@example.com',
+          phone: '9876543210',
+          photoUrl: null,
+          role: 'OWNER',
+          emailVerified: true,
+          lastLoginAt: null,
+          notificationPrefs: { hostelNotices: true, rentReminders: true, complaintUpdates: true },
+          rentReminderConsent: { email: true, whatsapp: true },
+          pendingEmail: null,
+          pendingPhone: null,
+          hasPassword: true,
+        },
+        sessions: [
+          {
+            id: 101,
+            sessionId: 'sess-current',
+            userAgent: mobileUa,
+            ipAddress: '103.21.44.10',
+            createdAt: '2026-12-28T10:00:00.000Z',
+            lastSeenAt: '2026-12-30T10:00:00.000Z',
+            isCurrent: true,
+          },
+          {
+            id: 102,
+            sessionId: 'sess-other',
+            userAgent: desktopUa,
+            ipAddress: '49.37.12.88',
+            createdAt: '2026-12-27T09:00:00.000Z',
+            lastSeenAt: '2026-12-29T18:30:00.000Z',
+            isCurrent: false,
+          },
+        ],
+        securityLogs: [],
+        authPolicy: {
+          emailVerificationEnabled: true,
+          smsOtpEnabled: false,
+          passwordResetEmailEnabled: true,
+          forgotPasswordMessage: '',
+        },
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } }
+    )) as typeof fetch;
+
+  try {
+    await withMountedDom(async ({ container, clickEl, createTrackedRoot }) => {
+      const root = createTrackedRoot(container);
+      await act(async () => {
+        root.render(
+          <LanguageProvider>
+            <ToastProvider>
+              <AuthContext.Provider value={makeAuthValue('OWNER')}>
+                <AccountSettingsPanel initialSection="security" />
+              </AuthContext.Provider>
+            </ToastProvider>
+          </LanguageProvider>
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const rootDiv = container.getElementsByTagName('div')[0];
+      assert.ok((rootDiv?.getAttribute('class') || '').includes('overflow-x-clip'));
+
+      assert.ok(container.textContent.includes('Chrome Mobile on Android'));
+      assert.ok(container.textContent.includes('Chrome on Windows'));
+      assert.ok(container.textContent.includes('Current device'));
+      assert.ok(container.textContent.includes('Active'));
+      assert.ok(container.textContent.includes('103.21.44.10'));
+
+      const card = container
+        .getElementsByTagName('div')
+        .find(
+          (div) =>
+            div.textContent.includes('Active Devices & Sessions') &&
+            (div.getAttribute('class') || '').includes('min-w-0') &&
+            (div.getAttribute('class') || '').includes('overflow-hidden')
+        );
+      assert.ok(card, 'Active Devices & Sessions card enforces min-w-0 overflow-hidden');
+
+      const otherDevicesBtn = card
+        .getElementsByTagName('button')
+        .find((b) => b.textContent.includes('Log out from other devices'));
+      const allDevicesBtn = card
+        .getElementsByTagName('button')
+        .find((b) => b.textContent.includes('Log out from all devices'));
+      assert.ok(otherDevicesBtn && allDevicesBtn);
+      assert.ok((otherDevicesBtn.getAttribute('class') || '').includes('min-w-0'));
+      assert.ok((allDevicesBtn.getAttribute('class') || '').includes('min-w-0'));
+
+      const uaToggle = card
+        .getElementsByTagName('button')
+        .find((b) => b.getAttribute('aria-expanded') === 'false' && b.textContent.includes('Chrome/131.0.0.0 Mobile'));
+      assert.ok(uaToggle, 'Collapsed raw UA trigger renders cleanly with aria-expanded=false');
+      await clickEl(uaToggle);
+      assert.equal(uaToggle.getAttribute('aria-expanded'), 'true');
+      assert.ok(card.textContent.includes('Hide browser details'));
+      const expandedRawUa = card
+        .getElementsByTagName('p')
+        .find((p) => (p.getAttribute('class') || '').includes('break-all') && p.textContent === mobileUa);
+      assert.ok(expandedRawUa, 'Full raw User-Agent renders inside break-all details box when expanded');
     });
   } finally {
     globalThis.fetch = originalFetch;
