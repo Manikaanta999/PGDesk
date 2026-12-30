@@ -661,7 +661,7 @@ export function VisualBedMapSection({
           <button
             type="button"
             onClick={onOpenAddFloor}
-            className="inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-full border border-dashed border-emerald-600/70 bg-emerald-50 px-3.5 py-1.5 text-xs font-semibold text-[#065F46] hover:bg-emerald-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 sm:min-h-[38px] dark:border-emerald-400/60 dark:bg-emerald-950/50 dark:text-emerald-200"
+            className="inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-full border border-dashed border-emerald-600/70 bg-emerald-50 px-3.5 py-1.5 text-xs font-semibold text-[#065F46] hover:bg-emerald-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 sm:min-h-[38px] dark:border-emerald-400/60 dark:bg-emerald-950/50 dark:text-emerald-200 dark:hover:bg-emerald-950/80"
           >
             {copy.addFloor}
           </button>
@@ -693,7 +693,7 @@ export function VisualBedMapSection({
                   className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 sm:min-h-[36px] ${
                     active
                       ? 'border-slate-900 bg-slate-900 text-white dark:border-emerald-400 dark:bg-emerald-500/25 dark:text-emerald-100'
-                      : 'border-slate-300 bg-white text-slate-900 hover:bg-slate-100 dark:border-white/20 dark:bg-[#10202C] dark:text-slate-100'
+                      : 'border-slate-300 bg-white text-slate-900 hover:bg-slate-100 dark:border-white/20 dark:bg-[#10202C] dark:text-slate-100 dark:hover:bg-[#162C3C]'
                   }`}
                 >
                   <Icon className="h-3.5 w-3.5 shrink-0 opacity-85" aria-hidden="true" />
@@ -997,7 +997,7 @@ export function VisualBedMapSection({
         <button
           type="button"
           onClick={onOpenAddFloor}
-          className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:border-white/20 dark:bg-[#0E1B24] dark:text-slate-100"
+          className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:border-white/20 dark:bg-[#0E1B24] dark:text-slate-100 dark:hover:bg-slate-800"
         >
           <Layers className="h-4 w-4" aria-hidden="true" />
           <span>{copy.addFloor}</span>

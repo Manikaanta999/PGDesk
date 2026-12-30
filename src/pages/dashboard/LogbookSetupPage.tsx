@@ -3,9 +3,11 @@ import Papa from 'papaparse';
 import { Link, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
+  BedDouble,
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   Clock,
   FileSpreadsheet,
@@ -16,9 +18,11 @@ import {
   RotateCcw,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   Trash2,
 } from 'lucide-react';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
+import { BedPickerModal } from '../../components/properties/BedPickerModal';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { ErrorRetryCard } from '../../components/ui/ErrorRetryCard';
 import { Select } from '../../components/ui/Select';
@@ -28,9 +32,12 @@ import { ApiError, apiFetch } from '../../lib/api';
 import { formatDateIN, formatINR } from '../../lib/format';
 import {
   applyPaymentStatusChange,
+  findNextFreeBed,
   getLogbookCopy,
   inferPaymentStatus,
+  resolveSetupBedRent,
   type PaymentStatusChoice,
+  type SetupBedInfo,
 } from '../../lib/logbookCopy';
 
 interface TenantDraft {
@@ -56,14 +63,7 @@ interface PaymentDraft {
   reference: string;
 }
 
-interface SetupBed {
-  id: number;
-  floorNumber: number;
-  floorName: string;
-  roomNumber: string;
-  bedLabel: string;
-  status: 'VACANT' | 'OCCUPIED' | 'RESERVED' | 'MAINTENANCE';
-}
+type SetupBed = SetupBedInfo;
 
 interface SetupIssue {
   rowType: 'tenant' | 'payment' | 'setup';
@@ -183,6 +183,7 @@ export function LogbookSetupPage() {
   const [csvImportOpen, setCsvImportOpen] = useState(false);
   const [overflowOpen, setOverflowOpen] = useState(false);
   const [startFreshConfirmOpen, setStartFreshConfirmOpen] = useState(false);
+  const [pickerTenantIndex, setPickerTenantIndex] = useState<number | null>(null);
   const overflowMenuRef = useRef<HTMLDivElement | null>(null);
 
   const setupUrl = `/api/properties/${id}/logbook`;
@@ -290,6 +291,85 @@ export function LogbookSetupPage() {
   const toggleDetails = (key: string) => {
     setExpandedDetailsByKey((current) => ({ ...current, [key]: !current[key] }));
   };
+
+  const resolveBedForTenant = useCallback(
+    (tenant: TenantDraft): SetupBed | undefined => {
+      if (!tenant.roomNumber || !tenant.bedLabel) return undefined;
+      const matchingBeds = beds.filter(
+        (bed) => bed.roomNumber === tenant.roomNumber && bed.bedLabel === tenant.bedLabel
+      );
+      return tenant.floorNumber !== ''
+        ? matchingBeds.find((bed) => bed.floorNumber === Number(tenant.floorNumber))
+        : matchingBeds.length === 1
+          ? matchingBeds[0]
+          : undefined;
+    },
+    [beds]
+  );
+
+  const selectedBedIdsByRow = useMemo(
+    () => tenants.map((t) => resolveBedForTenant(t)?.id),
+    [tenants, resolveBedForTenant]
+  );
+
+  const assignedFreeBedsCount = useMemo(() => {
+    const uniqueIds = new Set<number>();
+    selectedBedIdsByRow.forEach((bedId) => {
+      if (bedId !== undefined) uniqueIds.add(bedId);
+    });
+    return uniqueIds.size;
+  }, [selectedBedIdsByRow]);
+
+  const totalAssignableBeds = useMemo(
+    () => beds.filter((b) => b.status === 'VACANT' || b.status === 'RESERVED').length,
+    [beds]
+  );
+
+  const handleAssignBedToRow = (index: number, bed: SetupBed) => {
+    const currentRent = Number(tenants[index]?.monthlyRent) || 0;
+    const defaultRent = resolveSetupBedRent(bed);
+    updateTenant(index, {
+      floorNumber: bed.floorNumber,
+      roomNumber: bed.roomNumber,
+      bedLabel: bed.bedLabel,
+      ...(currentRent <= 0 && defaultRent ? { monthlyRent: defaultRent } : {}),
+    });
+  };
+
+  const handleAddStudentWithNextBed = () => {
+    const usedIds = new Set<number>(
+      selectedBedIdsByRow.filter((v): v is number => v !== undefined)
+    );
+    const nextBed = findNextFreeBed(beds, usedIds);
+    const nextDraft = emptyTenant(nextTenantKey(tenants));
+    if (nextBed) {
+      nextDraft.floorNumber = nextBed.floorNumber;
+      nextDraft.roomNumber = nextBed.roomNumber;
+      nextDraft.bedLabel = nextBed.bedLabel;
+      const defaultRent = resolveSetupBedRent(nextBed);
+      if (defaultRent) {
+        nextDraft.monthlyRent = defaultRent;
+      }
+    }
+    setTenants((current) => [...current, nextDraft]);
+    resetReview();
+  };
+
+  const buildTakenBedMapExcludingRow = useCallback(
+    (excludeIndex: number): Map<number, string> => {
+      const taken = new Map<number, string>();
+      tenants.forEach((t, idx) => {
+        if (idx === excludeIndex) return;
+        const bedId = selectedBedIdsByRow[idx];
+        if (bedId !== undefined && !taken.has(bedId)) {
+          const label = t.name.trim() || copy.studentCardTitle(idx);
+          taken.set(bedId, label);
+        }
+      });
+      return taken;
+    },
+    [tenants, selectedBedIdsByRow, copy]
+  );
 
   const handleTenantCsv = async (file?: File) => {
     if (!file) return;
@@ -404,6 +484,34 @@ export function LogbookSetupPage() {
   };
 
   const validateSetup = async () => {
+    if (!existingData?.totalRecords) {
+      const seenBedIds = new Map<number, number>();
+      const dupIssues: SetupIssue[] = [];
+      selectedBedIdsByRow.forEach((bedId, rowIdx) => {
+        if (bedId === undefined) return;
+        const prevRow = seenBedIds.get(bedId);
+        if (prevRow !== undefined) {
+          dupIssues.push({
+            rowType: 'tenant',
+            rowIndex: rowIdx + 1,
+            field: 'bedLabel',
+            message: `${copy.duplicateBedWarning} (${copy.studentCardTitle(prevRow)})`,
+          });
+        } else {
+          seenBedIds.set(bedId, rowIdx);
+        }
+      });
+      if (dupIssues.length > 0) {
+        setReview({
+          issues: dupIssues,
+          summary: { tenants: tenants.length, occupiedBeds: 0, outstandingRent: 0, historicalPayments: 0 },
+        });
+        setConfirmed(false);
+        showToast(copy.duplicateBedWarning, 'error');
+        return;
+      }
+    }
+
     setBusy(true);
     try {
       const result = await apiFetch<Review>(`${setupUrl}/preview`, {
@@ -480,6 +588,7 @@ export function LogbookSetupPage() {
     if (status === 'RESERVED') return copy.bedReserved;
     return copy.bedFix;
   };
+  void bedStatusLabel;
 
   const studentOptions = useMemo(
     () =>
@@ -675,15 +784,19 @@ export function LogbookSetupPage() {
                 <section className="space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
-                      <h2 className="text-base font-semibold text-slate-900 dark:text-white">{copy.studentsHeading}</h2>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="text-base font-semibold text-slate-900 dark:text-white">{copy.studentsHeading}</h2>
+                        {totalAssignableBeds > 0 && (
+                          <span className="inline-flex items-center rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[#065F46] dark:text-emerald-300">
+                            {copy.assignedProgress(assignedFreeBedsCount, totalAssignableBeds)}
+                          </span>
+                        )}
+                      </div>
                       <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">{copy.studentsSubheading}</p>
                     </div>
                     <button
                       type="button"
-                      onClick={() => {
-                        setTenants((current) => [...current, emptyTenant(nextTenantKey(current))]);
-                        resetReview();
-                      }}
+                      onClick={handleAddStudentWithNextBed}
                       className="inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-lg bg-[#065F46] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] dark:bg-emerald-600 dark:hover:bg-emerald-500"
                     >
                       <Plus className="h-4 w-4" />
@@ -692,15 +805,13 @@ export function LogbookSetupPage() {
                   </div>
 
                   {tenants.map((tenant, index) => {
-                    const matchingBeds = beds.filter(
-                      (bed) => bed.roomNumber === tenant.roomNumber && bed.bedLabel === tenant.bedLabel
-                    );
-                    const selectedBed =
-                      tenant.floorNumber !== ''
-                        ? matchingBeds.find((bed) => bed.floorNumber === Number(tenant.floorNumber))
-                        : matchingBeds.length === 1
-                          ? matchingBeds[0]
-                          : undefined;
+                    const selectedBed = resolveBedForTenant(tenant);
+                    const takenByOtherMap = buildTakenBedMapExcludingRow(index);
+                    const duplicateAssignedBy =
+                      selectedBed ? takenByOtherMap.get(selectedBed.id) : undefined;
+                    const quickNextBed = !selectedBed
+                      ? findNextFreeBed(beds, new Set(takenByOtherMap.keys()))
+                      : null;
                     const detailsOpen = Boolean(expandedDetailsByKey[tenant.key]);
                     const rentNumber = Number(tenant.monthlyRent) || 0;
                     const pendingNumber = Number(tenant.openingBalance) || 0;
@@ -768,32 +879,52 @@ export function LogbookSetupPage() {
                             />
                           </label>
 
-                          <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                            {copy.roomBedLabel}
-                            <Select
-                              value={selectedBed?.id ?? ''}
-                              onChange={(event) => {
-                                const bed = beds.find((item) => item.id === Number(event.target.value));
-                                updateTenant(index, {
-                                  floorNumber: bed?.floorNumber ?? '',
-                                  roomNumber: bed?.roomNumber || '',
-                                  bedLabel: bed?.bedLabel || '',
-                                });
-                              }}
-                              className="mt-1 min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 dark:border-white/15 dark:bg-slate-950/70 dark:text-white"
-                            >
-                              <option value="">{copy.selectBedPlaceholder}</option>
-                              {beds.map((bed) => (
-                                <option
-                                  key={bed.id}
-                                  value={bed.id}
-                                  disabled={bed.status === 'OCCUPIED' || bed.status === 'MAINTENANCE'}
+                          <div>
+                            <span className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                              {copy.roomBedLabel}
+                            </span>
+                            <div className="mt-1 flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setPickerTenantIndex(index)}
+                                aria-label={`${copy.roomBedLabel} — ${copy.studentCardTitle(index)}`}
+                                className={`flex min-h-11 min-w-0 flex-1 items-center justify-between gap-2 rounded-lg border px-3 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                                  duplicateAssignedBy
+                                    ? 'border-rose-400 bg-rose-50/70 text-rose-900 dark:border-rose-500/60 dark:bg-rose-950/30 dark:text-rose-200'
+                                    : selectedBed
+                                      ? 'border-emerald-500/45 bg-emerald-500/8 text-slate-900 dark:border-emerald-400/40 dark:bg-emerald-950/25 dark:text-white'
+                                      : 'border-slate-300 bg-white text-slate-500 hover:border-emerald-500/50 dark:border-white/15 dark:bg-slate-950/70 dark:text-slate-400'
+                                }`}
+                              >
+                                <span className="flex min-w-0 items-center gap-2 truncate">
+                                  <BedDouble className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                                  <span className="truncate font-medium">
+                                    {selectedBed
+                                      ? `${selectedBed.floorName} · Room ${selectedBed.roomNumber} · ${selectedBed.bedLabel}`
+                                      : copy.selectBedPlaceholder}
+                                  </span>
+                                </span>
+                                <ChevronRight className="h-4 w-4 shrink-0 opacity-70" aria-hidden="true" />
+                              </button>
+
+                              {quickNextBed && (
+                                <button
+                                  type="button"
+                                  title={copy.nextFreeBed}
+                                  onClick={() => handleAssignBedToRow(index, quickNextBed)}
+                                  className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 text-xs font-semibold text-[#065F46] hover:bg-emerald-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:text-emerald-300"
                                 >
-                                  {bed.floorName} · Room {bed.roomNumber} · {bed.bedLabel} ({bedStatusLabel(bed.status)})
-                                </option>
-                              ))}
-                            </Select>
-                          </label>
+                                  <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                                  <span className="hidden sm:inline">{copy.nextFreeBed}</span>
+                                </button>
+                              )}
+                            </div>
+                            {duplicateAssignedBy && (
+                              <p className="mt-1 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                                {copy.duplicateBedWarning} ({duplicateAssignedBy})
+                              </p>
+                            )}
+                          </div>
 
                           <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
                             {copy.monthlyRentLabel}
@@ -1284,6 +1415,22 @@ export function LogbookSetupPage() {
           loading={busy}
           onConfirm={() => void activateEmptyHostel()}
           onCancel={() => setStartFreshConfirmOpen(false)}
+        />
+
+        <BedPickerModal
+          open={pickerTenantIndex !== null}
+          beds={beds}
+          selectedBedId={pickerTenantIndex !== null ? selectedBedIdsByRow[pickerTenantIndex] : undefined}
+          takenBedToStudentLabel={
+            pickerTenantIndex !== null ? buildTakenBedMapExcludingRow(pickerTenantIndex) : new Map()
+          }
+          copy={copy}
+          onSelectBed={(bed) => {
+            if (pickerTenantIndex !== null) {
+              handleAssignBedToRow(pickerTenantIndex, bed);
+            }
+          }}
+          onClose={() => setPickerTenantIndex(null)}
         />
       </div>
     </DashboardLayout>

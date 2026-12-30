@@ -2,6 +2,35 @@ import type { LanguageCode } from './i18n';
 
 export type PaymentStatusChoice = 'PAID' | 'PENDING' | 'PARTIAL';
 
+export interface SetupBedInfo {
+  id: number;
+  floorNumber: number;
+  floorName: string;
+  roomNumber: string;
+  roomType?: 'SINGLE' | 'DOUBLE' | 'TRIPLE' | 'DORM';
+  isAc?: boolean;
+  rentPerBed?: number;
+  monthlyRentOverride?: number | null;
+  bedLabel: string;
+  status: 'VACANT' | 'OCCUPIED' | 'RESERVED' | 'MAINTENANCE';
+}
+
+export interface BedPickerRoomGroup {
+  roomNumber: string;
+  roomType?: 'SINGLE' | 'DOUBLE' | 'TRIPLE' | 'DORM';
+  isAc?: boolean;
+  rentPerBed?: number;
+  freeCount: number;
+  beds: SetupBedInfo[];
+}
+
+export interface BedPickerFloorGroup {
+  floorNumber: number;
+  floorName: string;
+  freeCount: number;
+  rooms: BedPickerRoomGroup[];
+}
+
 export interface LogbookCopy {
   pageTitle: string;
   loadingTitle: string;
@@ -22,6 +51,7 @@ export interface LogbookCopy {
   studentsHeading: string;
   studentsSubheading: string;
   addStudent: string;
+  assignedProgress: (assigned: number, totalFree: number) => string;
   studentCardTitle: (index: number) => string;
   removeStudentAria: (index: number) => string;
   studentKeyLabel: string;
@@ -31,6 +61,16 @@ export interface LogbookCopy {
   phonePlaceholder: string;
   roomBedLabel: string;
   selectBedPlaceholder: string;
+  nextFreeBed: string;
+  allBedsUsedHint: string;
+  duplicateBedWarning: string;
+  bedPickerTitle: string;
+  bedPickerSearch: string;
+  bedPickerAllFloors: string;
+  bedPickerNoMatch: string;
+  bedPickerFreeCount: (count: number) => string;
+  bedPickerTakenByRow: (studentLabel: string) => string;
+  bedPickerCloseAria: string;
   bedFree: string;
   bedOccupied: string;
   bedReserved: string;
@@ -120,6 +160,7 @@ const EN_COPY: LogbookCopy = {
   studentsHeading: 'Current students',
   studentsSubheading: 'Add the students already staying in your hostel, then tap whether this month is Paid, Pending, or Partial.',
   addStudent: 'Add student',
+  assignedProgress: (assigned, totalFree) => `${assigned} / ${totalFree} beds assigned`,
   studentCardTitle: (index) => `Student ${index + 1}`,
   removeStudentAria: (index) => `Remove student ${index + 1}`,
   studentKeyLabel: 'Student ID (for CSV)',
@@ -128,7 +169,17 @@ const EN_COPY: LogbookCopy = {
   phoneLabel: 'Phone',
   phonePlaceholder: '10-digit mobile',
   roomBedLabel: 'Room & Bed',
-  selectBedPlaceholder: 'Choose room & bed',
+  selectBedPlaceholder: 'Tap to choose Room & Bed',
+  nextFreeBed: 'Next free bed',
+  allBedsUsedHint: 'All available free beds have already been assigned.',
+  duplicateBedWarning: 'This bed is already picked for another student above. Choose a different bed.',
+  bedPickerTitle: 'Choose Room & Bed',
+  bedPickerSearch: 'Search room # (e.g. 101)...',
+  bedPickerAllFloors: 'All floors',
+  bedPickerNoMatch: 'No rooms match that room number.',
+  bedPickerFreeCount: (count) => `${count} free`,
+  bedPickerTakenByRow: (studentLabel) => `Used by ${studentLabel}`,
+  bedPickerCloseAria: 'Close room and bed picker',
   bedFree: 'Free',
   bedOccupied: 'Occupied',
   bedReserved: 'Reserved',
@@ -222,6 +273,7 @@ const TE_COPY: LogbookCopy = {
   studentsHeading: 'ప్రస్తుత విద్యార్థులు',
   studentsSubheading: 'ఉంటున్న విద్యార్థులను చేర్చి, ఈ నెల అద్దె చెల్లించారా / బాకీ ఉందా / సగం చెల్లించారా ఎంచుకోండి.',
   addStudent: 'విద్యార్థిని చేర్చు',
+  assignedProgress: (assigned, totalFree) => `${assigned} / ${totalFree} బెడ్లు కేటాయించారు`,
   studentCardTitle: (index) => `విద్యార్థి ${index + 1}`,
   removeStudentAria: (index) => `విద్యార్థి ${index + 1}ను తొలగించు`,
   studentKeyLabel: 'విద్యార్థి ID (CSV)',
@@ -230,7 +282,17 @@ const TE_COPY: LogbookCopy = {
   phoneLabel: 'ఫోన్',
   phonePlaceholder: '10 అంకెల నంబర్',
   roomBedLabel: 'గది & బెడ్',
-  selectBedPlaceholder: 'గది & బెడ్ ఎంచుకోండి',
+  selectBedPlaceholder: 'గది & బెడ్ ఎంచుకోవడానికి నొక్కండి',
+  nextFreeBed: 'తదుపరి ఖాళీ బెడ్',
+  allBedsUsedHint: 'అందుబాటులో ఉన్న అన్ని ఖాళీ బెడ్లు కేటాయించబడ్డాయి.',
+  duplicateBedWarning: 'ఈ బెడ్ ఇప్పటికే వేరే విద్యార్థికి ఎంచుకున్నారు. దయచేసి వేరే బెడ్ ఎంచుకోండి.',
+  bedPickerTitle: 'గది & బెడ్ ఎంచుకోండి',
+  bedPickerSearch: 'గది నంబర్ వెతకండి (ఉదా. 101)...',
+  bedPickerAllFloors: 'అన్ని ఫ్లోర్లు',
+  bedPickerNoMatch: 'ఆ గది నంబర్‌తో గదులు లేవు.',
+  bedPickerFreeCount: (count) => `${count} ఖాళీ`,
+  bedPickerTakenByRow: (studentLabel) => `${studentLabel} కు ఎంచుకున్నారు`,
+  bedPickerCloseAria: 'గది & బెడ్ పికర్ మూసివేయి',
   bedFree: 'ఖాళీ',
   bedOccupied: 'నిండింది',
   bedReserved: 'రిజర్వ్',
@@ -345,11 +407,97 @@ export function applyPaymentStatusChange(params: {
     };
   }
 
-  // PARTIAL: keep positive balance if it's already partial (< rent or custom when rent unset); otherwise clear so owner types remaining balance
   const keepBalance = balance > 0 && (rent <= 0 || balance < rent);
   return {
     paymentStatus: 'PARTIAL',
     openingBalance: keepBalance ? balance : '',
     dueDate: currentDueDate || todayIso,
   };
+}
+
+export function isSetupBedAvailable(bed: SetupBedInfo, takenBedIds?: ReadonlySet<number>): boolean {
+  if (bed.status === 'OCCUPIED' || bed.status === 'MAINTENANCE') return false;
+  if (takenBedIds?.has(bed.id)) return false;
+  return true;
+}
+
+export function resolveSetupBedRent(bed: SetupBedInfo): number | undefined {
+  if (typeof bed.monthlyRentOverride === 'number' && bed.monthlyRentOverride >= 1000) {
+    return bed.monthlyRentOverride;
+  }
+  if (typeof bed.rentPerBed === 'number' && bed.rentPerBed >= 1000) {
+    return bed.rentPerBed;
+  }
+  return undefined;
+}
+
+function compareNatural(a: string, b: string): number {
+  return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+}
+
+export function groupBedsForPicker(
+  beds: readonly SetupBedInfo[],
+  takenBedIds?: ReadonlySet<number>
+): BedPickerFloorGroup[] {
+  const floorMap = new Map<number, { floorName: string; roomMap: Map<string, SetupBedInfo[]> }>();
+
+  for (const bed of beds) {
+    let floorEntry = floorMap.get(bed.floorNumber);
+    if (!floorEntry) {
+      floorEntry = { floorName: bed.floorName, roomMap: new Map() };
+      floorMap.set(bed.floorNumber, floorEntry);
+    }
+    const existing = floorEntry.roomMap.get(bed.roomNumber);
+    if (existing) existing.push(bed);
+    else floorEntry.roomMap.set(bed.roomNumber, [bed]);
+  }
+
+  return Array.from(floorMap.entries())
+    .sort(([a], [b]) => a - b)
+    .map(([floorNumber, { floorName, roomMap }]) => {
+      const rooms: BedPickerRoomGroup[] = Array.from(roomMap.entries())
+        .sort(([rA], [rB]) => compareNatural(rA, rB))
+        .map(([roomNumber, roomBeds]) => {
+          const sortedBeds = [...roomBeds].sort((bA, bB) => compareNatural(bA.bedLabel, bB.bedLabel));
+          const first = sortedBeds[0];
+          const freeCount = sortedBeds.filter((b) => isSetupBedAvailable(b, takenBedIds)).length;
+          return {
+            roomNumber,
+            roomType: first?.roomType,
+            isAc: first?.isAc,
+            rentPerBed: first?.rentPerBed,
+            freeCount,
+            beds: sortedBeds,
+          };
+        });
+      const floorFree = rooms.reduce((sum, r) => sum + r.freeCount, 0);
+      return { floorNumber, floorName, freeCount: floorFree, rooms };
+    });
+}
+
+export function findNextFreeBed(
+  beds: readonly SetupBedInfo[],
+  takenBedIds: ReadonlySet<number>
+): SetupBedInfo | null {
+  const grouped = groupBedsForPicker(beds, takenBedIds);
+  for (const floor of grouped) {
+    for (const room of floor.rooms) {
+      for (const bed of room.beds) {
+        if (isSetupBedAvailable(bed, takenBedIds)) return bed;
+      }
+    }
+  }
+  return null;
+}
+
+export function incrementRoomNumber(previousRoomNumber: string): string {
+  const clean = String(previousRoomNumber || '').trim();
+  if (!clean) return '101';
+  const match = clean.match(/^(.*?)(\d+)$/);
+  if (!match) return `${clean}-2`;
+  const prefix = match[1];
+  const digits = match[2];
+  const nextNum = Number(digits) + 1;
+  const padded = String(nextNum).padStart(digits.length, '0');
+  return `${prefix}${padded}`;
 }

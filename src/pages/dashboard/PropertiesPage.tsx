@@ -39,6 +39,7 @@ import { useLanguage } from '../../context/LanguageContext';
 import { useToast } from '../../context/ToastContext';
 import { apiFetch } from '../../lib/api';
 import { getBedMapCopy } from '../../lib/bedMapCopy';
+import { incrementRoomNumber } from '../../lib/logbookCopy';
 import { extractCoordinatesFromMapUrl } from '../../lib/geoRanking';
 import { computePublicListingReadiness } from '../../lib/propertyMedia';
 import {
@@ -2140,110 +2141,190 @@ export function PropertiesPage() {
         </AccessibleModal>
       )}
 
-      {/* Add Room Modal */}
-      {showAddRoom && (
-        <AccessibleModal
-          open
-          onClose={() => setShowAddRoom(false)}
-          ariaLabel="Add Room and Auto-Create Beds"
-        >
-          <form
-            onSubmit={handleAddRoom}
-            className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900"
+      {/* Add Room Modal with Bed Count Stepper (- / +) & Duplicate Previous Room */}
+      {showAddRoom && (() => {
+        const selectedFloorObj = floors.find((f) => f.id === roomForm.floorId);
+        const fallbackFloorWithRoom = [...floors].reverse().find((f) => f.rooms.length > 0);
+        const previousRoom =
+          selectedFloorObj && selectedFloorObj.rooms.length > 0
+            ? selectedFloorObj.rooms[selectedFloorObj.rooms.length - 1]
+            : fallbackFloorWithRoom
+              ? fallbackFloorWithRoom.rooms[fallbackFloorWithRoom.rooms.length - 1]
+              : undefined;
+        const suggestedNextNumber = previousRoom ? incrementRoomNumber(previousRoom.roomNumber) : '';
+        const previewLabels = Array.from({ length: Math.max(1, Math.min(8, roomForm.bedCount)) }, (_, i) => `B${i + 1}`);
+
+        return (
+          <AccessibleModal
+            open
+            onClose={() => setShowAddRoom(false)}
+            ariaLabel="Add Room and Auto-Create Beds"
           >
-            <h3 className="font-display text-lg font-semibold">Add Room &amp; Auto-Create Beds</h3>
-            <div className="mt-4 grid gap-3 sm:grid-cols-2">
-              <div>
-                <label className="block text-xs font-medium">Floor</label>
-                <Select
-                  value={roomForm.floorId}
-                  onChange={(e) => setRoomForm({ ...roomForm, floorId: Number(e.target.value) })}
-                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+            <form
+              onSubmit={handleAddRoom}
+              className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-xl sm:p-6 dark:border-white/15 dark:bg-[#0D1821]"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
+                  Add Room &amp; Beds
+                </h3>
+                {previousRoom && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setRoomForm((prev) => ({
+                        ...prev,
+                        roomNumber: incrementRoomNumber(previousRoom.roomNumber),
+                        roomType: previousRoom.roomType,
+                        bedCount: Math.max(1, Math.min(8, previousRoom.capacity || previousRoom.beds.length || 2)),
+                        rentPerBed: previousRoom.rentPerBed,
+                        isAc: previousRoom.isAc,
+                        attachedBath: previousRoom.attachedBath,
+                      }))
+                    }
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-xs font-semibold text-[#065F46] hover:bg-emerald-500/20 dark:text-emerald-300"
+                  >
+                    <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Duplicate Room {previousRoom.roomNumber} → {suggestedNextNumber}</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Floor</label>
+                  <Select
+                    value={roomForm.floorId}
+                    onChange={(e) => setRoomForm({ ...roomForm, floorId: Number(e.target.value) })}
+                    className="mt-1 min-h-10 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-white/15 dark:bg-slate-950"
+                  >
+                    {floors.map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.name}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Room Number</label>
+                  <input
+                    required
+                    placeholder="e.g., 101"
+                    value={roomForm.roomNumber}
+                    onChange={(e) => setRoomForm({ ...roomForm, roomNumber: e.target.value })}
+                    className="mt-1 min-h-10 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-white/15 dark:bg-slate-950"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Sharing Type</label>
+                  <Select
+                    value={roomForm.roomType}
+                    onChange={(e) => {
+                      const rt = e.target.value as any;
+                      const count = rt === 'SINGLE' ? 1 : rt === 'DOUBLE' ? 2 : rt === 'TRIPLE' ? 3 : 4;
+                      setRoomForm({ ...roomForm, roomType: rt, bedCount: count });
+                    }}
+                    className="mt-1 min-h-10 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-white/15 dark:bg-slate-950"
+                  >
+                    <option value="SINGLE">Single</option>
+                    <option value="DOUBLE">Double</option>
+                    <option value="TRIPLE">Triple</option>
+                    <option value="DORM">Dorm</option>
+                  </Select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Monthly Rent / Bed (₹)
+                  </label>
+                  <input
+                    type="number"
+                    min={1000}
+                    required
+                    value={roomForm.rentPerBed}
+                    onChange={(e) => setRoomForm({ ...roomForm, rentPerBed: Number(e.target.value) })}
+                    className="mt-1 min-h-10 w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-sm dark:border-white/15 dark:bg-slate-950"
+                  />
+                </div>
+
+                {/* Bed Count Stepper (- / +) */}
+                <div className="sm:col-span-2">
+                  <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 dark:border-white/15 dark:bg-slate-950/70">
+                    <div>
+                      <span className="block text-xs font-semibold text-slate-800 dark:text-slate-200">
+                        Beds in this room
+                      </span>
+                      <span className="font-mono text-[11px] text-emerald-700 dark:text-emerald-300">
+                        Auto-creates: {previewLabels.join(' · ')}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        aria-label="Decrease bed count"
+                        disabled={roomForm.bedCount <= 1}
+                        onClick={() =>
+                          setRoomForm((prev) => ({ ...prev, bedCount: Math.max(1, prev.bedCount - 1) }))
+                        }
+                        className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-slate-300 bg-white text-base font-bold text-slate-800 hover:bg-slate-100 disabled:opacity-40 dark:border-white/20 dark:bg-slate-900 dark:text-white"
+                      >
+                        −
+                      </button>
+                      <span className="w-8 text-center font-mono text-base font-bold tabular-nums text-slate-950 dark:text-white">
+                        {roomForm.bedCount}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="Increase bed count"
+                        disabled={roomForm.bedCount >= 8}
+                        onClick={() =>
+                          setRoomForm((prev) => ({ ...prev, bedCount: Math.min(8, prev.bedCount + 1) }))
+                        }
+                        className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-slate-300 bg-white text-base font-bold text-slate-800 hover:bg-slate-100 disabled:opacity-40 dark:border-white/20 dark:bg-slate-900 dark:text-white"
+                      >
+                        +
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <label className="flex min-h-[40px] items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={roomForm.isAc}
+                    onChange={(e) => setRoomForm({ ...roomForm, isAc: e.target.checked })}
+                    className="h-4 w-4 accent-emerald-600"
+                  />
+                  <span>Air Conditioned (AC)</span>
+                </label>
+                <label className="flex min-h-[40px] items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={roomForm.attachedBath}
+                    onChange={(e) => setRoomForm({ ...roomForm, attachedBath: e.target.checked })}
+                    className="h-4 w-4 accent-emerald-600"
+                  />
+                  <span>Attached Bathroom</span>
+                </label>
+              </div>
+              <div className="mt-6 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowAddRoom(false)}
+                  className="min-h-10 rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium dark:border-white/15"
                 >
-                  {floors.map((f) => (
-                    <option key={f.id} value={f.id}>
-                      {f.name}
-                    </option>
-                  ))}
-                </Select>
-              </div>
-              <div>
-                <label className="block text-xs font-medium">Room Number</label>
-                <input
-                  required
-                  placeholder="e.g., 401"
-                  value={roomForm.roomNumber}
-                  onChange={(e) => setRoomForm({ ...roomForm, roomNumber: e.target.value })}
-                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium">Sharing Type</label>
-                <Select
-                  value={roomForm.roomType}
-                  onChange={(e) => {
-                    const rt = e.target.value as any;
-                    const count = rt === 'SINGLE' ? 1 : rt === 'DOUBLE' ? 2 : rt === 'TRIPLE' ? 3 : 4;
-                    setRoomForm({ ...roomForm, roomType: rt, bedCount: count });
-                  }}
-                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="min-h-10 rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] dark:bg-emerald-600"
                 >
-                  <option value="SINGLE">Single</option>
-                  <option value="DOUBLE">Double</option>
-                  <option value="TRIPLE">Triple</option>
-                  <option value="DORM">Dorm</option>
-                </Select>
+                  Create Room &amp; {roomForm.bedCount} Beds
+                </button>
               </div>
-              <div>
-                <label className="block text-xs font-medium">Room Capacity (Beds)</label>
-                <input
-                  type="number"
-                  required
-                  min={1}
-                  max={8}
-                  value={roomForm.bedCount}
-                  onChange={(e) => setRoomForm({ ...roomForm, bedCount: Number(e.target.value) })}
-                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-mono dark:border-slate-700 dark:bg-slate-950"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium">Monthly Rent / Bed (₹)</label>
-                <input
-                  type="number"
-                  required
-                  value={roomForm.rentPerBed}
-                  onChange={(e) => setRoomForm({ ...roomForm, rentPerBed: Number(e.target.value) })}
-                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
-                />
-              </div>
-              <label className="flex items-center gap-2 text-xs">
-                <input
-                  type="checkbox"
-                  checked={roomForm.isAc}
-                  onChange={(e) => setRoomForm({ ...roomForm, isAc: e.target.checked })}
-                />
-                <span>Air Conditioned (AC)</span>
-              </label>
-              <label className="flex items-center gap-2 text-xs">
-                <input
-                  type="checkbox"
-                  checked={roomForm.attachedBath}
-                  onChange={(e) => setRoomForm({ ...roomForm, attachedBath: e.target.checked })}
-                />
-                <span>Attached Bathroom</span>
-              </label>
-            </div>
-            <div className="mt-6 flex justify-end gap-2">
-              <button type="button" onClick={() => setShowAddRoom(false)} className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium dark:border-slate-700">
-                Cancel
-              </button>
-              <button type="submit" className="rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white">
-                Create Room &amp; {roomForm.bedCount} Beds
-              </button>
-            </div>
-          </form>
-        </AccessibleModal>
-      )}
+            </form>
+          </AccessibleModal>
+        );
+      })()}
 
       {showAddArchivedProp && (
         <AccessibleModal

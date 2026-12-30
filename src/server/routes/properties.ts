@@ -883,6 +883,10 @@ propertiesRouter.get('/:id/logbook', requireAuth, requireRole('OWNER'), async (r
         floorNumber: schema.floors.floorNumber,
         floorName: schema.floors.name,
         roomNumber: schema.rooms.roomNumber,
+        roomType: schema.rooms.roomType,
+        isAc: schema.rooms.isAc,
+        rentPerBed: schema.rooms.rentPerBed,
+        monthlyRentOverride: schema.beds.monthlyRentOverride,
         bedLabel: schema.beds.bedLabel,
         status: schema.beds.status,
       })
