@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   BarChart3,
@@ -187,7 +188,7 @@ export function DashboardLayout({
   }, [location.pathname, location.search]);
 
   useEffect(() => {
-    const onDocClick = (e: MouseEvent) => {
+    const onDocClick = (e: Event) => {
       const target = e.target as Node;
       const inMobile = mobileAccountMenuRef.current?.contains(target);
       const inDesktop = desktopAccountMenuRef.current?.contains(target);
@@ -204,9 +205,11 @@ export function DashboardLayout({
         setDesktopMoreOpen(false);
       }
     };
+    document.addEventListener('pointerdown', onDocClick);
     document.addEventListener('mousedown', onDocClick);
     document.addEventListener('keydown', onKeyDown);
     return () => {
+      document.removeEventListener('pointerdown', onDocClick);
       document.removeEventListener('mousedown', onDocClick);
       document.removeEventListener('keydown', onKeyDown);
     };
@@ -411,7 +414,7 @@ export function DashboardLayout({
 
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col lg:min-h-0">
-        <header className="sticky top-0 z-30 flex flex-col gap-3 border-b border-slate-200/80 bg-white/85 px-3 py-2.5 backdrop-blur-xl sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-6 sm:py-3 dark:border-white/10 dark:bg-[#030712]/88">
+        <header className="sticky top-0 z-30 flex flex-col gap-2.5 border-b border-slate-200/80 bg-white/95 px-3 py-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-6 sm:py-3 md:backdrop-blur-lg dark:border-white/10 dark:bg-[#030712]/95">
           <div className="flex min-w-0 flex-1 items-center justify-between gap-1.5 sm:gap-2">
             <div className="min-w-0 flex-1">
               {breadcrumb && (
@@ -491,7 +494,7 @@ export function DashboardLayout({
                     <Link
                       to="/dashboard/settings?tab=account"
                       onClick={() => setAccountMenuOpen(false)}
-                      className="mt-1 flex min-h-[40px] items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                      className="mt-1 flex min-h-[44px] items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
                     >
                       <Settings className="h-3.5 w-3.5" />
                       <span>Account Settings</span>
@@ -499,7 +502,7 @@ export function DashboardLayout({
                     <Link
                       to="/dashboard/settings?tab=security"
                       onClick={() => setAccountMenuOpen(false)}
-                      className="flex min-h-[40px] items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                      className="flex min-h-[44px] items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
                     >
                       <ShieldCheck className="h-3.5 w-3.5" />
                       <span>Security</span>
@@ -507,7 +510,7 @@ export function DashboardLayout({
                     <Link
                       to="/dashboard/settings?tab=hostel"
                       onClick={() => setAccountMenuOpen(false)}
-                      className="flex min-h-[40px] items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                      className="flex min-h-[44px] items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
                     >
                       <Building2 className="h-3.5 w-3.5" />
                       <span>Hostel Settings</span>
@@ -515,7 +518,7 @@ export function DashboardLayout({
                     <button
                       type="button"
                       onClick={handleLogout}
-                      className="mt-1 flex min-h-[40px] w-full items-center gap-2 rounded-lg border-t border-slate-100 px-3 py-2 text-xs font-medium text-red-600 hover:bg-red-50 dark:border-slate-800 dark:text-red-400 dark:hover:bg-red-950/40"
+                      className="mt-1 flex min-h-[44px] w-full items-center gap-2 rounded-lg border-t border-slate-100 px-3 py-2 text-xs font-medium text-red-600 hover:bg-red-50 dark:border-slate-800 dark:text-red-400 dark:hover:bg-red-950/40"
                     >
                       <LogOut className="h-3.5 w-3.5" />
                       <span>Log Out</span>
@@ -650,27 +653,27 @@ export function DashboardLayout({
 
         <main className="min-w-0 flex-1 p-4 pb-28 sm:p-6 sm:pb-28 lg:p-8 lg:pb-8">
           {organization?.accountTier === 'LISTING_ONLY' && user?.role === 'OWNER' && (
-            <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/8 px-4 py-3 text-sm dark:border-emerald-400/25 dark:bg-[#0B1220]">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-emerald-500/30 bg-emerald-500/8 px-3.5 py-2.5 text-xs sm:px-4 sm:py-3 sm:text-sm dark:border-emerald-400/25 dark:bg-[#0B1220]">
               <div className="min-w-0">
                 <p className="font-display font-bold text-slate-900 dark:text-white">
-                  Listing-Only Mode Active — Your hostel is visible for student leads
+                  Listing-Only Mode Active
                 </p>
-                <p className="text-xs text-slate-600 dark:text-slate-300">
-                  Upgrade to Listing + Software to keep your hostel listing free and unlock the Bed Map, automated WhatsApp Rent Alerts &amp; Digital Receipts (30-Day Free Trial).
+                <p className="hidden text-xs text-slate-600 sm:block dark:text-slate-300">
+                  Upgrade to Listing + Software to unlock Bed Map, automated WhatsApp Rent Alerts &amp; Digital Receipts (30-Day Free Trial).
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <Link
                   to="/dashboard/properties?editPublic=1"
-                  className="pg-btn-secondary min-h-[38px] shrink-0 px-3.5 py-1.5 text-xs"
+                  className="pg-btn-secondary min-h-[44px] shrink-0 px-3.5 py-1.5 text-xs"
                 >
-                  Edit Public Listing &amp; Media
+                  Edit Listing
                 </Link>
                 <Link
                   to="/dashboard/subscription-billing"
-                  className="pg-btn-primary min-h-[38px] shrink-0 px-4 py-1.5 text-xs"
+                  className="pg-btn-primary min-h-[44px] shrink-0 px-4 py-1.5 text-xs"
                 >
-                  Unlock Software + Free Listing
+                  Unlock Software
                 </Link>
               </div>
             </div>
@@ -681,94 +684,100 @@ export function DashboardLayout({
         </main>
       </div>
 
-      {/* Mobile & Tablet More Sheet */}
-      {moreOpen && (
-        <div
-          ref={moreDialogRef}
-          tabIndex={-1}
-          className="fixed inset-0 z-40 flex items-end justify-center md:hidden"
-          role="dialog"
-          aria-modal="true"
-          aria-label="More hostel options"
-        >
-          <div
-            className="fixed inset-0 bg-slate-950/50"
-            onClick={() => setMoreOpen(false)}
-            aria-hidden="true"
-          />
-          <div className="relative z-50 w-full max-w-lg rounded-t-3xl border-t border-slate-200 bg-white pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl dark:border-white/15 dark:bg-[#0B1220]">
-            <div className="flex justify-center pt-2.5">
-              <span className="h-1 w-10 rounded-full bg-slate-300 dark:bg-white/20" aria-hidden="true" />
-            </div>
-            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-white/10">
-              <div>
-                <p className="font-display text-base font-bold text-slate-900 dark:text-white">
-                  {organization?.name || 'Hostel Register'}
-                </p>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {user?.name} · {user?.role === 'OWNER' ? 'Owner' : 'Manager'}
-                </p>
-              </div>
-              <button
-                type="button"
+      {/* Mobile & Tablet More Sheet (portaled to body so fixed layering covers headers cleanly) */}
+      {moreOpen &&
+        (() => {
+          const sheetNode = (
+            <div
+              ref={moreDialogRef}
+              tabIndex={-1}
+              className="fixed inset-0 z-50 flex items-end justify-center md:hidden"
+              role="dialog"
+              aria-modal="true"
+              aria-label="More hostel options"
+            >
+              <div
+                className="fixed inset-0 bg-slate-950/55"
                 onClick={() => setMoreOpen(false)}
-                aria-label="Close more options"
-                className="flex h-11 w-11 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
+                aria-hidden="true"
+              />
+              <div className="pg-modal-panel relative z-50 w-full max-w-lg rounded-t-3xl border-t border-slate-200 bg-white pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl dark:border-white/15 dark:bg-[#0B1220]">
+                <div className="flex justify-center pt-2.5">
+                  <span className="h-1 w-10 rounded-full bg-slate-300 dark:bg-white/20" aria-hidden="true" />
+                </div>
+                <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-white/10">
+                  <div>
+                    <p className="font-display text-base font-bold text-slate-900 dark:text-white">
+                      {organization?.name || 'Hostel Register'}
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      {user?.name} · {user?.role === 'OWNER' ? 'Owner' : 'Manager'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setMoreOpen(false)}
+                    aria-label="Close more options"
+                    className="flex h-11 w-11 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                  >
+                    <X className="h-5 w-5" />
+                  </button>
+                </div>
 
-            <div className="max-h-[68vh] overflow-y-auto px-4 py-3">
-              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                {getVisibleMoreMenuItems(user?.role).map((item) => {
-                  const Icon = item.icon;
-                  const active = isNavItemActive(item.id);
-                  return (
-                    <Link
-                      key={item.id}
-                      to={item.to}
-                      onClick={() => setMoreOpen(false)}
-                      className={`flex min-h-[52px] items-center gap-3 rounded-xl border px-3.5 py-2.5 transition-colors ${
-                        active
-                          ? 'border-[#065F46] bg-emerald-500/10 text-[#065F46] dark:border-emerald-400/50 dark:bg-emerald-500/20 dark:text-emerald-400'
-                          : 'border-slate-200 bg-slate-50/70 text-slate-800 hover:bg-slate-100 dark:border-slate-800 dark:bg-[#050A14] dark:text-slate-200 dark:hover:bg-slate-800'
-                      }`}
+                <div className="max-h-[68dvh] overflow-y-auto overscroll-contain px-4 py-3">
+                  <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                    {getVisibleMoreMenuItems(user?.role).map((item) => {
+                      const Icon = item.icon;
+                      const active = isNavItemActive(item.id);
+                      return (
+                        <Link
+                          key={item.id}
+                          to={item.to}
+                          onClick={() => setMoreOpen(false)}
+                          className={`flex min-h-[52px] items-center gap-3 rounded-xl border px-3.5 py-2.5 transition-colors active:scale-[0.99] ${
+                            active
+                              ? 'border-[#065F46] bg-emerald-500/10 text-[#065F46] dark:border-emerald-400/50 dark:bg-emerald-500/20 dark:text-emerald-400'
+                              : 'border-slate-200 bg-slate-50/70 text-slate-800 hover:bg-slate-100 dark:border-slate-800 dark:bg-[#050A14] dark:text-slate-200 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          <Icon className="h-5 w-5 shrink-0 text-[#065F46] dark:text-emerald-400" />
+                          <div className="min-w-0">
+                            <p className="text-sm font-semibold leading-tight">{item.label}</p>
+                            <p className="truncate text-xs text-slate-500 dark:text-slate-400">{item.sub}</p>
+                          </div>
+                        </Link>
+                      );
+                    })}
+                  </div>
+
+                  <div className="mt-4 space-y-2 border-t border-slate-200 pt-4 dark:border-slate-800">
+                    <button
+                      type="button"
+                      onClick={toggleDarkMode}
+                      className="flex min-h-[48px] w-full items-center justify-between rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:text-slate-200 dark:hover:bg-slate-800"
                     >
-                      <Icon className="h-5 w-5 shrink-0 text-[#065F46] dark:text-emerald-400" />
-                      <div className="min-w-0">
-                        <p className="text-sm font-semibold leading-tight">{item.label}</p>
-                        <p className="truncate text-xs text-slate-500 dark:text-slate-400">{item.sub}</p>
-                      </div>
-                    </Link>
-                  );
-                })}
-              </div>
-
-              <div className="mt-4 space-y-2 border-t border-slate-200 pt-4 dark:border-slate-800">
-                <button
-                  type="button"
-                  onClick={toggleDarkMode}
-                  className="flex min-h-[48px] w-full items-center justify-between rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:text-slate-200 dark:hover:bg-slate-800"
-                >
-                  <span className="flex items-center gap-2.5">
-                    {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-                    <span>{darkMode ? 'Light Appearance' : 'Dark Appearance'}</span>
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleLogout}
-                  className="flex min-h-[48px] w-full items-center gap-2.5 rounded-xl border border-red-200 bg-red-50/60 px-3.5 py-2.5 text-sm font-semibold text-red-700 hover:bg-red-100 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-400"
-                >
-                  <LogOut className="h-4 w-4" />
-                  <span>Log Out</span>
-                </button>
+                      <span className="flex items-center gap-2.5">
+                        {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+                        <span>{darkMode ? 'Light Appearance' : 'Dark Appearance'}</span>
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleLogout}
+                      className="flex min-h-[48px] w-full items-center gap-2.5 rounded-xl border border-red-200 bg-red-50/60 px-3.5 py-2.5 text-sm font-semibold text-red-700 hover:bg-red-100 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-400"
+                    >
+                      <LogOut className="h-4 w-4" />
+                      <span>Log Out</span>
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
-          </div>
-        </div>
-      )}
+          );
+          return typeof document !== 'undefined' && document.body
+            ? createPortal(sheetNode, document.body)
+            : sheetNode;
+        })()}
 
       {/* Floating Pill Dock with Shared Sliding Active Indicator */}
       <nav

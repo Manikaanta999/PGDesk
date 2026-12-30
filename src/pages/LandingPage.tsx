@@ -592,14 +592,14 @@ export function LandingPage() {
                   <form onSubmit={handleStudentSearch} className="mt-5 flex flex-col gap-2 sm:flex-row">
                     <div className="relative min-w-0 flex-1">
                       <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                      <input
-                        type="search"
-                        value={studentQuery}
-                        onChange={(e) => setStudentQuery(e.target.value)}
-                        placeholder={copy.hero.student.searchPlaceholder}
-                        aria-label={copy.hero.student.searchPlaceholder}
-                        className="pg-glass min-h-[48px] w-full rounded-full pl-10 pr-4 text-sm text-slate-900 focus:border-[#065F46] focus:outline-none focus:ring-2 focus:ring-emerald-500/20 dark:text-white"
-                      />
+                        <input
+                          type="search"
+                          value={studentQuery}
+                          onChange={(e) => setStudentQuery(e.target.value)}
+                          placeholder={copy.hero.student.searchPlaceholder}
+                          aria-label={copy.hero.student.searchPlaceholder}
+                          className="pg-glass min-h-[48px] w-full rounded-full pl-10 pr-4 text-base text-slate-900 focus:border-[#065F46] focus:outline-none focus:ring-2 focus:ring-emerald-500/20 md:text-sm dark:text-white"
+                        />
                     </div>
                     <button type="submit" aria-label={copy.hero.student.searchBtn} className="pg-btn-secondary min-h-[48px] shrink-0 rounded-full px-5 py-2 text-sm font-semibold">
                       <Search className="h-4 w-4 text-[#065F46] dark:text-emerald-400" />
@@ -1328,7 +1328,7 @@ export function LandingPage() {
 
       {/* Sticky Mobile Bottom Bar */}
       <div
-        className="fixed inset-x-0 bottom-0 z-40 border-t border-white/75 bg-white/78 px-4 py-2.5 backdrop-blur-xl md:hidden dark:border-white/10 dark:bg-[#050C1A]/85"
+        className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-200/90 bg-white/95 px-4 py-2.5 shadow-[0_-6px_20px_rgba(15,23,42,0.06)] md:hidden dark:border-white/10 dark:bg-[#050C1A]/95"
         style={{ paddingBottom: 'max(0.625rem, env(safe-area-inset-bottom))' }}
       >
         <div className="mx-auto grid max-w-md grid-cols-2 gap-2.5">

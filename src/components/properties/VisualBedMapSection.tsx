@@ -171,7 +171,7 @@ export function VisualBedMapSection({
 
   useEffect(() => {
     if (openRoomMenuId === null && !mobileAddMenuOpen) return;
-    const handleOutside = (e: MouseEvent) => {
+    const handleOutside = (e: Event) => {
       if (
         openRoomMenuId !== null &&
         roomMenuWrapRef.current &&
@@ -193,9 +193,11 @@ export function VisualBedMapSection({
         setMobileAddMenuOpen(false);
       }
     };
+    document.addEventListener('pointerdown', handleOutside);
     document.addEventListener('mousedown', handleOutside);
     document.addEventListener('keydown', handleEsc);
     return () => {
+      document.removeEventListener('pointerdown', handleOutside);
       document.removeEventListener('mousedown', handleOutside);
       document.removeEventListener('keydown', handleEsc);
     };

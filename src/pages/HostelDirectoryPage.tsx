@@ -120,7 +120,7 @@ export function HostelDirectoryPage() {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setFiltersOpen(false);
     };
-    const handleMouseDown = (e: MouseEvent) => {
+    const handleMouseDown = (e: Event) => {
       if (
         filterPopoverRef.current &&
         !filterPopoverRef.current.contains(e.target as Node) &&
@@ -130,9 +130,11 @@ export function HostelDirectoryPage() {
       }
     };
     document.addEventListener('keydown', handleKeyDown);
+    document.addEventListener('pointerdown', handleMouseDown);
     document.addEventListener('mousedown', handleMouseDown);
     return () => {
       document.removeEventListener('keydown', handleKeyDown);
+      document.removeEventListener('pointerdown', handleMouseDown);
       document.removeEventListener('mousedown', handleMouseDown);
     };
   }, [filtersOpen]);
@@ -530,8 +532,8 @@ export function HostelDirectoryPage() {
       </section>
 
       {/* Dedicated Single-Row Sticky Search Bar */}
-      <div className="sticky top-[57px] z-40 border-y border-white/75 bg-white/70 py-2.5 shadow-2xs backdrop-blur-xl transition-shadow dark:border-white/10 dark:bg-[#050C1A]/78">
-        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+      <div className="sticky top-[57px] z-40 border-y border-white/75 bg-white/95 py-2.5 shadow-2xs md:bg-white/80 md:backdrop-blur-lg transition-shadow dark:border-white/10 dark:bg-[#050C1A]/95 dark:md:bg-[#050C1A]/82">
+        <div className="mx-auto max-w-7xl px-3 sm:px-6 lg:px-8">
           <div ref={filterPopoverRef} className="relative flex items-center gap-2">
             {/* Main Search Input */}
             <div className="relative min-w-0 flex-1">
@@ -546,7 +548,7 @@ export function HostelDirectoryPage() {
                     : 'Search college, area or PG…'
                 }
                 aria-label="Search hostels and college areas"
-                className={`h-[42px] w-full rounded-xl border border-slate-200/90 bg-white/95 pl-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 dark:border-slate-800 dark:bg-[#070D19]/95 dark:text-white ${
+                className={`h-11 min-h-[44px] w-full rounded-xl border border-slate-200/90 bg-white pl-9 text-base text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 md:text-sm dark:border-slate-800 dark:bg-[#070D19] dark:text-white ${
                   query.trim().length >= 2 ? 'pr-14' : 'pr-3'
                 }`}
               />

@@ -144,7 +144,7 @@ export function TenantPortalPage() {
   const [contactForm, setContactForm] = useState({ name: '', phone: '' });
 
   useEffect(() => {
-    const onDocClick = (e: MouseEvent) => {
+    const onDocClick = (e: Event) => {
       if (notifRef.current && !notifRef.current.contains(e.target as Node)) {
         setNotifOpen(false);
       }
@@ -158,9 +158,11 @@ export function TenantPortalPage() {
         setAccountMenuOpen(false);
       }
     };
+    document.addEventListener('pointerdown', onDocClick);
     document.addEventListener('mousedown', onDocClick);
     document.addEventListener('keydown', onKeyDown);
     return () => {
+      document.removeEventListener('pointerdown', onDocClick);
       document.removeEventListener('mousedown', onDocClick);
       document.removeEventListener('keydown', onKeyDown);
     };
@@ -310,7 +312,7 @@ export function TenantPortalPage() {
     { id: 'about', label: 'About PGMantra', icon: Info },
   ];
 
-  const inputClass = 'pg-input mt-1 min-h-[44px] w-full text-sm';
+  const inputClass = 'pg-input mt-1 min-h-[44px] w-full text-base md:text-sm';
 
   const renderNoActiveStayCard = (contextLabel: string) => (
     <div className="mx-auto max-w-2xl space-y-5">

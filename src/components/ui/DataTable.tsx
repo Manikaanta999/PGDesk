@@ -74,7 +74,7 @@ export function DataTable<TData>({
             onChange={(e) => handleSearch(e.target.value)}
             placeholder={searchPlaceholder}
             aria-label={searchPlaceholder}
-            className="min-h-[42px] w-full rounded-xl border border-slate-200 bg-slate-50/70 py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:border-emerald-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 dark:border-slate-700/80 dark:bg-[#050A14] dark:text-slate-100 dark:focus:border-emerald-400"
+            className="h-11 min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50/70 py-2 pl-9 pr-3 text-base text-slate-900 placeholder:text-slate-400 transition-colors focus:border-emerald-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 md:text-sm dark:border-slate-700/80 dark:bg-[#050A14] dark:text-slate-100 dark:focus:border-emerald-400"
           />
         </div>
         {toolbarExtra && <div className="flex flex-wrap items-center gap-2">{toolbarExtra}</div>}
@@ -172,7 +172,7 @@ export function DataTable<TData>({
                 onClick={() => table.previousPage()}
                 disabled={!table.getCanPreviousPage()}
                 aria-label="Previous page"
-                className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-slate-200 px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                className="inline-flex min-h-[44px] items-center gap-1 rounded-xl border border-slate-200 px-3.5 py-1.5 font-medium text-slate-700 active:scale-95 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
               >
                 <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
                 Prev
@@ -185,7 +185,7 @@ export function DataTable<TData>({
                 onClick={() => table.nextPage()}
                 disabled={!table.getCanNextPage()}
                 aria-label="Next page"
-                className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-slate-200 px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                className="inline-flex min-h-[44px] items-center gap-1 rounded-xl border border-slate-200 px-3.5 py-1.5 font-medium text-slate-700 active:scale-95 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
               >
                 Next
                 <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />

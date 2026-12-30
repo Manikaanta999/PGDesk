@@ -88,7 +88,7 @@ export function Select({
 
   useEffect(() => {
     if (!open) return;
-    const handlePointerDown = (event: MouseEvent) => {
+    const handlePointerDown = (event: Event) => {
       if (!containerRef.current?.contains(event.target as Node)) setOpen(false);
     };
     const handleEscape = (event: KeyboardEvent) => {
@@ -97,9 +97,11 @@ export function Select({
         triggerRef.current?.focus();
       }
     };
+    document.addEventListener('pointerdown', handlePointerDown);
     document.addEventListener('mousedown', handlePointerDown);
     document.addEventListener('keydown', handleEscape);
     return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
       document.removeEventListener('mousedown', handlePointerDown);
       document.removeEventListener('keydown', handleEscape);
     };
@@ -189,7 +191,7 @@ export function Select({
         disabled={disabled}
         onClick={() => (open ? setOpen(false) : openMenu())}
         onKeyDown={handleTriggerKeyDown}
-        className={`flex min-h-11 w-full items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-3 py-2 text-left text-sm text-slate-900 shadow-2xs transition-colors hover:border-emerald-500/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700/80 dark:bg-[#0B1220] dark:text-slate-100 dark:hover:border-emerald-400/45 dark:focus-visible:text-slate-100 dark:active:text-slate-100 ${className}`}
+        className={`flex min-h-11 w-full items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-3 py-2 text-left text-base text-slate-900 shadow-2xs transition-colors hover:border-emerald-500/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:cursor-not-allowed disabled:opacity-60 md:text-sm dark:border-slate-700/80 dark:bg-[#0B1220] dark:text-slate-100 dark:hover:border-emerald-400/45 dark:focus-visible:text-slate-100 dark:active:text-slate-100 ${className}`}
       >
         <span className="min-w-0 truncate">
           {multiple ? (
@@ -235,7 +237,7 @@ export function Select({
             onFocus={() => setActiveIndex(index)}
             onClick={() => chooseOption(option)}
             onKeyDown={handleOptionKeyDown}
-            className="flex min-h-10 w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-sm text-slate-700 hover:bg-slate-100 focus-visible:bg-slate-100 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 dark:text-slate-200 dark:hover:bg-slate-800/80 dark:hover:text-slate-100 dark:focus-visible:bg-slate-800/80 dark:focus-visible:text-slate-100 dark:active:text-slate-100"
+            className="flex min-h-11 w-full items-center justify-between gap-3 rounded-lg px-3 py-2.5 text-left text-sm text-slate-700 active:bg-slate-100 hover:bg-slate-100 focus-visible:bg-slate-100 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 md:min-h-10 md:py-2 dark:text-slate-200 dark:active:bg-slate-800/80 dark:hover:bg-slate-800/80 dark:hover:text-slate-100 dark:focus-visible:bg-slate-800/80 dark:focus-visible:text-slate-100 dark:active:text-slate-100"
           >
             <span className="truncate">{option.label}</span>
             {selectedValues.includes(option.value) && (

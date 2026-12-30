@@ -1365,7 +1365,7 @@ export function PropertiesPage() {
         >
           <form
             onSubmit={handleSavePropertyEdit}
-            className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900"
+            className="pg-modal-panel max-h-[90dvh] w-full max-w-lg overflow-y-auto overscroll-contain rounded-t-3xl border border-slate-200 bg-white p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-xl sm:rounded-2xl sm:p-6 dark:border-slate-800 dark:bg-slate-900"
           >
             <div className="flex items-center justify-between gap-2 pb-4">
               <div>
@@ -1379,14 +1379,19 @@ export function PropertiesPage() {
                   <Link
                     to={`/pg/${editingProp.slug}`}
                     target="_blank"
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-[#065F46] hover:bg-emerald-50 dark:border-slate-700 dark:text-emerald-300"
+                    className="inline-flex min-h-[44px] items-center gap-1 rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-[#065F46] hover:bg-emerald-50 dark:border-slate-700 dark:text-emerald-300"
                   >
                     <span>Live Page</span>
                     <ExternalLink className="h-3 w-3" />
                   </Link>
                 )}
-                <button type="button" onClick={() => setEditingProp(null)} aria-label="Close edit hostel modal">
-                  <X className="h-4 w-4" />
+                <button
+                  type="button"
+                  onClick={() => setEditingProp(null)}
+                  aria-label="Close edit hostel modal"
+                  className="inline-flex h-11 w-11 min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-white/10"
+                >
+                  <X className="h-5 w-5" />
                 </button>
               </div>
             </div>
@@ -1682,7 +1687,7 @@ export function PropertiesPage() {
                                 manualVacantBeds: val,
                               })
                             }
-                            className={`min-h-[34px] min-w-[40px] rounded-lg border px-2.5 py-1 font-mono text-xs font-bold transition-colors ${
+                            className={`min-h-[44px] min-w-[44px] rounded-xl border px-3 py-1 font-mono text-xs font-bold transition-colors active:scale-95 ${
                               selected
                                 ? 'border-[#065F46] bg-[#065F46] text-white'
                                 : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-white/10 dark:bg-[#0B1220] dark:text-slate-200 dark:hover:bg-white/5'
@@ -1781,7 +1786,7 @@ export function PropertiesPage() {
         >
           <form
             onSubmit={handleSaveRoomEdit}
-            className="pg-modal-panel max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B1220]"
+            className="pg-modal-panel max-h-[90dvh] w-full max-w-md overflow-y-auto overscroll-contain rounded-t-3xl border border-slate-200 bg-white p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-xl sm:rounded-2xl sm:p-6 dark:border-white/10 dark:bg-[#0B1220]"
           >
             <div className="flex items-center justify-between pb-4">
               <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">Edit Room {editingRoom.roomNumber}</h3>
@@ -1789,7 +1794,7 @@ export function PropertiesPage() {
                 type="button"
                 onClick={() => setEditingRoom(null)}
                 aria-label="Close modal"
-                className="inline-flex min-h-10 min-w-10 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-white/10"
+                className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-white/10"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -1875,7 +1880,7 @@ export function PropertiesPage() {
         >
           <form
             onSubmit={handleSaveRoomCapacity}
-            className="pg-modal-panel max-h-[90vh] w-full max-w-sm overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B1220]"
+            className="pg-modal-panel max-h-[90dvh] w-full max-w-sm overflow-y-auto overscroll-contain rounded-t-3xl border border-slate-200 bg-white p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-xl sm:rounded-2xl sm:p-6 dark:border-white/10 dark:bg-[#0B1220]"
           >
             <div className="flex items-center justify-between pb-3">
               <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">Room {capacityRoom.roomNumber} Capacity</h3>
@@ -1883,7 +1888,7 @@ export function PropertiesPage() {
                 type="button"
                 onClick={() => setCapacityRoom(null)}
                 aria-label="Close modal"
-                className="inline-flex min-h-10 min-w-10 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-white/10"
+                className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-white/10"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -1933,7 +1938,7 @@ export function PropertiesPage() {
         >
           <form
             onSubmit={handleCreateProperty}
-            className="pg-modal-panel max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B1220]"
+            className="pg-modal-panel max-h-[90dvh] w-full max-w-lg overflow-y-auto overscroll-contain rounded-t-3xl border border-slate-200 bg-white p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-xl sm:rounded-2xl sm:p-6 dark:border-white/10 dark:bg-[#0B1220]"
           >
             <div className="flex items-center justify-between pb-4">
               <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">Add New Hostel</h3>
@@ -1941,7 +1946,7 @@ export function PropertiesPage() {
                 type="button"
                 onClick={() => setShowAddProp(false)}
                 aria-label="Close modal"
-                className="inline-flex min-h-10 min-w-10 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-white/10"
+                className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-white/10"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -2252,7 +2257,7 @@ export function PropertiesPage() {
         >
           <form
             onSubmit={handleAddFloor}
-            className="pg-modal-panel max-h-[90vh] w-full max-w-sm overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B1220]"
+            className="pg-modal-panel max-h-[90dvh] w-full max-w-sm overflow-y-auto overscroll-contain rounded-t-3xl border border-slate-200 bg-white p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-xl sm:rounded-2xl sm:p-6 dark:border-white/10 dark:bg-[#0B1220]"
           >
             <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">Add Floor</h3>
             {floorConflict && (
@@ -2330,7 +2335,7 @@ export function PropertiesPage() {
           >
             <form
               onSubmit={handleAddRoom}
-              className="pg-modal-panel max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-xl sm:p-6 dark:border-white/10 dark:bg-[#0B1220]"
+              className="pg-modal-panel max-h-[90dvh] w-full max-w-md overflow-y-auto overscroll-contain rounded-t-3xl border border-slate-200 bg-white p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-xl sm:rounded-2xl sm:p-6 dark:border-white/10 dark:bg-[#0B1220]"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
@@ -2523,7 +2528,7 @@ export function PropertiesPage() {
         >
           <form
             onSubmit={(e) => void handleCreateArchivedProperty(e)}
-            className="pg-modal-panel max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B1220]"
+            className="pg-modal-panel max-h-[90dvh] w-full max-w-md overflow-y-auto overscroll-contain rounded-t-3xl border border-slate-200 bg-white p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-xl sm:rounded-2xl sm:p-6 dark:border-white/10 dark:bg-[#0B1220]"
           >
             <div className="flex items-center justify-between pb-3">
               <div>
@@ -2536,7 +2541,7 @@ export function PropertiesPage() {
                 type="button"
                 onClick={() => setShowAddArchivedProp(false)}
                 aria-label="Close modal"
-                className="inline-flex min-h-10 min-w-10 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-white/10"
+                className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-white/10"
               >
                 <X className="h-4 w-4" />
               </button>

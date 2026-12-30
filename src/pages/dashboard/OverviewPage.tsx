@@ -712,7 +712,7 @@ export function OverviewPage() {
                     key={pill.id}
                     type="button"
                     onClick={() => openNotifSheet(pill.category)}
-                    className={`inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${pillToneClass}`}
+                    className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-full border px-3.5 py-1 text-xs font-semibold transition-colors hover:opacity-90 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 sm:min-h-[36px] sm:px-3 ${pillToneClass}`}
                   >
                     <PillIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                     <span className="whitespace-nowrap">{pill.pillLabel}</span>
@@ -810,7 +810,7 @@ export function OverviewPage() {
               <button
                 type="button"
                 onClick={() => openNotifSheet('all')}
-                className="inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-[#065F46] hover:bg-emerald-500/10 dark:text-emerald-400"
+                className="inline-flex min-h-[44px] items-center gap-1 rounded-xl px-2.5 py-1 text-xs font-semibold text-[#065F46] hover:bg-emerald-500/10 sm:min-h-[34px] dark:text-emerald-400"
               >
                 <span>{copy.manageAlertsBtn}</span>
                 <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -836,7 +836,7 @@ export function OverviewPage() {
                   </div>
                   <Link
                     to="/dashboard/billing"
-                    className="pg-btn-primary min-h-[36px] shrink-0 px-2.5 text-xs"
+                    className="pg-btn-primary min-h-[44px] shrink-0 px-3 text-xs sm:min-h-[36px]"
                   >
                     Verify
                   </Link>
@@ -876,7 +876,7 @@ export function OverviewPage() {
                         target="_blank"
                         rel="noreferrer"
                         aria-label={`WhatsApp remind ${item.tenantName}`}
-                        className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-emerald-700 hover:bg-emerald-50 dark:border-slate-700 dark:text-emerald-300 dark:hover:bg-white/10"
+                        className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-slate-200 text-emerald-700 active:scale-95 hover:bg-emerald-50 sm:h-9 sm:w-9 dark:border-slate-700 dark:text-emerald-300 dark:hover:bg-white/10"
                       >
                         <MessageCircle className="h-4 w-4" aria-hidden="true" />
                       </a>
@@ -884,7 +884,7 @@ export function OverviewPage() {
                     <button
                       type="button"
                       onClick={() => openRecordPay(item)}
-                      className="pg-btn-primary min-h-[36px] px-2.5 text-xs"
+                      className="pg-btn-primary min-h-[44px] px-3 text-xs sm:min-h-[36px] sm:px-2.5"
                     >
                       {copy.quickPayBtn}
                     </button>
@@ -1161,14 +1161,14 @@ export function OverviewPage() {
             <div className="flex items-center gap-1.5">
               <Link
                 to={editMediaRoute}
-                className="pg-btn-primary min-h-[36px] px-2.5 text-xs"
+                className="pg-btn-primary min-h-[44px] px-3 text-xs sm:min-h-[36px] sm:px-2.5"
               >
                 <ImagePlus className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{copy.photosBtn}</span>
               </Link>
               <Link
                 to="/dashboard/leads"
-                className="pg-btn-secondary min-h-[36px] px-2.5 text-xs"
+                className="pg-btn-secondary min-h-[44px] px-3 text-xs sm:min-h-[36px] sm:px-2.5"
               >
                 {copy.leadsBtn(data.kpis.newLeads)}
               </Link>
@@ -1176,7 +1176,7 @@ export function OverviewPage() {
                 to="/hostels"
                 target="_blank"
                 aria-label={copy.directoryBtn}
-                className="pg-btn-secondary min-h-[36px] px-2.5 text-xs"
+                className="pg-btn-secondary min-h-[44px] min-w-[44px] px-3 text-xs sm:min-h-[36px] sm:min-w-0 sm:px-2.5"
               >
                 <span className="hidden sm:inline">{copy.directoryBtn}</span>
                 <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1191,7 +1191,7 @@ export function OverviewPage() {
               onClick={() => setAssistantOpen((open) => !open)}
               aria-expanded={assistantOpen}
               data-testid="pg-assistant-toggle"
-              className="inline-flex min-h-[40px] items-center gap-2 rounded-full border border-emerald-500/35 bg-white px-3.5 py-2 text-xs font-bold text-[#065F46] shadow-xs transition-colors hover:bg-emerald-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:border-emerald-400/30 dark:bg-[#0B1220] dark:text-emerald-400 dark:hover:bg-slate-800"
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-full border border-emerald-500/35 bg-white px-4 py-2 text-xs font-bold text-[#065F46] shadow-xs transition-colors active:scale-95 hover:bg-emerald-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:border-emerald-400/30 dark:bg-[#0B1220] dark:text-emerald-400 dark:hover:bg-slate-800"
             >
               <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span>{copy.assistantLabel}</span>

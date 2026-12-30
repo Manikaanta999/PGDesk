@@ -768,7 +768,7 @@ export function TenantsPage() {
             type="button"
             onClick={() => void handleDownloadCsv()}
             disabled={exportingCsv || tenants.length === 0}
-            className="pg-btn-secondary px-3.5 py-2 text-xs disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
+            className="pg-btn-secondary min-h-[44px] px-3.5 py-2 text-xs disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
           >
             <Download className="h-3.5 w-3.5" />
             <span>{exportingCsv ? 'Preparing CSV...' : 'Download CSV'}</span>
@@ -782,7 +782,7 @@ export function TenantsPage() {
               setStep(1);
               setWizardOpen(true);
             }}
-            className="pg-btn-primary px-3.5 py-2 text-xs whitespace-nowrap"
+            className="pg-btn-primary min-h-[44px] px-3.5 py-2 text-xs whitespace-nowrap"
           >
             <Plus className="h-3.5 w-3.5" />
             <span>Add Student</span>
@@ -790,7 +790,7 @@ export function TenantsPage() {
         </div>
       }
     >
-      <p className="mb-4 text-sm text-slate-600 dark:text-slate-400">
+      <p className="mb-4 hidden text-sm text-slate-600 sm:block dark:text-slate-400">
         Manage all students staying in your hostels.
       </p>
 
@@ -858,7 +858,7 @@ export function TenantsPage() {
               </div>
             </div>
 
-            <div className="flex items-center justify-between border-t border-slate-100 pt-2.5 text-xs dark:border-slate-800">
+            <div className="flex flex-col gap-2.5 border-t border-slate-100 pt-3 text-xs dark:border-slate-800">
               <div className="tabular-nums">
                 <span className="text-slate-500 dark:text-slate-400">Due: </span>
                 <span
@@ -878,10 +878,10 @@ export function TenantsPage() {
                 </span>
                 <span className="ml-2 text-slate-400">· Joined {formatDateIN(t.joinDate)}</span>
               </div>
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-2">
                 <Link
                   to={`/dashboard/tenants/${t.id}?edit=1`}
-                  className="font-medium text-slate-600 hover:underline whitespace-nowrap dark:text-slate-300"
+                  className="inline-flex min-h-[44px] items-center rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 active:scale-95 hover:bg-slate-50 whitespace-nowrap dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
                 >
                   Edit
                 </Link>
@@ -890,7 +890,7 @@ export function TenantsPage() {
                     type="button"
                     disabled={inviteBusyId === t.id}
                     onClick={() => void handleIssueStudentInvite(t)}
-                    className="font-semibold text-emerald-700 hover:underline whitespace-nowrap disabled:opacity-50 dark:text-emerald-400"
+                    className="inline-flex min-h-[44px] items-center rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-700 active:scale-95 whitespace-nowrap disabled:opacity-50 dark:text-emerald-400"
                   >
                     {inviteBusyId === t.id ? 'Inviting...' : 'Invite Link'}
                   </button>
@@ -909,14 +909,14 @@ export function TenantsPage() {
                         defaultType: t.balanceDue > 0 ? 'RENT_REMINDER' : 'TENANT_ADMISSION',
                       })
                     }
-                    className="font-medium text-[#065F46] hover:underline whitespace-nowrap dark:text-emerald-400"
+                    className="inline-flex min-h-[44px] items-center rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-medium text-[#065F46] active:scale-95 whitespace-nowrap dark:border-slate-700 dark:text-emerald-400"
                   >
                     WhatsApp
                   </button>
                 )}
                 <Link
                   to={`/dashboard/tenants/${t.id}`}
-                  className="font-semibold text-[#065F46] hover:underline whitespace-nowrap dark:text-emerald-400"
+                  className="inline-flex min-h-[44px] items-center rounded-xl bg-emerald-500/12 px-3.5 py-1.5 text-xs font-semibold text-[#065F46] active:scale-95 whitespace-nowrap dark:text-emerald-400"
                 >
                   Profile
                 </Link>
@@ -954,11 +954,12 @@ export function TenantsPage() {
               <option value="LEFT">Moved Out</option>
               <option value="HISTORICAL">Previous Stays (Historical)</option>
             </Select>
-            <label className="inline-flex min-h-[40px] items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
+            <label className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-xl px-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
               <input
                 type="checkbox"
                 checked={dueOnly}
                 onChange={(e) => setDueOnly(e.target.checked)}
+                className="h-4 w-4 accent-[#065F46]"
               />
               <span>With Dues Only</span>
             </label>
@@ -1731,7 +1732,7 @@ export function TenantsPage() {
           onClose={() => setInviteModalData(null)}
           ariaLabel="Student Portal Invitation"
         >
-          <div className="pg-modal-panel max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B1220]">
+          <div className="pg-modal-panel max-h-[90dvh] w-full max-w-md overflow-y-auto overscroll-contain rounded-t-3xl border border-slate-200 bg-white p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-xl sm:rounded-2xl sm:p-6 dark:border-white/10 dark:bg-[#0B1220]">
             <div className="flex items-center justify-between pb-3">
               <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
                 Portal Invite · {inviteModalData.tenantName}
@@ -1740,7 +1741,7 @@ export function TenantsPage() {
                 type="button"
                 onClick={() => setInviteModalData(null)}
                 aria-label="Close invite modal"
-                className="inline-flex min-h-10 min-w-10 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-white/10"
+                className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-white/10"
               >
                 <X className="h-4 w-4" />
               </button>

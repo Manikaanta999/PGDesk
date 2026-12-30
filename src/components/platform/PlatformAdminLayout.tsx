@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   Activity,
@@ -199,7 +200,7 @@ export function PlatformAdminLayout({
   }, [location.pathname, location.search]);
 
   useEffect(() => {
-    const onDocClick = (event: MouseEvent) => {
+    const onDocClick = (event: Event) => {
       if (accountMenuRef.current && !accountMenuRef.current.contains(event.target as Node)) {
         setAccountMenuOpen(false);
       }
@@ -210,9 +211,11 @@ export function PlatformAdminLayout({
         setMoreOpen(false);
       }
     };
+    document.addEventListener('pointerdown', onDocClick);
     document.addEventListener('mousedown', onDocClick);
     document.addEventListener('keydown', onKeyDown);
     return () => {
+      document.removeEventListener('pointerdown', onDocClick);
       document.removeEventListener('mousedown', onDocClick);
       document.removeEventListener('keydown', onKeyDown);
     };
@@ -501,99 +504,105 @@ export function PlatformAdminLayout({
         </main>
       </div>
 
-      {/* Mobile Secondary Navigation Drawer (Bottom Sheet) */}
-      {moreOpen && (
-        <div
-          ref={moreDialogRef}
-          tabIndex={-1}
-          className="fixed inset-0 z-40 flex items-end justify-center md:hidden"
-          role="dialog"
-          aria-modal="true"
-          aria-label="More platform admin sections"
-        >
-          <div
-            className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs"
-            onClick={() => setMoreOpen(false)}
-            aria-hidden="true"
-          />
-          <div className="relative z-50 w-full max-w-lg rounded-t-3xl border-t border-slate-200 bg-white pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl dark:border-slate-800 dark:bg-[#0B1220]">
-            <div className="flex justify-center pt-2.5">
-              <span className="h-1 w-10 rounded-full bg-slate-300 dark:bg-slate-700" aria-hidden="true" />
-            </div>
-            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
-              <div className="min-w-0">
-                <p className="font-display truncate text-base font-bold text-slate-900 dark:text-white">
-                  PGMantra Platform
-                </p>
-                {user && (
-                  <p className="truncate text-xs text-slate-500 dark:text-slate-400">
-                    {user.name} · {user.email}
-                  </p>
-                )}
-              </div>
-              <button
-                type="button"
+      {/* Mobile Secondary Navigation Drawer (Bottom Sheet portaled to body) */}
+      {moreOpen &&
+        (() => {
+          const sheetNode = (
+            <div
+              ref={moreDialogRef}
+              tabIndex={-1}
+              className="fixed inset-0 z-50 flex items-end justify-center md:hidden"
+              role="dialog"
+              aria-modal="true"
+              aria-label="More platform admin sections"
+            >
+              <div
+                className="fixed inset-0 bg-slate-950/60"
                 onClick={() => setMoreOpen(false)}
-                aria-label="Close more admin sections"
-                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-              >
-                <X className="h-5 w-5" aria-hidden="true" />
-              </button>
-            </div>
+                aria-hidden="true"
+              />
+              <div className="pg-modal-panel relative z-50 w-full max-w-lg rounded-t-3xl border-t border-slate-200 bg-white pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl dark:border-slate-800 dark:bg-[#0B1220]">
+                <div className="flex justify-center pt-2.5">
+                  <span className="h-1 w-10 rounded-full bg-slate-300 dark:bg-slate-700" aria-hidden="true" />
+                </div>
+                <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
+                  <div className="min-w-0">
+                    <p className="font-display truncate text-base font-bold text-slate-900 dark:text-white">
+                      PGMantra Platform
+                    </p>
+                    {user && (
+                      <p className="truncate text-xs text-slate-500 dark:text-slate-400">
+                        {user.name} · {user.email}
+                      </p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setMoreOpen(false)}
+                    aria-label="Close more admin sections"
+                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                  >
+                    <X className="h-5 w-5" aria-hidden="true" />
+                  </button>
+                </div>
 
-            <div className="max-h-[68dvh] overflow-y-auto px-4 py-3">
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {secondaryMoreItems.map((item) => {
-                  const Icon = item.icon;
-                  const active = activeSection === item.id;
-                  return (
-                    <Link
-                      key={item.id}
-                      to={item.to}
-                      aria-current={active ? 'page' : undefined}
-                      onClick={(e) => handleSectionClick(e, item.id)}
-                      className={`flex min-h-[54px] items-center gap-3 rounded-xl border px-3.5 py-2.5 transition-colors ${
-                        active
-                          ? 'border-[#065F46] bg-emerald-500/10 text-[#065F46] dark:border-emerald-400/50 dark:bg-emerald-500/20 dark:text-emerald-400'
-                          : 'border-slate-200 bg-slate-50/70 text-slate-800 hover:bg-slate-100 dark:border-slate-800 dark:bg-[#050A14] dark:text-slate-200 dark:hover:bg-slate-800'
-                      }`}
+                <div className="max-h-[68dvh] overflow-y-auto overscroll-contain px-4 py-3">
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {secondaryMoreItems.map((item) => {
+                      const Icon = item.icon;
+                      const active = activeSection === item.id;
+                      return (
+                        <Link
+                          key={item.id}
+                          to={item.to}
+                          aria-current={active ? 'page' : undefined}
+                          onClick={(e) => handleSectionClick(e, item.id)}
+                          className={`flex min-h-[54px] items-center gap-3 rounded-xl border px-3.5 py-2.5 transition-colors active:scale-[0.99] ${
+                            active
+                              ? 'border-[#065F46] bg-emerald-500/10 text-[#065F46] dark:border-emerald-400/50 dark:bg-emerald-500/20 dark:text-emerald-400'
+                              : 'border-slate-200 bg-slate-50/70 text-slate-800 hover:bg-slate-100 dark:border-slate-800 dark:bg-[#050A14] dark:text-slate-200 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          <Icon className="h-5 w-5 shrink-0 text-[#065F46] dark:text-emerald-400" aria-hidden="true" />
+                          <div className="min-w-0">
+                            <p className="text-sm font-semibold leading-tight">{item.label}</p>
+                            <p className="truncate text-xs text-slate-500 dark:text-slate-400">
+                              {item.description}
+                            </p>
+                          </div>
+                        </Link>
+                      );
+                    })}
+                  </div>
+
+                  <div className="mt-4 space-y-2 border-t border-slate-200 pt-4 dark:border-slate-800">
+                    <button
+                      type="button"
+                      onClick={toggleDarkMode}
+                      className="flex min-h-[48px] w-full items-center justify-between rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:text-slate-200 dark:hover:bg-slate-800"
                     >
-                      <Icon className="h-5 w-5 shrink-0 text-[#065F46] dark:text-emerald-400" aria-hidden="true" />
-                      <div className="min-w-0">
-                        <p className="text-sm font-semibold leading-tight">{item.label}</p>
-                        <p className="truncate text-xs text-slate-500 dark:text-slate-400">
-                          {item.description}
-                        </p>
-                      </div>
-                    </Link>
-                  );
-                })}
-              </div>
-
-              <div className="mt-4 space-y-2 border-t border-slate-200 pt-4 dark:border-slate-800">
-                <button
-                  type="button"
-                  onClick={toggleDarkMode}
-                  className="flex min-h-[48px] w-full items-center justify-between rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:text-slate-200 dark:hover:bg-slate-800"
-                >
-                  <span className="flex items-center gap-2.5">
-                    {darkMode ? <Sun className="h-4 w-4" aria-hidden="true" /> : <Moon className="h-4 w-4" aria-hidden="true" />}
-                    <span>{darkMode ? 'Light Appearance' : 'Dark Appearance'}</span>
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleLogout()}
-                  className="flex min-h-[48px] w-full items-center gap-2.5 rounded-xl border border-red-200 bg-red-50/60 px-3.5 py-2.5 text-sm font-semibold text-red-700 hover:bg-red-100 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-400"
-                >
-                  <LogOut className="h-4 w-4" aria-hidden="true" />
-                  <span>Sign out</span>
-                </button>
+                      <span className="flex items-center gap-2.5">
+                        {darkMode ? <Sun className="h-4 w-4" aria-hidden="true" /> : <Moon className="h-4 w-4" aria-hidden="true" />}
+                        <span>{darkMode ? 'Light Appearance' : 'Dark Appearance'}</span>
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleLogout()}
+                      className="flex min-h-[48px] w-full items-center gap-2.5 rounded-xl border border-red-200 bg-red-50/60 px-3.5 py-2.5 text-sm font-semibold text-red-700 hover:bg-red-100 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-400"
+                    >
+                      <LogOut className="h-4 w-4" aria-hidden="true" />
+                      <span>Sign out</span>
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
-          </div>
-        </div>
-      )}
+          );
+          return typeof document !== 'undefined' && document.body
+            ? createPortal(sheetNode, document.body)
+            : sheetNode;
+        })()}
 
       {/* Floating Mobile Bottom Navigation Pill */}
       <nav

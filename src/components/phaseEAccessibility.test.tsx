@@ -643,7 +643,7 @@ test('DashboardLayout Mobile More Sheet wires useAccessibleDialog (inert, Escape
     assert.ok(moreBtn, 'Mobile More button must render');
     await clickEl(moreBtn);
 
-    const dialog = container.querySelector('[role="dialog"]');
+    const dialog = doc.body.querySelector('[role="dialog"]');
     assert.ok(dialog, 'Mobile More Sheet should render with role="dialog"');
     assert.equal(dialog.getAttribute('aria-modal'), 'true');
     assert.equal(dialog.getAttribute('tabindex'), '-1');
@@ -655,7 +655,7 @@ test('DashboardLayout Mobile More Sheet wires useAccessibleDialog (inert, Escape
     await act(async () => {
       doc.dispatchEvent(new ShimEvent('keydown', { key: 'Escape', cancelable: true }));
     });
-    assert.equal(container.querySelector('[role="dialog"]'), null, 'Escape closes Mobile More Sheet');
+    assert.equal(doc.body.querySelector('[role="dialog"]'), null, 'Escape closes Mobile More Sheet');
     assert.equal(sibling.inert, false, 'Background sibling inert must be restored when sheet closes');
   });
 });
