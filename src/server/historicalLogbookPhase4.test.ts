@@ -2508,3 +2508,241 @@ test('POST /api/operations/expenses and createExpenseRecord permit LIVE properti
     await closeServer(server);
   }
 });
+
+test('Logbook partial OPENING_BALANCE dues and Already-Staying DUE_THIS_MONTH UNPAID dues appear on Home Screen (/api/dashboard) and Rent Tab (/api/billing/invoices)', async () => {
+  const properties = [{ id: 1, organizationId: 10, name: 'Sunrise PG', recordStatus: 'ACTIVE', deletedAt: null }];
+  const tenants = [
+    {
+      id: 61,
+      organizationId: 10,
+      propertyId: 1,
+      bedId: 201,
+      name: 'Logbook Partial Student',
+      phone: '9876543210',
+      recordSource: 'LIVE',
+      status: 'ACTIVE',
+      whatsappNotificationConsent: false,
+      whatsappNotificationOptOutAt: null,
+      deletedAt: null,
+    },
+    {
+      id: 62,
+      organizationId: 10,
+      propertyId: 1,
+      bedId: 202,
+      name: 'Already Staying Due Student',
+      phone: '9876543211',
+      recordSource: 'LIVE',
+      status: 'ACTIVE',
+      whatsappNotificationConsent: false,
+      whatsappNotificationOptOutAt: null,
+      deletedAt: null,
+    },
+    {
+      id: 63,
+      organizationId: 10,
+      propertyId: 1,
+      bedId: 203,
+      name: 'Already Staying Paid Student',
+      phone: '9876543212',
+      recordSource: 'LIVE',
+      status: 'ACTIVE',
+      whatsappNotificationConsent: false,
+      whatsappNotificationOptOutAt: null,
+      deletedAt: null,
+    },
+  ];
+  const invoices = [
+    // Logbook student with ₹5,000 total (₹2,000 past payment + ₹3,000 still pending)
+    {
+      id: 501,
+      organizationId: 10,
+      propertyId: 1,
+      tenantId: 61,
+      invoiceNumber: 'PGD/2026-27/0101',
+      periodYear: 2026,
+      periodMonth: 12,
+      amount: 5000,
+      paidAmount: 2000,
+      source: 'OPENING_BALANCE',
+      dueDate: '2099-12-31',
+      status: 'UNPAID',
+      createdAt: new Date('2026-12-30T00:00:00Z'),
+    },
+    // Already Staying student with DUE_THIS_MONTH ₹6,500 UNPAID due today
+    {
+      id: 502,
+      organizationId: 10,
+      propertyId: 1,
+      tenantId: 62,
+      invoiceNumber: 'PGD/2026-27/0102',
+      periodYear: 2026,
+      periodMonth: 12,
+      amount: 6500,
+      paidAmount: 0,
+      source: 'OPENING_BALANCE',
+      dueDate: '2099-12-31',
+      status: 'UNPAID',
+      createdAt: new Date('2026-12-30T00:00:00Z'),
+    },
+    // Already Staying student with PAID_THIS_MONTH ₹6,000 fully settled via HISTORICAL_IMPORT
+    {
+      id: 503,
+      organizationId: 10,
+      propertyId: 1,
+      tenantId: 63,
+      invoiceNumber: 'PGD/2026-27/0103',
+      periodYear: 2026,
+      periodMonth: 12,
+      amount: 6000,
+      paidAmount: 6000,
+      source: 'OPENING_BALANCE',
+      dueDate: '2026-12-31',
+      status: 'PAID',
+      createdAt: new Date('2026-12-30T00:00:00Z'),
+    },
+  ];
+  const payments = [
+    {
+      id: 601,
+      organizationId: 10,
+      invoiceId: 501,
+      tenantId: 61,
+      amount: 2000,
+      source: 'HISTORICAL_IMPORT',
+      method: 'CASH',
+      reference: 'BOOK-PART-1',
+      approvalStatus: 'APPROVED',
+      paidAt: '2026-12-10',
+      createdAt: new Date('2026-12-30T00:00:00Z'),
+    },
+    {
+      id: 602,
+      organizationId: 10,
+      invoiceId: 503,
+      tenantId: 63,
+      amount: 6000,
+      source: 'HISTORICAL_IMPORT',
+      method: 'CASH',
+      reference: 'BOOK-PAID-1',
+      approvalStatus: 'APPROVED',
+      paidAt: '2026-12-10',
+      createdAt: new Date('2026-12-30T00:00:00Z'),
+    },
+  ];
+
+  // 1. Direct policy verification
+  const isolated = policy.excludeHistoricalBillingRecords({ tenants, invoices, payments });
+  assert.deepEqual(
+    isolated.liveInvoices.map((i) => i.id),
+    [501, 502],
+    'Unpaid Logbook OPENING_BALANCE with historical partial payment (501) and DUE_THIS_MONTH (502) must stay live; settled PAID_THIS_MONTH (503) excluded'
+  );
+  assert.equal(isolated.historicalOpeningPaidByInvoiceId.get(501), 2000);
+
+  const select = () => ({
+    from(table: unknown) {
+      const chain: any = {
+        where() {
+          return chain;
+        },
+        orderBy() {
+          return chain;
+        },
+        limit() {
+          return chain;
+        },
+        then(resolve: (rows: unknown[]) => void) {
+          if (table === schema.properties) return resolve(properties);
+          if (table === schema.invoices) return resolve(invoices);
+          if (table === schema.tenants) return resolve(tenants);
+          if (table === schema.beds)
+            return resolve([
+              { id: 201, organizationId: 10, propertyId: 1, roomId: 11, bedLabel: 'A1', status: 'OCCUPIED', notes: '' },
+              { id: 202, organizationId: 10, propertyId: 1, roomId: 11, bedLabel: 'A2', status: 'OCCUPIED', notes: '' },
+              { id: 203, organizationId: 10, propertyId: 1, roomId: 11, bedLabel: 'A3', status: 'OCCUPIED', notes: '' },
+            ]);
+          if (table === schema.rooms) return resolve([{ id: 11, organizationId: 10, propertyId: 1, roomNumber: '101' }]);
+          if (table === schema.payments) return resolve(payments);
+          if (table === schema.organizations) return resolve([{ id: 10, upiId: 'pg@okicici' }]);
+          return resolve([]);
+        },
+      };
+      return chain;
+    },
+  });
+
+  const app = express();
+  app.use('/api/dashboard', createDashboardRouter({
+    database: { select } as never,
+    listExpenses: async () => [],
+    authenticate: (req: any, _res, next) => {
+      req.user = {
+        id: 1,
+        organizationId: 10,
+        role: 'OWNER',
+        assignedPropertyIds: [],
+        organizationPropertyIds: [1],
+      };
+      next();
+    },
+  }));
+  app.get(
+    '/api/billing/invoices',
+    (req: any, _res, next) => {
+      req.user = {
+        id: 1,
+        organizationId: 10,
+        role: 'OWNER',
+        assignedPropertyIds: [],
+        organizationPropertyIds: [1],
+      };
+      next();
+    },
+    createGetBillingInvoicesHandler({ database: { select } as never }) as any
+  );
+
+  const { server, baseUrl } = await startServer(app);
+  try {
+    // 2. Verify Home Screen (/api/dashboard)
+    const dashRes = await fetch(`${baseUrl}/api/dashboard`);
+    assert.equal(dashRes.status, 200);
+    const dashBody = (await dashRes.json()) as any;
+    assert.equal(dashBody.kpis.pendingThisMonth, 9500, 'Home screen Due must show 3000 + 6500 = 9500');
+    assert.equal(dashBody.kpis.collectedThisMonth, 0, 'Pre-PGMantra historical payments must not inflate live collected income');
+    assert.deepEqual(
+      dashBody.unpaidInvoices.map((i: any) => ({ id: i.invoiceId, due: i.balanceDue, status: i.status })),
+      [
+        { id: 501, due: 3000, status: 'PARTIAL' },
+        { id: 502, due: 6500, status: 'UNPAID' },
+      ]
+    );
+    assert.equal(dashBody.needsAttention.partialInvoices.length, 1);
+    assert.equal(dashBody.needsAttention.pendingInvoices.length, 1);
+    assert.equal(dashBody.needsAttention.pendingInvoices[0].invoiceId, 502);
+
+    // 3. Verify Rent Tab (/api/billing/invoices and ?status=PARTIAL)
+    const billRes = await fetch(`${baseUrl}/api/billing/invoices`);
+    assert.equal(billRes.status, 200);
+    const billBody = (await billRes.json()) as any;
+    assert.deepEqual(
+      billBody.invoices.map((i: any) => ({ id: i.id, paid: i.paidAmount, due: i.balanceDue, status: i.status })),
+      [
+        { id: 501, paid: 2000, due: 3000, status: 'PARTIAL' },
+        { id: 502, paid: 0, due: 6500, status: 'UNPAID' },
+      ]
+    );
+    assert.equal(billBody.summary.totalPending, 9500);
+
+    const partialOnlyRes = await fetch(`${baseUrl}/api/billing/invoices?status=PARTIAL`);
+    assert.equal(partialOnlyRes.status, 200);
+    const partialOnlyBody = (await partialOnlyRes.json()) as any;
+    assert.deepEqual(
+      partialOnlyBody.invoices.map((i: any) => i.id),
+      [501],
+      'Rent tab Partially Paid filter includes part-paid students with due'
+    );
+  } finally {
+    await closeServer(server);
+  }
+});

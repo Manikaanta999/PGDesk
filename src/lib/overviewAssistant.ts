@@ -306,14 +306,18 @@ export function resolvePgAssistantResponse(params: {
       };
     }
     const totalPending = unpaidItems.reduce((sum, item) => sum + item.balanceDue, 0);
+    const displayed = unpaidItems.slice(0, 5).map(
+      (u) =>
+        `${u.tenantName}${u.roomNumber ? ` (Room ${u.roomNumber})` : ''} — ₹${u.balanceDue.toLocaleString('en-IN')} (${u.periodLabel})`
+    );
+    if (unpaidItems.length > 5) {
+      displayed.push(`+ ${unpaidItems.length - 5} more in Rent Overview`);
+    }
     return {
       promptId,
       title: "Who hasn't paid?",
       summary: `${unpaidItems.length} student${unpaidItems.length === 1 ? '' : 's'} owe ₹${totalPending.toLocaleString('en-IN')} in total.`,
-      bullets: unpaidItems.slice(0, 3).map(
-        (u) =>
-          `${u.tenantName}${u.roomNumber ? ` (Room ${u.roomNumber})` : ''} — ₹${u.balanceDue.toLocaleString('en-IN')} (${u.periodLabel})`
-      ),
+      bullets: displayed,
       actions: [
         { label: 'Collect Pending Rent', to: '/dashboard/billing', primary: true },
       ],
@@ -498,7 +502,7 @@ export function buildOverviewNotifications(
     });
   }
 
-  for (const inv of input.unpaidInvoices.slice(0, 6)) {
+  for (const inv of input.unpaidInvoices.slice(0, 50)) {
     const id = `rent-${inv.invoiceId}`;
     items.push({
       id,
@@ -515,7 +519,7 @@ export function buildOverviewNotifications(
     });
   }
 
-  for (const eq of input.newEnquiries.slice(0, 6)) {
+  for (const eq of input.newEnquiries.slice(0, 50)) {
     const id = `lead-${eq.id}`;
     items.push({
       id,
@@ -532,7 +536,7 @@ export function buildOverviewNotifications(
     });
   }
 
-  for (const comp of input.unresolvedComplaints.slice(0, 6)) {
+  for (const comp of input.unresolvedComplaints.slice(0, 50)) {
     const id = `complaint-${comp.id}`;
     items.push({
       id,
@@ -549,7 +553,7 @@ export function buildOverviewNotifications(
     });
   }
 
-  for (const bed of input.maintenanceBeds.slice(0, 3)) {
+  for (const bed of input.maintenanceBeds.slice(0, 20)) {
     const id = `maint-${bed.bedId}`;
     items.push({
       id,
@@ -565,7 +569,7 @@ export function buildOverviewNotifications(
     });
   }
 
-  for (const exit of input.upcomingMoveOuts.slice(0, 3)) {
+  for (const exit of input.upcomingMoveOuts.slice(0, 20)) {
     const id = `moveout-${exit.id}`;
     items.push({
       id,

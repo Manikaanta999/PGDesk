@@ -167,7 +167,7 @@ export function createGetBillingInvoicesHandler(deps: { database?: typeof db } =
       database.select().from(schema.organizations).where(eq(schema.organizations.id, user.organizationId)).limit(1),
     ]);
 
-    const { liveInvoices, livePayments } = excludeHistoricalBillingRecords({
+    const { liveInvoices, livePayments, historicalOpeningPaidByInvoiceId } = excludeHistoricalBillingRecords({
       tenants: allTenants,
       invoices: allInvoices,
       payments: allPayments,
@@ -220,7 +220,14 @@ export function createGetBillingInvoicesHandler(deps: { database?: typeof db } =
       const bed = tenant?.bedId ? bedMap.get(tenant.bedId) : undefined;
       const room = bed ? roomMap.get(bed.roomId) : undefined;
       const invPayments = paymentsByInvoice.get(inv.id) ?? [];
-      const reconciled = reconcileInvoiceWithPayments(inv, invPayments, todayStr);
+      const priorHistoricalPaid = historicalOpeningPaidByInvoiceId.get(inv.id) ?? 0;
+      const reconciled = reconcileInvoiceWithPayments(
+        inv,
+        priorHistoricalPaid > 0
+          ? [...invPayments, { amount: priorHistoricalPaid, approvalStatus: 'APPROVED' }]
+          : invPayments,
+        todayStr
+      );
       return {
         ...inv,
         paidAmount: reconciled.paidAmount,
@@ -271,6 +278,8 @@ export function createGetBillingInvoicesHandler(deps: { database?: typeof db } =
     if (statusFilter !== 'ALL') {
       if (statusFilter === 'UNPAID' || statusFilter === 'PENDING') {
         rows = rows.filter((r) => r.status === 'UNPAID' || (r.status as string) === 'PENDING');
+      } else if (statusFilter === 'PARTIAL') {
+        rows = rows.filter((r) => r.status === 'PARTIAL' || (r.paidAmount > 0 && r.balanceDue > 0));
       } else {
         rows = rows.filter((r) => r.status === statusFilter);
       }
@@ -387,7 +396,7 @@ billingRouter.post('/generate', requireAuth, requireRole('OWNER', 'MANAGER'),  a
     }
 
     const { month, year, propertyId, applyLateFees, confirmPastPeriod } = parsed.data;
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = getIstTodayYmd();
     if (requiresPastBillingPeriodConfirmation(year, month, todayStr, confirmPastPeriod)) {
       return res.status(400).json({
         error: 'Confirm that you want to generate invoices for a past period.',
@@ -1293,7 +1302,7 @@ export function createReversePaymentHandler(deps: BillingPaymentMutationDeps = {
         return res.status(400).json({ error: parsed.success ? 'Invalid payment ID' : parsed.error.issues[0]?.message });
       }
 
-      const todayStr = new Date().toISOString().slice(0, 10);
+      const todayStr = getIstTodayYmd();
       const result = await database.transaction(async (tx) => {
         const [duplicateKey] = await tx
           .select({ id: schema.payments.id })
@@ -1807,7 +1816,7 @@ export function createGetInvoiceReceiptPdfHandler(deps: { database?: typeof db }
       });
     }
 
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = getIstTodayYmd();
     const reconciled = reconcileInvoiceWithPayments(invoice, invPayments, todayStr);
     if (!canDownloadInvoiceReceipt({ paidAmount: reconciled.paidAmount, approvedCount: reconciled.approvedCount })) {
       return res.status(400).json({

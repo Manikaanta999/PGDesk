@@ -173,8 +173,8 @@ export function buildHistoricalTenantValues(input: {
 
 export function excludeHistoricalBillingRecords<
   TTenant extends { id: number; recordSource?: string | null },
-  TInvoice extends { id: number; tenantId: number; source?: string | null },
-  TPayment extends { invoiceId: number; tenantId: number; source?: string | null },
+  TInvoice extends { id: number; tenantId: number; amount?: number; source?: string | null },
+  TPayment extends { invoiceId: number; tenantId: number; amount?: number; approvalStatus?: string | null; source?: string | null },
 >(input: {
   tenants: readonly TTenant[];
   invoices: readonly TInvoice[];
@@ -182,6 +182,7 @@ export function excludeHistoricalBillingRecords<
 }): {
   historicalTenantIds: Set<number>;
   historicalInvoiceIds: Set<number>;
+  historicalOpeningPaidByInvoiceId: Map<number, number>;
   liveInvoices: TInvoice[];
   livePayments: TPayment[];
 } {
@@ -195,6 +196,8 @@ export function excludeHistoricalBillingRecords<
     paymentsByInvoice.set(payment.invoiceId, arr);
   }
   const historicalInvoiceIds = new Set<number>();
+  const historicalOpeningPaidByInvoiceId = new Map<number, number>();
+
   for (const invoice of input.invoices) {
     if (historicalTenantIds.has(invoice.tenantId)) {
       historicalInvoiceIds.add(invoice.id);
@@ -202,14 +205,34 @@ export function excludeHistoricalBillingRecords<
     }
     if ((invoice.source ?? 'NORMAL') === 'OPENING_BALANCE') {
       const invPayments = paymentsByInvoice.get(invoice.id) ?? [];
-      if (invPayments.length > 0 && invPayments.every((p) => p.source === 'HISTORICAL_IMPORT')) {
+      const approvedHistoricalPaid = invPayments.reduce((sum, p) => {
+        if (
+          p.source === 'HISTORICAL_IMPORT' &&
+          (p.approvalStatus === undefined || p.approvalStatus === null || String(p.approvalStatus).toUpperCase() === 'APPROVED')
+        ) {
+          return sum + Math.max(0, Math.round(Number(p.amount) || 0));
+        }
+        return sum;
+      }, 0);
+      const totalAmount = Math.max(0, Math.round(Number(invoice.amount) || 0));
+
+      // Keep unpaid live opening-balance invoices visible on Home Screen & Rent tab even when they carry
+      // historical partial payments; only hide settled historical-only opening invoices (0 remaining due).
+      if (
+        invPayments.length > 0 &&
+        invPayments.every((p) => p.source === 'HISTORICAL_IMPORT') &&
+        (invoice.amount === undefined || approvedHistoricalPaid >= totalAmount)
+      ) {
         historicalInvoiceIds.add(invoice.id);
+      } else if (approvedHistoricalPaid > 0) {
+        historicalOpeningPaidByInvoiceId.set(invoice.id, approvedHistoricalPaid);
       }
     }
   }
   return {
     historicalTenantIds,
     historicalInvoiceIds,
+    historicalOpeningPaidByInvoiceId,
     liveInvoices: input.invoices.filter((invoice) => !historicalInvoiceIds.has(invoice.id)),
     livePayments: input.payments.filter(
       (payment) =>

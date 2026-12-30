@@ -252,7 +252,14 @@ export function TenantsPage() {
     typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `adm-${Date.now()}`
   );
 
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const formatLocalYmd = () => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  };
+  const todayStr = formatLocalYmd();
 
   const [form, setForm] = useState({
     enquiryId: searchParams.get('enquiryId') ? Number(searchParams.get('enquiryId')) : undefined as number | undefined,
@@ -650,7 +657,7 @@ export function TenantsPage() {
       const nextKey =
         typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `adm-${Date.now()}`;
       setAdmissionIdempotencyKey(nextKey);
-      const resetToday = new Date().toISOString().slice(0, 10);
+      const resetToday = formatLocalYmd();
       setForm({
         enquiryId: undefined,
         name: '',
@@ -2159,7 +2166,26 @@ export function TenantsPage() {
                   </div>
                   <div className="min-w-0">
                     <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Monthly Rent (₹) *</label>
-                    <input type="number" inputMode="numeric" min={1000} value={form.monthlyRent} onChange={(e) => setForm({ ...form, monthlyRent: Number(e.target.value) })} className="mt-1.5 h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3.5 font-mono text-base text-slate-900 focus:border-emerald-500 focus:outline-none md:text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100" />
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      min={1000}
+                      value={form.monthlyRent}
+                      onChange={(e) => {
+                        const nextRent = Number(e.target.value);
+                        setForm((prev) => ({
+                          ...prev,
+                          monthlyRent: nextRent,
+                          pendingAmountThisMonth:
+                            prev.admissionType === 'BOOK_MIGRATION' &&
+                            prev.bookBillingOption === 'DUE_THIS_MONTH' &&
+                            (prev.pendingAmountThisMonth === 0 || prev.pendingAmountThisMonth === prev.monthlyRent)
+                              ? Math.max(0, nextRent)
+                              : prev.pendingAmountThisMonth,
+                        }));
+                      }}
+                      className="mt-1.5 h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3.5 font-mono text-base text-slate-900 focus:border-emerald-500 focus:outline-none md:text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    />
                   </div>
                   <div className="min-w-0">
                     <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Security Deposit (₹)</label>

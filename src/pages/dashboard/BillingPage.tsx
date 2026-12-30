@@ -125,7 +125,7 @@ export function BillingPage() {
   const [genLateFees, setGenLateFees] = useState(true);
   const [confirmPastPeriod, setConfirmPastPeriod] = useState(false);
   const [generating, setGenerating] = useState(false);
-  const [currentYear, currentMonthNumber] = new Date().toISOString().slice(0, 7).split('-').map(Number);
+  const [currentYear, currentMonthNumber] = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 7).split('-').map(Number);
   const isPastGenerationPeriod =
     genYear < currentYear || (genYear === currentYear && genMonth < currentMonthNumber);
 

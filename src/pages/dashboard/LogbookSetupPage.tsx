@@ -101,7 +101,7 @@ interface ExistingLogbookData {
   totalRecords: number;
 }
 
-const getTodayIso = () => new Date().toISOString().slice(0, 10);
+const getTodayIso = () => new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
 
 const emptyTenant = (index: number): TenantDraft => ({
   key: `resident-${index}`,
@@ -486,6 +486,27 @@ export function LogbookSetupPage() {
 
   const validateSetup = async () => {
     if (!existingData?.totalRecords) {
+      const partialMissingBalance: SetupIssue[] = [];
+      tenants.forEach((t, rowIdx) => {
+        if (t.paymentStatus === 'PARTIAL' && (Number(t.openingBalance) || 0) <= 0) {
+          partialMissingBalance.push({
+            rowType: 'tenant',
+            rowIndex: rowIdx + 1,
+            field: 'openingBalance',
+            message: `${copy.studentCardTitle(rowIdx)}: Enter pending balance (₹) greater than 0 for Partial status, or switch to Paid.`,
+          });
+        }
+      });
+      if (partialMissingBalance.length > 0) {
+        setReview({
+          issues: partialMissingBalance,
+          summary: { tenants: tenants.length, occupiedBeds: 0, outstandingRent: 0, historicalPayments: 0 },
+        });
+        setConfirmed(false);
+        showToast(partialMissingBalance[0].message, 'error');
+        return;
+      }
+
       const seenBedIds = new Map<number, number>();
       const dupIssues: SetupIssue[] = [];
       selectedBedIdsByRow.forEach((bedId, rowIdx) => {

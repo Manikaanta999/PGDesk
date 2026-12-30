@@ -28,6 +28,7 @@ import {
   type UploadedFileReferenceRecord,
 } from './authorization.ts';
 import { logAudit, recordAuditTx } from '../audit.ts';
+import { getIstTodayYmd } from '../paymentReceiptHelpers.ts';
 import { geocodeIndianPlace } from '../geocoding.ts';
 import {
   extractPlusCode,
@@ -1133,7 +1134,7 @@ propertiesRouter.post('/:id/logbook/preview', requireAuth, requireRole('OWNER'),
         ),
       })),
       existingTenants.map(({ id, name, phone, email }) => ({ id, name, phone, email })),
-      new Date().toISOString().slice(0, 10)
+      getIstTodayYmd()
     );
     return res.json({ ...review, existingData });
   } catch (err) {
@@ -1170,7 +1171,7 @@ propertiesRouter.post('/:id/logbook/activate', requireAuth, requireRole('OWNER')
       actorName: user.name,
       actorRole: user.role,
       input: parsed.data,
-      asOfDate: new Date().toISOString().slice(0, 10),
+      asOfDate: getIstTodayYmd(),
     });
     return res.json(result);
   } catch (err) {

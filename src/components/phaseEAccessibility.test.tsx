@@ -3259,3 +3259,244 @@ test('HostelDirectoryPage desktop Filters popover stays interactive and allows S
     globalThis.fetch = originalFetch;
   }
 });
+
+test('OverviewPage shows UNPAID logbook/already-staying dues on Home Screen without false All Clear pill', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    if (url.includes('/api/account/notifications/inbox')) {
+      return new Response(JSON.stringify({ notifications: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.includes('/api/dashboard')) {
+      return new Response(
+        JSON.stringify({
+          periodLabel: 'Dec 2026',
+          kpis: {
+            occupancyPct: 50,
+            totalBeds: 10,
+            occupiedBeds: 1,
+            vacantBeds: 9,
+            reservedBeds: 0,
+            maintenanceBeds: 0,
+            totalStudents: 1,
+            collectedThisMonth: 0,
+            pendingThisMonth: 6500,
+            openComplaints: 0,
+            newLeads: 0,
+            pendingUpiApprovals: 0,
+          },
+          financialSummary: {
+            periodLabel: 'Dec 2026',
+            monthlyIncome: 0,
+            monthlyExpenses: 0,
+            netProfit: 0,
+          },
+          revenueSeries: [],
+          overdueTenants: [],
+          unpaidInvoices: [
+            {
+              invoiceId: 901,
+              invoiceNumber: 'PGD/2026-27/0901',
+              tenantId: 41,
+              tenantName: 'Kiran Staying',
+              tenantPhone: '9876543210',
+              propertyName: 'Sri Sai PG',
+              roomNumber: '101',
+              dueDate: '2026-12-31',
+              balanceDue: 6500,
+              status: 'UNPAID',
+              periodLabel: 'Dec 2026',
+            },
+          ],
+          upcomingMoveOuts: [],
+          needsAttention: {
+            overdueInvoices: [],
+            partialInvoices: [],
+            pendingInvoices: [
+              {
+                invoiceId: 901,
+                invoiceNumber: 'PGD/2026-27/0901',
+                tenantId: 41,
+                tenantName: 'Kiran Staying',
+                tenantPhone: '9876543210',
+                propertyName: 'Sri Sai PG',
+                roomNumber: '101',
+                dueDate: '2026-12-31',
+                balanceDue: 6500,
+                status: 'UNPAID',
+                periodLabel: 'Dec 2026',
+              },
+            ],
+            unresolvedComplaints: [],
+            newEnquiries: [],
+            maintenanceBeds: [],
+          },
+          properties: [{ id: 1, name: 'Sri Sai PG', isPublic: true, photos: [], latitude: null, longitude: null }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }) as typeof fetch;
+
+  try {
+    await withMountedDom(async ({ container, createTrackedRoot }) => {
+      const root = createTrackedRoot(container);
+      await act(async () => {
+        root.render(
+          <MemoryRouter initialEntries={['/dashboard']}>
+            <ToastProvider>
+              <LanguageProvider>
+                <AuthContext.Provider value={makeAuthValue('OWNER')}>
+                  <OverviewPage />
+                </AuthContext.Provider>
+              </LanguageProvider>
+            </ToastProvider>
+          </MemoryRouter>
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      assert.ok(container.textContent.includes('₹6.5k'), 'Due KPI tile renders ₹6.5k for UNPAID staying student');
+      assert.ok(container.textContent.includes('Kiran Staying'), 'Home screen notifications list shows UNPAID due student');
+      assert.equal(
+        container.textContent.includes('All clear'),
+        false,
+        'Home screen must not show All clear when an UNPAID opening/book-migration due exists'
+      );
+      assert.ok(container.querySelector('[data-testid="dock-badge-rent"]'), 'Rent dock badge highlights UNPAID due');
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('OverviewPage shows ALL 3 due students (OVERDUE, PARTIAL, and UNPAID) on Home Screen instead of stopping at 1 pending', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    if (url.includes('/api/account/notifications/inbox')) {
+      return new Response(JSON.stringify({ notifications: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.includes('/api/dashboard')) {
+      const inv1 = {
+        invoiceId: 1001,
+        invoiceNumber: 'PGD/2026-27/1001',
+        tenantId: 1,
+        tenantName: 'Arun Overdue',
+        tenantPhone: '9876500001',
+        propertyName: 'Sri Sai PG',
+        roomNumber: '101',
+        dueDate: '2026-12-05',
+        balanceDue: 6000,
+        status: 'OVERDUE',
+        periodLabel: 'Dec 2026',
+      };
+      const inv2 = {
+        invoiceId: 1002,
+        invoiceNumber: 'PGD/2026-27/1002',
+        tenantId: 2,
+        tenantName: 'Bhaskar Partial',
+        tenantPhone: '9876500002',
+        propertyName: 'Sri Sai PG',
+        roomNumber: '102',
+        dueDate: '2026-12-31',
+        balanceDue: 3000,
+        status: 'PARTIAL',
+        periodLabel: 'Dec 2026',
+      };
+      const inv3 = {
+        invoiceId: 1003,
+        invoiceNumber: 'PGD/2026-27/1003',
+        tenantId: 3,
+        tenantName: 'Charan Unpaid',
+        tenantPhone: '9876500003',
+        propertyName: 'Sri Sai PG',
+        roomNumber: '103',
+        dueDate: '2026-12-31',
+        balanceDue: 5500,
+        status: 'UNPAID',
+        periodLabel: 'Dec 2026',
+      };
+      return new Response(
+        JSON.stringify({
+          periodLabel: 'Dec 2026',
+          kpis: {
+            occupancyPct: 30,
+            totalBeds: 10,
+            occupiedBeds: 3,
+            vacantBeds: 7,
+            reservedBeds: 0,
+            maintenanceBeds: 0,
+            totalStudents: 3,
+            collectedThisMonth: 2000,
+            pendingThisMonth: 14500,
+            openComplaints: 0,
+            newLeads: 0,
+            pendingUpiApprovals: 0,
+          },
+          financialSummary: {
+            periodLabel: 'Dec 2026',
+            monthlyIncome: 2000,
+            monthlyExpenses: 0,
+            netProfit: 2000,
+          },
+          revenueSeries: [],
+          overdueTenants: [inv1, inv2, inv3],
+          unpaidInvoices: [inv1, inv2, inv3],
+          upcomingMoveOuts: [],
+          needsAttention: {
+            overdueInvoices: [inv1],
+            partialInvoices: [inv2],
+            pendingInvoices: [inv3],
+            unresolvedComplaints: [],
+            newEnquiries: [],
+            maintenanceBeds: [],
+          },
+          properties: [{ id: 1, name: 'Sri Sai PG', isPublic: true, photos: [], latitude: null, longitude: null }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }) as typeof fetch;
+
+  try {
+    await withMountedDom(async ({ container, createTrackedRoot }) => {
+      const root = createTrackedRoot(container);
+      await act(async () => {
+        root.render(
+          <MemoryRouter initialEntries={['/dashboard']}>
+            <ToastProvider>
+              <LanguageProvider>
+                <AuthContext.Provider value={makeAuthValue('OWNER')}>
+                  <OverviewPage />
+                </AuthContext.Provider>
+              </LanguageProvider>
+            </ToastProvider>
+          </MemoryRouter>
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      assert.ok(container.textContent.includes('3 pending'), 'Status pill shows 3 pending');
+      assert.ok(container.textContent.includes('3 rent due'), 'Alert strip pill shows 3 rent due');
+      assert.ok(container.textContent.includes('Arun Overdue'), '1st due student visible on Home screen');
+      assert.ok(container.textContent.includes('Bhaskar Partial'), '2nd due student visible on Home screen');
+      assert.ok(container.textContent.includes('Charan Unpaid'), '3rd due student visible on Home screen');
+      assert.equal(container.querySelector('[data-testid="dock-badge-rent"]')?.textContent, '3');
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

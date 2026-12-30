@@ -11,6 +11,7 @@ import {
   isHistoricalTenantRecord,
 } from '../historicalLogbookPolicy.ts';
 import { resolvePropertyFilter } from './authorization.ts';
+import { getIstTodayYmd } from '../paymentReceiptHelpers.ts';
 import { logServerError } from '../safeLogger.ts';
 import { applyEnquiryMasking } from '../../lib/leadMonetization.ts';
 import { buildOrgLeadAccessContext, resolveEffectiveLeadConfig } from '../leadCredits.ts';
@@ -81,6 +82,7 @@ export function createDashboardRouter(deps: DashboardRouterDeps = {}) {
         needsAttention: {
           overdueInvoices: [],
           partialInvoices: [],
+          pendingInvoices: [],
           unresolvedComplaints: [],
           newEnquiries: [],
           maintenanceBeds: [],
@@ -155,13 +157,13 @@ export function createDashboardRouter(deps: DashboardRouterDeps = {}) {
       (t) => !isHistoricalTenantRecord(t) && (t.status === 'ACTIVE' || t.status === 'NOTICE')
     ).length;
 
-    const { liveInvoices, livePayments } = excludeHistoricalBillingRecords({
+    const { liveInvoices, livePayments, historicalOpeningPaidByInvoiceId } = excludeHistoricalBillingRecords({
       tenants: allTenants,
       invoices: allInvoices,
       payments: allPayments,
     });
 
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = getIstTodayYmd();
     const paymentsByInvoice = new Map<number, typeof livePayments>();
     for (const p of livePayments) {
       if (p.approvalStatus === 'APPROVED') {
@@ -172,10 +174,20 @@ export function createDashboardRouter(deps: DashboardRouterDeps = {}) {
     }
 
     const reconciledInvoices = liveInvoices.map((inv) => {
-      const reconciled = reconcileInvoiceWithPayments(inv, paymentsByInvoice.get(inv.id) ?? [], todayStr);
+      const liveApprovedForInv = paymentsByInvoice.get(inv.id) ?? [];
+      const priorHistoricalPaid = historicalOpeningPaidByInvoiceId.get(inv.id) ?? 0;
+      const balancePayments =
+        priorHistoricalPaid > 0
+          ? [...liveApprovedForInv, { amount: priorHistoricalPaid, approvalStatus: 'APPROVED' }]
+          : liveApprovedForInv;
+      const reconciled = reconcileInvoiceWithPayments(inv, balancePayments, todayStr);
+      const livePaidAmount = Math.min(
+        Math.max(0, Math.round(inv.amount)),
+        liveApprovedForInv.reduce((sum, p) => sum + Math.max(0, Math.round(Number(p.amount) || 0)), 0)
+      );
       return {
         ...inv,
-        reconciledPaidAmount: reconciled.paidAmount,
+        reconciledPaidAmount: livePaidAmount,
         reconciledBalanceDue: reconciled.balanceDue,
         reconciledStatus: reconciled.status,
       };
@@ -406,6 +418,7 @@ export function createDashboardRouter(deps: DashboardRouterDeps = {}) {
       needsAttention: {
         overdueInvoices: unpaidInvoices.filter((i) => i.status === 'OVERDUE'),
         partialInvoices: unpaidInvoices.filter((i) => i.status === 'PARTIAL'),
+        pendingInvoices: unpaidInvoices.filter((i) => i.status === 'UNPAID' || (i.status as string) === 'PENDING'),
         unresolvedComplaints,
         newEnquiries,
         maintenanceBeds: maintenanceBedsList,

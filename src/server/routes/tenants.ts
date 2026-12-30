@@ -315,7 +315,7 @@ tenantsRouter.get('/', requireAuth, requireRole('OWNER', 'MANAGER'), async (req:
       paymentsByInvoice.set(p.invoiceId, arr);
     }
 
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = getIstTodayYmd();
     const statsByTenant = new Map<
       number,
       {
@@ -467,7 +467,7 @@ export function createAdmitTenantHandler(deps: HistoricalStayHandlersDeps = {}) 
       ? data.emergencyContactPhone.replace(/\D/g, '').slice(-10)
       : '';
     const emailLower = data.email ? data.email.trim().toLowerCase() : null;
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = getIstTodayYmd();
     const isBookMigration = data.admissionType === 'BOOK_MIGRATION';
     const enableWhatsapp = isBookMigration
       ? data.bookBillingOption !== 'DUE_THIS_MONTH' && data.sendWhatsappWelcome === true
@@ -2501,7 +2501,7 @@ tenantsRouter.post('/:id/move-out', requireAuth, requireRole('OWNER', 'MANAGER')
               )
             )
         : [];
-      const todayStr = new Date().toISOString().slice(0, 10);
+      const todayStr = getIstTodayYmd();
       const paymentsByInvoice = new Map<number, typeof tenantPayments>();
       for (const payment of tenantPayments) {
         const payments = paymentsByInvoice.get(payment.invoiceId) ?? [];

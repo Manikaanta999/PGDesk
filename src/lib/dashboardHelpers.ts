@@ -326,6 +326,7 @@ export function getTimeOfDayGreeting(hour: number): string {
 export function summarizeAttentionCounts(counts: {
   overdueRent: number;
   partialRent: number;
+  pendingRent?: number;
   unresolvedComplaints: number;
   newEnquiries: number;
   maintenanceBeds: number;
@@ -333,6 +334,7 @@ export function summarizeAttentionCounts(counts: {
   return (
     Math.max(0, counts.overdueRent) +
     Math.max(0, counts.partialRent) +
+    Math.max(0, counts.pendingRent ?? 0) +
     Math.max(0, counts.unresolvedComplaints) +
     Math.max(0, counts.newEnquiries) +
     Math.max(0, counts.maintenanceBeds)
