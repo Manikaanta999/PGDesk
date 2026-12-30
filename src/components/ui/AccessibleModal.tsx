@@ -1,4 +1,5 @@
 import React from 'react';
+import { createPortal } from 'react-dom';
 import { useAccessibleDialog } from './useAccessibleDialog';
 
 export interface AccessibleModalProps {
@@ -27,7 +28,7 @@ export function AccessibleModal({
   const dialogRef = useAccessibleDialog(open, busy, onClose);
   if (!open) return null;
 
-  return (
+  const dialogNode = (
     <div
       ref={dialogRef}
       tabIndex={-1}
@@ -50,4 +51,9 @@ export function AccessibleModal({
       {children}
     </div>
   );
+
+  if (typeof document !== 'undefined' && document.body) {
+    return createPortal(dialogNode, document.body);
+  }
+  return dialogNode;
 }

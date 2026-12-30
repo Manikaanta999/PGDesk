@@ -12,6 +12,13 @@ export function useAccessibleDialog(open: boolean, busy: boolean, onClose: () =>
     if (!open || !dialog || typeof document === 'undefined') return;
 
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const lockCount = Number(document.body.getAttribute('data-pg-scroll-locks') || '0');
+    if (lockCount === 0) {
+      document.body.setAttribute('data-pg-prev-overflow', document.body.style.overflow ?? '');
+    }
+    document.body.setAttribute('data-pg-scroll-locks', String(lockCount + 1));
+    document.body.style.overflow = 'hidden';
+
     const priorInertState = new Map<HTMLElement, boolean>();
     let activeNode: Node = dialog;
 
@@ -77,6 +84,15 @@ export function useAccessibleDialog(open: boolean, busy: boolean, onClose: () =>
     document.addEventListener('keydown', handleKeyDown, true);
     return () => {
       document.removeEventListener('keydown', handleKeyDown, true);
+      const nextCount = Math.max(0, Number(document.body.getAttribute('data-pg-scroll-locks') || '1') - 1);
+      if (nextCount === 0) {
+        const prevOverflow = document.body.getAttribute('data-pg-prev-overflow') ?? '';
+        document.body.removeAttribute('data-pg-scroll-locks');
+        document.body.removeAttribute('data-pg-prev-overflow');
+        document.body.style.overflow = prevOverflow;
+      } else {
+        document.body.setAttribute('data-pg-scroll-locks', String(nextCount));
+      }
       for (const [element, wasInert] of priorInertState) {
         element.inert = wasInert;
       }

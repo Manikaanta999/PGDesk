@@ -685,10 +685,12 @@ test('ConfirmDialog and AccessibleModal enforce focus-trap/Escape/inert semantic
     };
 
     await renderModal(true);
-    const dialog = container.querySelector('[role="dialog"]');
+    const dialog = doc.body.querySelector('[role="dialog"]');
     assert.ok(dialog);
+    assert.equal(dialog.parentNode, doc.body);
     assert.equal(dialog.getAttribute('aria-modal'), 'true');
     assert.equal(sibling.inert, true);
+    assert.equal(doc.body.style.overflow, 'hidden');
 
     busy = true;
     await renderModal(true);
@@ -706,6 +708,7 @@ test('ConfirmDialog and AccessibleModal enforce focus-trap/Escape/inert semantic
 
     await renderModal(false);
     assert.equal(sibling.inert, false);
+    assert.equal(doc.body.style.overflow, '');
 
     // ConfirmDialog also wires useAccessibleDialog
     let cancelCount = 0;
@@ -722,7 +725,7 @@ test('ConfirmDialog and AccessibleModal enforce focus-trap/Escape/inert semantic
         />
       );
     });
-    const confirmDlg = container.querySelector('[role="dialog"]');
+    const confirmDlg = doc.body.querySelector('[role="dialog"]');
     assert.ok(confirmDlg);
     assert.equal(confirmDlg.getAttribute('tabindex'), '-1');
     assert.equal(sibling.inert, true);
@@ -1717,7 +1720,7 @@ test('SendManualWhatsappModal previews monthly quota, sends manual WhatsApp mess
   }) as typeof fetch;
 
   try {
-    await withMountedDom(async ({ container, clickEl, createTrackedRoot }) => {
+    await withMountedDom(async ({ doc, container, clickEl, createTrackedRoot }) => {
       const root = createTrackedRoot(container);
       await act(async () => {
         root.render(
@@ -1745,12 +1748,12 @@ test('SendManualWhatsappModal previews monthly quota, sends manual WhatsApp mess
         await Promise.resolve();
       });
 
-      assert.ok(container.textContent.includes('142 / 150 free left this month'));
-      assert.ok(container.textContent.includes('Rent Due / Overdue Reminder'));
-      assert.ok(container.textContent.includes('Welcome & Joining Confirmation'));
-      assert.ok(container.textContent.includes('Latest Payment Receipt'));
+      assert.ok(doc.body.textContent.includes('142 / 150 free left this month'));
+      assert.ok(doc.body.textContent.includes('Rent Due / Overdue Reminder'));
+      assert.ok(doc.body.textContent.includes('Welcome & Joining Confirmation'));
+      assert.ok(doc.body.textContent.includes('Latest Payment Receipt'));
 
-      const formEl = container.getElementsByTagName('form')[0];
+      const formEl = doc.body.getElementsByTagName('form')[0];
       assert.ok(formEl);
       await act(async () => {
         formEl.dispatchEvent(new ShimEvent('submit', { bubbles: true, cancelable: true }));
@@ -1759,7 +1762,7 @@ test('SendManualWhatsappModal previews monthly quota, sends manual WhatsApp mess
         await Promise.resolve();
       });
       assert.equal(sendCalls, 1);
-      assert.ok(container.textContent.includes('WhatsApp message delivered to Karthik Rao.'));
+      assert.ok(doc.body.textContent.includes('WhatsApp message delivered to Karthik Rao.'));
 
       failWith402 = true;
       await act(async () => {
@@ -1769,7 +1772,7 @@ test('SendManualWhatsappModal previews monthly quota, sends manual WhatsApp mess
         await Promise.resolve();
       });
       assert.equal(sendCalls, 2);
-      assert.ok(container.textContent.includes('Recharge Notification Wallet'));
+      assert.ok(doc.body.textContent.includes('Recharge Notification Wallet'));
     });
   } finally {
     globalThis.fetch = originalFetch;
@@ -1966,7 +1969,7 @@ test('OverviewPage renders Header Bell + Badge, 1-line alert strip (<=2 pills), 
   }) as typeof fetch;
 
   try {
-    await withMountedDom(async ({ container, clickEl, createTrackedRoot }) => {
+    await withMountedDom(async ({ doc, container, clickEl, createTrackedRoot }) => {
       const root = createTrackedRoot(container);
       await act(async () => {
         root.render(
@@ -2000,7 +2003,7 @@ test('OverviewPage renders Header Bell + Badge, 1-line alert strip (<=2 pills), 
       assert.ok(container.querySelector('[data-testid="dock-badge-more"]'), 'More dock badge renders');
 
       await clickEl(bellButton);
-      const sheet = container
+      const sheet = doc.body
         .querySelectorAll('[role="dialog"]')
         .find((el) => el.getAttribute('aria-label') === 'Notifications');
       assert.ok(sheet, 'Notifications Bottom Sheet opens on bell click');
@@ -2096,7 +2099,7 @@ test('TenantsPage Onboard New Tenant (?new=1) renders responsive mobile sheet, s
   }) as typeof fetch;
 
   try {
-    await withMountedDom(async ({ container, clickEl, createTrackedRoot }) => {
+    await withMountedDom(async ({ doc, container, clickEl, createTrackedRoot }) => {
       const root = createTrackedRoot(container);
       await act(async () => {
         root.render(
@@ -2115,8 +2118,15 @@ test('TenantsPage Onboard New Tenant (?new=1) renders responsive mobile sheet, s
         await Promise.resolve();
       });
 
-      const dialog = container.querySelector('[aria-label="Onboard New Tenant"]');
-      assert.ok(dialog, 'Onboard New Tenant dialog renders on ?new=1');
+      const dialog = doc.body.querySelector('[aria-label="Onboard New Tenant"]');
+      assert.ok(dialog, 'Onboard New Tenant dialog portals to document.body on ?new=1');
+      assert.equal(dialog.parentNode, doc.body, 'Dialog renders at root portal outside page container');
+      assert.equal(
+        container.querySelector('[aria-label="Onboard New Tenant"]'),
+        null,
+        'Dialog must not sit trapped inside nested page flow'
+      );
+      assert.equal(doc.body.style.overflow, 'hidden', 'Body scroll locks while onboarding modal is open');
 
       // Toolbar must NOT show standalone Add Previous Stay button; keeps Download CSV and Add Student
       assert.equal(
@@ -2135,11 +2145,14 @@ test('TenantsPage Onboard New Tenant (?new=1) renders responsive mobile sheet, s
 
       const sheet = dialog
         .getElementsByTagName('div')
-        .find((d) => (d.getAttribute('class') || '').includes('rounded-t-2xl'));
-      assert.ok(sheet, 'Mobile container uses bottom sheet rounded-t-2xl');
-      assert.ok(sheet.getAttribute('class')?.includes('w-full'));
-      assert.ok(sheet.getAttribute('class')?.includes('max-w-full'));
-      assert.ok(sheet.getAttribute('class')?.includes('overflow-x-hidden'));
+        .find((d) => (d.getAttribute('class') || '').includes('h-[100dvh]'));
+      assert.ok(sheet, 'Mobile container uses full-viewport h-[100dvh] sheet');
+      const sheetCls = sheet.getAttribute('class') || '';
+      assert.ok(sheetCls.includes('w-full'));
+      assert.ok(sheetCls.includes('rounded-none'));
+      assert.ok(sheetCls.includes('md:max-h-[90dvh]'));
+      assert.ok(sheetCls.includes('md:rounded-2xl'));
+      assert.ok(sheetCls.includes('overflow-x-hidden'));
 
       const closeBtn = dialog.querySelector('[aria-label="Close onboarding wizard"]');
       assert.ok(closeBtn?.getAttribute('class')?.includes('shrink-0'));
@@ -2152,7 +2165,8 @@ test('TenantsPage Onboard New Tenant (?new=1) renders responsive mobile sheet, s
         .getElementsByTagName('div')
         .find((d) => (d.getAttribute('class') || '').includes('overscroll-contain'));
       assert.ok(scrollBody, 'Scrollable body prevents scroll chaining');
-      assert.ok(scrollBody.getAttribute('class')?.includes('pb-24'));
+      assert.ok(scrollBody.getAttribute('class')?.includes('flex-1'));
+      assert.equal(scrollBody.getAttribute('class')?.includes('pb-24'), false);
 
       // Starter mode toggle: New Joining (default) vs Already Staying (From Book)
       const modeGroup = scrollBody.querySelector('[aria-label="Student admission mode"]');
@@ -2189,13 +2203,20 @@ test('TenantsPage Onboard New Tenant (?new=1) renders responsive mobile sheet, s
 
       const stickyFooter = sheet
         .getElementsByTagName('div')
-        .find((d) => (d.getAttribute('class') || '').includes('sticky'));
+        .find((d) => {
+          const cls = d.getAttribute('class') || '';
+          return cls.includes('shrink-0') && cls.includes('border-t');
+        });
       assert.ok(stickyFooter, 'Sticky action footer renders');
-      assert.ok(stickyFooter.getAttribute('class')?.includes('bottom-0'));
       const footerBtns = stickyFooter.getElementsByTagName('button');
       assert.equal(footerBtns.length, 2);
       assert.ok(footerBtns[0].getAttribute('class')?.includes('flex-1'));
       assert.ok(footerBtns[1].getAttribute('class')?.includes('flex-1'));
+
+      // Closing removes portal & backdrop cleanly and restores body scroll
+      await clickEl(closeBtn!);
+      assert.equal(doc.body.querySelector('[aria-label="Onboard New Tenant"]'), null);
+      assert.equal(doc.body.style.overflow, '');
     });
   } finally {
     globalThis.fetch = originalFetch;

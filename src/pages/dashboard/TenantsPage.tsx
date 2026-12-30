@@ -978,7 +978,7 @@ export function TenantsPage() {
           }}
           ariaLabel="Onboard New Tenant"
         >
-          <div className="pg-modal-panel mx-0 flex max-h-[calc(100dvh-1rem)] w-full max-w-full flex-col overflow-x-hidden rounded-t-2xl border border-slate-200 bg-white shadow-2xl md:max-h-[88vh] md:max-w-xl md:rounded-2xl dark:border-white/10 dark:bg-[#0B1220]">
+          <div className="pg-modal-panel mx-0 flex h-[100dvh] w-full max-w-full flex-col overflow-x-hidden rounded-none border-0 bg-white shadow-2xl md:h-auto md:max-h-[90dvh] md:max-w-xl md:rounded-2xl md:border md:border-slate-200 dark:bg-[#0B1220] dark:md:border-white/10">
             <div className="shrink-0 border-b border-slate-200 px-4 pb-3.5 pt-4 md:px-6 md:pb-4 md:pt-5 dark:border-white/10">
               <div className="flex items-center justify-between gap-3">
                 <h3 className="min-w-0 font-display text-lg font-semibold text-slate-900 dark:text-white">
@@ -1020,7 +1020,7 @@ export function TenantsPage() {
               </div>
             </div>
 
-            <div className="min-h-0 flex-1 max-h-[calc(100dvh-5.5rem)] overflow-y-auto overflow-x-hidden overscroll-contain px-4 py-4 pb-24 md:px-6 md:pb-6">
+            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overflow-x-hidden overscroll-contain px-4 py-4 md:px-6">
             {step === 1 && (
               <div className="space-y-4">
                 <div
@@ -1622,7 +1622,7 @@ export function TenantsPage() {
                 />
               </div>
             )}
-            <div className="sticky bottom-0 z-10 mt-auto flex shrink-0 items-center gap-3 border-t border-slate-200 bg-white/95 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur md:justify-between md:px-6 md:py-4 dark:border-white/10 dark:bg-[#0b131c]/95">
+            <div className="mt-auto flex shrink-0 items-center gap-3 border-t border-slate-200 bg-white/95 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur md:justify-between md:px-6 md:py-4 dark:border-white/10 dark:bg-[#0b131c]/95">
               <button
                 type="button"
                 onClick={() => {

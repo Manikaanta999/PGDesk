@@ -1657,15 +1657,15 @@ test('Mounted OTP Modals: STEP_UP_CHALLENGE_LOCKED (900s) does not block request
         );
       });
 
-      const otpInput = container.querySelector('#publish-otp-input');
+      const otpInput = doc.body.querySelector('#publish-otp-input');
       assert.ok(otpInput);
       await setInput(otpInput, '999999');
 
-      const submitBtn = findButtonByText(container, 'Confirm & Publish');
+      const submitBtn = findButtonByText(doc.body, 'Confirm & Publish');
       assert.ok(submitBtn);
       await clickEl(submitBtn);
 
-      const requestNewBtn = findButtonByText(container, 'Request new code');
+      const requestNewBtn = findButtonByText(doc.body, 'Request new code');
       assert.ok(requestNewBtn, 'Button should indicate requesting a new code');
       assert.equal(
         requestNewBtn.disabled,
@@ -1673,7 +1673,7 @@ test('Mounted OTP Modals: STEP_UP_CHALLENGE_LOCKED (900s) does not block request
         'Request new code must NOT be blocked by the 900s verification lockout'
       );
       assert.ok(
-        container.textContent.includes('The locked verification challenge was invalidated'),
+        doc.body.textContent.includes('The locked verification challenge was invalidated'),
         'Should inform admin that locked challenge was invalidated'
       );
 
@@ -1724,19 +1724,19 @@ test('Mounted OTP Modals: STEP_UP_CHALLENGE_LOCKED (900s) does not block request
         );
       });
 
-      const retireOtpInput = container.querySelector('#retire-otp-input');
+      const retireOtpInput = doc.body.querySelector('#retire-otp-input');
       assert.ok(retireOtpInput);
       await setInput(retireOtpInput, '999999');
 
-      const retireSubmitBtn = findButtonByText(container, 'Confirm & Retire');
+      const retireSubmitBtn = findButtonByText(doc.body, 'Confirm & Retire');
       assert.ok(retireSubmitBtn);
       await clickEl(retireSubmitBtn);
 
-      const retireRequestNewBtn = findButtonByText(container, 'Request new code');
+      const retireRequestNewBtn = findButtonByText(doc.body, 'Request new code');
       assert.ok(retireRequestNewBtn);
       assert.equal(retireRequestNewBtn.disabled, false);
       assert.ok(
-        container.textContent.includes('The locked verification challenge was invalidated')
+        doc.body.textContent.includes('The locked verification challenge was invalidated')
       );
 
       await act(async () => {
@@ -1810,7 +1810,7 @@ test('Retirement stale revision reload invalidates the old challenge and require
       return new Response('{}', { status: 404 });
     }) as typeof fetch;
 
-    await withMountedDom(async ({ container, clickEl, setInput, createTrackedRoot }) => {
+    await withMountedDom(async ({ doc, container, clickEl, setInput, createTrackedRoot }) => {
       const root = createTrackedRoot(container);
       const initialChallenge: PricingPublicationChallengeResponse = {
         ...freshChallenge,
@@ -1844,26 +1844,26 @@ test('Retirement stale revision reload invalidates the old challenge and require
         );
       });
 
-      await setInput(container.querySelector('#retire-otp-input')!, '123456');
-      await clickEl(findButtonByText(container, 'Confirm & Retire')!);
+      await setInput(doc.body.querySelector('#retire-otp-input')!, '123456');
+      await clickEl(findButtonByText(doc.body, 'Confirm & Retire')!);
       assert.equal(retireCalls, 1);
-      assert.ok(container.textContent.includes('Reload latest pricing state'));
-      assert.equal(findButtonByText(container, 'Confirm & Retire')?.disabled, true);
+      assert.ok(doc.body.textContent.includes('Reload latest pricing state'));
+      assert.equal(findButtonByText(doc.body, 'Confirm & Retire')?.disabled, true);
 
-      await clickEl(findButtonByText(container, 'Reload latest pricing state')!);
+      await clickEl(findButtonByText(doc.body, 'Reload latest pricing state')!);
       assert.equal(reloadCalls, 1);
-      assert.ok(container.textContent.includes('PUBLISHED at revision 4'));
-      assert.ok(findButtonByText(container, 'Request Step-Up Verification Code'));
+      assert.ok(doc.body.textContent.includes('PUBLISHED at revision 4'));
+      assert.ok(findButtonByText(doc.body, 'Request Step-Up Verification Code'));
       assert.equal(retireCalls, 1, 'Reload must not retry the retirement');
 
-      await clickEl(findButtonByText(container, 'Request Step-Up Verification Code')!);
+      await clickEl(findButtonByText(doc.body, 'Request Step-Up Verification Code')!);
       assert.equal(challengeCalls, 1);
       assert.equal(requestedRevision, 4, 'A new challenge must bind to the reloaded revision');
-      await setInput(container.querySelector('#retire-otp-input')!, '654321');
-      await clickEl(findButtonByText(container, 'Confirm & Retire')!);
+      await setInput(doc.body.querySelector('#retire-otp-input')!, '654321');
+      await clickEl(findButtonByText(doc.body, 'Confirm & Retire')!);
       assert.equal(retireCalls, 2);
       assert.equal(retiredCallbackCount, 1);
-      assert.ok(container.textContent.includes('has been RETIRED'));
+      assert.ok(doc.body.textContent.includes('has been RETIRED'));
       await act(async () => root.unmount());
     });
   } finally {
@@ -1888,7 +1888,7 @@ test('Retirement already-retired state and reload failures remain explicit and n
       return new Response('{}', { status: 404 });
     }) as typeof fetch;
 
-    await withMountedDom(async ({ container, clickEl, createTrackedRoot }) => {
+    await withMountedDom(async ({ doc, container, clickEl, createTrackedRoot }) => {
       const root = createTrackedRoot(container);
       let retireCount = 0;
       await act(async () => {
@@ -1913,12 +1913,12 @@ test('Retirement already-retired state and reload failures remain explicit and n
         );
       });
 
-      await clickEl(findButtonByText(container, 'Request Step-Up Verification Code')!);
-      await clickEl(findButtonByText(container, 'Reload latest pricing state')!);
-      assert.ok(container.textContent.includes('Version is RETIRED'));
-      assert.ok(container.textContent.includes('Latest server revision: 4'));
-      assert.ok(container.textContent.includes('cannot be retired'));
-      assert.equal(findButtonByText(container, 'Request Step-Up Verification Code')?.disabled, true);
+      await clickEl(findButtonByText(doc.body, 'Request Step-Up Verification Code')!);
+      await clickEl(findButtonByText(doc.body, 'Reload latest pricing state')!);
+      assert.ok(doc.body.textContent.includes('Version is RETIRED'));
+      assert.ok(doc.body.textContent.includes('Latest server revision: 4'));
+      assert.ok(doc.body.textContent.includes('cannot be retired'));
+      assert.equal(findButtonByText(doc.body, 'Request Step-Up Verification Code')?.disabled, true);
       assert.equal(retireCount, 0);
       await act(async () => root.unmount());
     });
@@ -1936,7 +1936,7 @@ test('Retirement already-retired state and reload failures remain explicit and n
       return new Response('{}', { status: 404 });
     }) as typeof fetch;
 
-    await withMountedDom(async ({ container, clickEl, setInput, createTrackedRoot }) => {
+    await withMountedDom(async ({ doc, container, clickEl, setInput, createTrackedRoot }) => {
       const root = createTrackedRoot(container);
       await act(async () => {
         root.render(
@@ -1970,11 +1970,11 @@ test('Retirement already-retired state and reload failures remain explicit and n
           </ToastProvider>
         );
       });
-      await setInput(container.querySelector('#retire-otp-input')!, '123456');
-      await clickEl(findButtonByText(container, 'Confirm & Retire')!);
-      await clickEl(findButtonByText(container, 'Reload latest pricing state')!);
-      assert.ok(container.textContent.includes('latest state unavailable'));
-      assert.equal(container.textContent.includes('has been RETIRED'), false);
+      await setInput(doc.body.querySelector('#retire-otp-input')!, '123456');
+      await clickEl(findButtonByText(doc.body, 'Confirm & Retire')!);
+      await clickEl(findButtonByText(doc.body, 'Reload latest pricing state')!);
+      assert.ok(doc.body.textContent.includes('latest state unavailable'));
+      assert.equal(doc.body.textContent.includes('has been RETIRED'), false);
       await act(async () => root.unmount());
     });
   } finally {
@@ -2019,7 +2019,7 @@ test('Expired retirement verification challenge cannot be reused and requires a 
       return new Response('{}', { status: 404 });
     }) as typeof fetch;
 
-    await withMountedDom(async ({ container, clickEl, setInput, createTrackedRoot }) => {
+    await withMountedDom(async ({ doc, container, clickEl, setInput, createTrackedRoot }) => {
       const root = createTrackedRoot(container);
       await act(async () => {
         root.render(
@@ -2046,15 +2046,15 @@ test('Expired retirement verification challenge cannot be reused and requires a 
         );
       });
 
-      await setInput(container.querySelector('#retire-otp-input')!, '123456');
-      await clickEl(findButtonByText(container, 'Confirm & Retire')!);
+      await setInput(doc.body.querySelector('#retire-otp-input')!, '123456');
+      await clickEl(findButtonByText(doc.body, 'Confirm & Retire')!);
       assert.equal(retireCalls, 1);
-      assert.ok(container.textContent.includes('verification challenge was invalidated'));
-      assert.equal(findButtonByText(container, 'Confirm & Retire')?.disabled, true);
+      assert.ok(doc.body.textContent.includes('verification challenge was invalidated'));
+      assert.equal(findButtonByText(doc.body, 'Confirm & Retire')?.disabled, true);
 
-      await clickEl(findButtonByText(container, 'Request new code')!);
+      await clickEl(findButtonByText(doc.body, 'Request new code')!);
       assert.equal(challengeCalls, 1);
-      assert.equal(container.querySelector('#retire-otp-input')?.value, '');
+      assert.equal(doc.body.querySelector('#retire-otp-input')?.value, '');
       assert.equal(retireCalls, 1, 'An expired challenge must not cause another retirement request');
       await act(async () => root.unmount());
     });
@@ -2095,7 +2095,7 @@ test('Publication dialog traps focus, makes background inert, and restores focus
         );
       });
 
-      const dialog = container.querySelector('[role="dialog"]');
+      const dialog = doc.body.querySelector('[role="dialog"]');
       assert.ok(dialog);
       assert.equal(dialog.getAttribute('aria-describedby'), 'publish-modal-description');
       assert.equal(invoker.inert, true, 'Background controls should be inert while the dialog is open');
@@ -2117,7 +2117,7 @@ test('Publication dialog traps focus, makes background inert, and restores focus
       assert.equal(shiftTabEvent.defaultPrevented, true);
       assert.equal(doc.activeElement === lastButton, true, 'Shift+Tab from the first control should wrap to the last');
 
-      await clickEl(findButtonByText(container, 'Request Email Verification Code')!);
+      await clickEl(findButtonByText(doc.body, 'Request Email Verification Code')!);
       assert.equal(typeof resolveRequest, 'function');
       const busyEscape = new ShimEvent('keydown', { key: 'Escape', cancelable: true });
       doc.dispatchEvent(busyEscape);
