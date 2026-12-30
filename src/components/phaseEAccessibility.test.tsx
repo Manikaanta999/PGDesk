@@ -2071,3 +2071,102 @@ test('OverviewPage renders Header Bell + Badge, 1-line alert strip (<=2 pills), 
     globalThis.fetch = originalFetch;
   }
 });
+
+test('TenantsPage Onboard New Tenant (?new=1) renders responsive mobile sheet, step progressbar, single-column inputs, and sticky footer', async () => {
+  const { TenantsPage } = await import('../pages/dashboard/TenantsPage.tsx');
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes('/api/tenants')) {
+      return new Response(
+        JSON.stringify({
+          tenants: [],
+          properties: [{ id: 1, name: 'Sri Sai PG', city: 'Guntur', recordStatus: 'ACTIVE', automationEnabled: true }],
+          billingDayDefault: 1,
+          dueDaysAfterInvoice: 5,
+          gstRatePct: 0,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.includes('/api/properties/1/bed-map')) {
+      return new Response(JSON.stringify({ floors: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }) as typeof fetch;
+
+  try {
+    await withMountedDom(async ({ container, createTrackedRoot }) => {
+      const root = createTrackedRoot(container);
+      await act(async () => {
+        root.render(
+          <MemoryRouter initialEntries={['/dashboard/tenants?new=1']}>
+            <ToastProvider>
+              <LanguageProvider>
+                <AuthContext.Provider value={makeAuthValue('OWNER')}>
+                  <TenantsPage />
+                </AuthContext.Provider>
+              </LanguageProvider>
+            </ToastProvider>
+          </MemoryRouter>
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const dialog = container.querySelector('[aria-label="Onboard New Tenant"]');
+      assert.ok(dialog, 'Onboard New Tenant dialog renders on ?new=1');
+
+      const sheet = dialog
+        .getElementsByTagName('div')
+        .find((d) => (d.getAttribute('class') || '').includes('rounded-t-2xl'));
+      assert.ok(sheet, 'Mobile container uses bottom sheet rounded-t-2xl');
+      assert.ok(sheet.getAttribute('class')?.includes('w-full'));
+      assert.ok(sheet.getAttribute('class')?.includes('max-w-full'));
+      assert.ok(sheet.getAttribute('class')?.includes('overflow-x-hidden'));
+
+      const closeBtn = dialog.querySelector('[aria-label="Close onboarding wizard"]');
+      assert.ok(closeBtn?.getAttribute('class')?.includes('shrink-0'));
+
+      const progressBar = dialog.querySelector('[role="progressbar"]');
+      assert.equal(progressBar?.getAttribute('aria-valuenow'), '1');
+      assert.ok(dialog.textContent.includes('Step 1 of 4 · Personal Details'));
+
+      const scrollBody = sheet
+        .getElementsByTagName('div')
+        .find((d) => (d.getAttribute('class') || '').includes('overscroll-contain'));
+      assert.ok(scrollBody, 'Scrollable body prevents scroll chaining');
+      assert.ok(scrollBody.getAttribute('class')?.includes('pb-24'));
+
+      const step1Grid = scrollBody
+        .getElementsByTagName('div')
+        .find((d) => (d.getAttribute('class') || '').includes('grid-cols-1'));
+      assert.ok(step1Grid, 'Step 1 stacks fields cleanly in single column on mobile');
+
+      const inputs = step1Grid.getElementsByTagName('input');
+      assert.equal(inputs.length, 5);
+      for (const inp of inputs) {
+        const cls = inp.getAttribute('class') || '';
+        assert.ok(cls.includes('w-full'));
+        assert.ok(cls.includes('min-w-0'));
+        assert.ok(cls.includes('h-11'));
+        assert.ok(cls.includes('text-base'));
+      }
+      assert.equal(inputs[1].getAttribute('type'), 'tel');
+      assert.equal(inputs[2].getAttribute('type'), 'email');
+
+      const stickyFooter = sheet
+        .getElementsByTagName('div')
+        .find((d) => (d.getAttribute('class') || '').includes('sticky'));
+      assert.ok(stickyFooter, 'Sticky action footer renders');
+      assert.ok(stickyFooter.getAttribute('class')?.includes('bottom-0'));
+      const footerBtns = stickyFooter.getElementsByTagName('button');
+      assert.equal(footerBtns.length, 2);
+      assert.ok(footerBtns[0].getAttribute('class')?.includes('flex-1'));
+      assert.ok(footerBtns[1].getAttribute('class')?.includes('flex-1'));
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

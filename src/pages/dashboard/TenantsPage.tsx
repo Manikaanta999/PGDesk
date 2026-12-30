@@ -945,101 +945,119 @@ export function TenantsPage() {
         <AccessibleModal
           open
           busy={submitting}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-md"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/65 p-0 backdrop-blur-md md:items-center md:p-4"
           onClose={() => {
             setWizardOpen(false);
             setSearchParams({});
           }}
           ariaLabel="Onboard New Tenant"
         >
-          <div className="pg-modal-panel flex max-h-[88vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-white/10 dark:bg-[#0B1220]">
-            <div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-6 pb-4 pt-5 dark:border-white/10">
-              <div>
-                <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">Onboard New Tenant</h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Step {step} of 4 · {step === 1 ? 'Personal Details' : step === 2 ? 'KYC & Emergency Contact (Optional)' : step === 3 ? 'Bed Assignment' : 'Rent & Deposit'}
-                </p>
+          <div className="pg-modal-panel mx-0 flex max-h-[calc(100dvh-1rem)] w-full max-w-full flex-col overflow-x-hidden rounded-t-2xl border border-slate-200 bg-white shadow-2xl md:max-h-[88vh] md:max-w-xl md:rounded-2xl dark:border-white/10 dark:bg-[#0B1220]">
+            <div className="shrink-0 border-b border-slate-200 px-4 pb-3.5 pt-4 md:px-6 md:pb-4 md:pt-5 dark:border-white/10">
+              <div className="flex items-center justify-between gap-3">
+                <h3 className="min-w-0 font-display text-lg font-semibold text-slate-900 dark:text-white">
+                  Onboard New Tenant
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWizardOpen(false);
+                    setSearchParams({});
+                  }}
+                  aria-label="Close onboarding wizard"
+                  className="inline-flex h-10 w-10 min-h-10 min-w-10 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-white/10"
+                >
+                  <X className="h-4 w-4" />
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setWizardOpen(false);
-                  setSearchParams({});
-                }}
-                aria-label="Close onboarding wizard"
-                className="inline-flex min-h-10 min-w-10 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-white/10"
+              <p className="mt-2 text-xs font-medium text-slate-500 dark:text-slate-400">
+                Step {step} of 4 · {step === 1 ? 'Personal Details' : step === 2 ? 'KYC & Emergency Contact (Optional)' : step === 3 ? 'Bed Assignment' : 'Rent & Deposit'}
+              </p>
+              <div
+                role="progressbar"
+                aria-label="Onboarding step progress"
+                aria-valuemin={1}
+                aria-valuemax={4}
+                aria-valuenow={step}
+                className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800"
               >
-                <X className="h-4 w-4" />
-              </button>
+                <div
+                  className="h-full rounded-full bg-[#065F46] transition-[width] duration-200 dark:bg-emerald-500"
+                  style={{ width: `${(step / 4) * 100}%` }}
+                />
+              </div>
             </div>
 
-            <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4">
+            <div className="min-h-0 flex-1 max-h-[calc(100dvh-5.5rem)] overflow-y-auto overflow-x-hidden overscroll-contain px-4 py-4 pb-24 md:px-6 md:pb-6">
             {step === 1 && (
-              <div className="mt-5 grid gap-3 sm:grid-cols-2">
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-medium">Full Name *</label>
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <div className="min-w-0 md:col-span-2">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Full Name *</label>
                   <input
                     required
                     value={form.name}
                     onChange={(e) => setForm({ ...form, name: e.target.value })}
                     placeholder="Resident full name"
-                    className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    className="mt-1.5 h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3.5 text-base text-slate-900 focus:border-emerald-500 focus:outline-none md:text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                   />
                 </div>
-                <div className="sm:col-span-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
+                <div className="w-full min-w-0 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs leading-relaxed text-slate-600 md:col-span-2 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
                   Mobile number is required for resident records. Student login account linking is optional.
                 </div>
-                <div>
-                  <label className="block text-xs font-medium">Mobile Number *</label>
+                <div className="min-w-0">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Mobile Number *</label>
                   <input
+                    type="tel"
+                    inputMode="tel"
                     required
                     value={form.phone}
                     onChange={(e) => setForm({ ...form, phone: e.target.value })}
                     placeholder="+91 98765 43210"
-                    className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    className="mt-1.5 h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3.5 text-base text-slate-900 focus:border-emerald-500 focus:outline-none md:text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-medium">Email Address</label>
+                <div className="min-w-0">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Email Address</label>
                   <input
                     type="email"
+                    inputMode="email"
                     value={form.email}
                     onChange={(e) => setForm({ ...form, email: e.target.value })}
                     placeholder="resident@company.com"
-                    className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    className="mt-1.5 h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3.5 text-base text-slate-900 focus:border-emerald-500 focus:outline-none md:text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-medium">Occupation</label>
+                <div className="min-w-0">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Occupation</label>
                   <input
                     value={form.occupation}
                     onChange={(e) => setForm({ ...form, occupation: e.target.value })}
-                    className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    className="mt-1.5 h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3.5 text-base text-slate-900 focus:border-emerald-500 focus:outline-none md:text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-medium">Company / College</label>
+                <div className="min-w-0">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Company / College</label>
                   <input
                     value={form.companyOrCollege}
                     onChange={(e) => setForm({ ...form, companyOrCollege: e.target.value })}
                     placeholder="e.g., Infosys / Christ Univ"
-                    className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    className="mt-1.5 h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3.5 text-base text-slate-900 focus:border-emerald-500 focus:outline-none md:text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                   />
                 </div>
               </div>
             )}
 
             {step === 2 && (
-              <div className="mt-5 grid gap-3 sm:grid-cols-2">
-                <div className="sm:col-span-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <div className="w-full min-w-0 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs leading-relaxed text-slate-600 md:col-span-2 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
                   All fields in this step are optional. The resident can also add or update ID verification, permanent address, and emergency contacts anytime from their Tenant Portal profile.
                 </div>
-                <div>
-                  <label className="block text-xs font-medium">ID Document Type (Optional)</label>
+                <div className="min-w-0">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">ID Document Type (Optional)</label>
                   <Select
                     value={form.idType}
                     onChange={(e) => setForm({ ...form, idType: e.target.value as any })}
-                    className="mt-1 min-h-[44px] w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-base text-slate-900 md:text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                   >
                     <option value="Aadhaar">Aadhaar Card</option>
                     <option value="PAN">PAN Card</option>
@@ -1048,24 +1066,24 @@ export function TenantsPage() {
                     <option value="College ID">College ID</option>
                   </Select>
                 </div>
-                <div>
-                  <label className="block text-xs font-medium">Masked ID Number (Optional)</label>
+                <div className="min-w-0">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Masked ID Number (Optional)</label>
                   <input
                     value={form.idNumberMasked}
                     onChange={(e) => setForm({ ...form, idNumberMasked: e.target.value })}
                     placeholder={form.idType === 'Aadhaar' ? 'XXXX-XXXX-4512' : 'Optional ID reference'}
-                    className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    className="mt-1.5 h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3.5 text-base text-slate-900 focus:border-emerald-500 focus:outline-none md:text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                   />
                 </div>
                 {form.idType === 'Aadhaar' && (
-                  <div className="sm:col-span-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
+                  <div className="w-full min-w-0 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs leading-relaxed text-amber-900 md:col-span-2 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
                     UIDAI Compliance: If entering Aadhaar, upload a <strong>Masked Aadhaar</strong> and enter only <span className="font-mono">XXXX-XXXX-1234</span>. Full 12-digit Aadhaar numbers are rejected.
                   </div>
                 )}
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-medium">Upload ID Scan (Optional, max 5 MB)</label>
-                  <div className="mt-1 flex items-center gap-3">
-                    <label className={`inline-flex items-center gap-2 rounded-lg border border-slate-200 px-3.5 py-2 text-xs font-medium dark:border-slate-700 ${uploadingId ? 'cursor-not-allowed opacity-60' : 'cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800'}`}>
+                <div className="min-w-0 md:col-span-2">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Upload ID Scan (Optional, max 5 MB)</label>
+                  <div className="mt-1.5 flex flex-wrap items-center gap-3">
+                    <label className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-medium dark:border-slate-700 ${uploadingId ? 'cursor-not-allowed opacity-60' : 'cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800'}`}>
                       <Upload className="h-3.5 w-3.5" />
                       <span>{uploadingId ? 'Uploading...' : 'Choose Image / PDF'}</span>
                       <input type="file" accept="image/*,application/pdf" disabled={uploadingId} className="hidden" onChange={handleFileUpload} />
@@ -1077,38 +1095,40 @@ export function TenantsPage() {
                     )}
                   </div>
                 </div>
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-medium">Permanent Address (Optional)</label>
+                <div className="min-w-0 md:col-span-2">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Permanent Address (Optional)</label>
                   <input
                     value={form.permanentAddress}
                     onChange={(e) => setForm({ ...form, permanentAddress: e.target.value })}
                     placeholder="Home address with city & state"
-                    className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    className="mt-1.5 h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3.5 text-base text-slate-900 focus:border-emerald-500 focus:outline-none md:text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-medium">Emergency Contact Name (Optional)</label>
+                <div className="min-w-0">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Emergency Contact Name (Optional)</label>
                   <input
                     value={form.emergencyContactName}
                     onChange={(e) => setForm({ ...form, emergencyContactName: e.target.value })}
                     placeholder="Parent / Guardian name"
-                    className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    className="mt-1.5 h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3.5 text-base text-slate-900 focus:border-emerald-500 focus:outline-none md:text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-medium">Emergency Contact Phone (Optional)</label>
+                <div className="min-w-0">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Emergency Contact Phone (Optional)</label>
                   <input
+                    type="tel"
+                    inputMode="tel"
                     value={form.emergencyContactPhone}
                     onChange={(e) => setForm({ ...form, emergencyContactPhone: e.target.value })}
                     placeholder="+91 98765 43210"
-                    className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    className="mt-1.5 h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3.5 text-base text-slate-900 focus:border-emerald-500 focus:outline-none md:text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                   />
                 </div>
               </div>
             )}
 
             {step === 3 && (
-              <div className="mt-5 space-y-4">
+              <div className="space-y-4">
                 <div>
                   <label className="block text-xs font-medium">Select Property</label>
                   <Select
@@ -1217,7 +1237,7 @@ export function TenantsPage() {
                             onChange={(e) => setRoomSearch(e.target.value)}
                             placeholder="Search room number, e.g., 101..."
                             aria-label="Search room number"
-                            className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-500 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 dark:border-slate-700 dark:bg-[#09121B] dark:text-slate-100 dark:placeholder:text-slate-400"
+                            className="h-11 w-full min-w-0 rounded-xl border border-slate-300 bg-white pl-9 pr-3.5 text-base text-slate-900 placeholder:text-slate-500 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 md:text-sm dark:border-slate-700 dark:bg-[#09121B] dark:text-slate-100 dark:placeholder:text-slate-400"
                           />
                         </div>
                         <label className="inline-flex min-h-[44px] shrink-0 items-center gap-2 rounded-xl border border-slate-200 px-3 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-300">
@@ -1322,19 +1342,19 @@ export function TenantsPage() {
             )}
 
             {step === 4 && (
-              <div className="mt-5 space-y-4">
-                <div className="grid gap-3 sm:grid-cols-3">
-                  <div>
-                    <label className="block text-xs font-medium">Move-In Date *</label>
-                    <input type="date" value={form.joinDate} onChange={(e) => setForm({ ...form, joinDate: e.target.value })} className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100" />
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                  <div className="min-w-0">
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Move-In Date *</label>
+                    <input type="date" value={form.joinDate} onChange={(e) => setForm({ ...form, joinDate: e.target.value })} className="mt-1.5 h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3.5 text-base text-slate-900 focus:border-emerald-500 focus:outline-none md:text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100" />
                   </div>
-                  <div>
-                    <label className="block text-xs font-medium">Monthly Rent (₹) *</label>
-                    <input type="number" min={1000} value={form.monthlyRent} onChange={(e) => setForm({ ...form, monthlyRent: Number(e.target.value) })} className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100" />
+                  <div className="min-w-0">
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Monthly Rent (₹) *</label>
+                    <input type="number" inputMode="numeric" min={1000} value={form.monthlyRent} onChange={(e) => setForm({ ...form, monthlyRent: Number(e.target.value) })} className="mt-1.5 h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3.5 font-mono text-base text-slate-900 focus:border-emerald-500 focus:outline-none md:text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100" />
                   </div>
-                  <div>
-                    <label className="block text-xs font-medium">Security Deposit (₹)</label>
-                    <input type="number" min={0} value={form.securityDeposit} onChange={(e) => setForm({ ...form, securityDeposit: Number(e.target.value) })} className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100" />
+                  <div className="min-w-0">
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Security Deposit (₹)</label>
+                    <input type="number" inputMode="numeric" min={0} value={form.securityDeposit} onChange={(e) => setForm({ ...form, securityDeposit: Number(e.target.value) })} className="mt-1.5 h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3.5 font-mono text-base text-slate-900 focus:border-emerald-500 focus:outline-none md:text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100" />
                   </div>
                 </div>
 
@@ -1369,7 +1389,7 @@ export function TenantsPage() {
 
             </div>
             {admissionConflict && (
-              <div className="px-6 pt-3">
+              <div className="px-4 pt-3 md:px-6">
                 <DuplicateConflictBanner
                   conflict={admissionConflict}
                   onDismiss={() => setAdmissionConflict(null)}
@@ -1390,11 +1410,18 @@ export function TenantsPage() {
                 />
               </div>
             )}
-            <div className="mt-auto flex shrink-0 items-center justify-between gap-3 border-t border-slate-200 bg-white px-6 py-4 dark:border-slate-800 dark:bg-[#0E1A24]">
+            <div className="sticky bottom-0 z-10 mt-auto flex shrink-0 items-center gap-3 border-t border-slate-200 bg-white/95 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur md:justify-between md:px-6 md:py-4 dark:border-white/10 dark:bg-[#0b131c]/95">
               <button
                 type="button"
-                onClick={() => (step > 1 ? setStep(step - 1) : setWizardOpen(false))}
-                className="min-h-[44px] rounded-xl border border-slate-200 px-4 py-2 text-sm font-medium dark:border-slate-700"
+                onClick={() => {
+                  if (step > 1) {
+                    setStep(step - 1);
+                  } else {
+                    setWizardOpen(false);
+                    setSearchParams({});
+                  }
+                }}
+                className="inline-flex h-11 min-h-[44px] flex-1 items-center justify-center rounded-xl border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 md:flex-none dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
               >
                 {step > 1 ? 'Previous' : 'Cancel'}
               </button>
@@ -1460,7 +1487,7 @@ export function TenantsPage() {
                     }
                     setStep(step + 1);
                   }}
-                  className="min-h-[44px] rounded-xl bg-emerald-600 px-5 py-2 text-sm font-semibold text-white hover:bg-emerald-700 dark:bg-emerald-500 dark:text-slate-950 dark:hover:bg-emerald-400"
+                  className="inline-flex h-11 min-h-[44px] flex-1 items-center justify-center rounded-xl bg-emerald-600 px-5 py-2 text-sm font-semibold text-white hover:bg-emerald-700 md:flex-none dark:bg-emerald-500 dark:text-slate-950 dark:hover:bg-emerald-400"
                 >
                   Continue
                 </button>
@@ -1469,7 +1496,7 @@ export function TenantsPage() {
                   type="button"
                   onClick={handleOnboardSubmit}
                   disabled={submitting || !form.bedId}
-                  className="pg-btn-primary min-h-[44px] px-5 py-2 text-sm disabled:opacity-50"
+                  className="pg-btn-primary h-11 min-h-[44px] flex-1 px-5 py-2 text-sm disabled:opacity-50 md:flex-none"
                 >
                   {submitting ? 'Onboarding...' : 'Confirm & Assign Bed'}
                 </button>
