@@ -2022,6 +2022,50 @@ test('OverviewPage renders Header Bell + Badge, 1-line alert strip (<=2 pills), 
         null,
         'Header bell badge must hide when unread count reaches 0'
       );
+
+      // Verify Overview mobile layout structure:
+      // 1. Hostel selector moved out of <header> and placed right-aligned above summary cards
+      const headerEl = container.querySelector('header');
+      assert.ok(headerEl, 'Header element exists');
+      assert.equal(
+        headerEl.querySelector('[aria-label="Filter dashboard by hostel"]'),
+        null,
+        'All Hostels select must be removed from top header bar'
+      );
+      const summarySection = container.querySelector('[aria-label="Hostel Status Summary"]');
+      assert.ok(summarySection?.querySelector('[aria-label="Filter dashboard by hostel"]'));
+      const kpiGrid = summarySection
+        ?.getElementsByTagName('div')
+        .find((d) => (d.getAttribute('class') || '').includes('grid-cols-2'));
+      assert.ok(kpiGrid, 'Summary cards use 2-column mobile grid');
+      assert.ok(kpiGrid.getAttribute('class')?.includes('lg:grid-cols-4'), 'Summary cards use 4-up grid on desktop');
+
+      // 2. Mobile circular avatar trigger + viewport-safe dropdown
+      const mobileAvatarBtn = container.querySelector('[data-testid="mobile-avatar-trigger"]');
+      assert.ok(mobileAvatarBtn?.getAttribute('class')?.includes('rounded-full'));
+      assert.equal(mobileAvatarBtn?.getAttribute('class')?.includes('rounded-xl'), false);
+      await clickEl(mobileAvatarBtn!);
+      const mobileDropdown = container.querySelector('[data-testid="mobile-account-dropdown"]');
+      assert.ok(mobileDropdown?.getAttribute('class')?.includes('right-0'));
+      assert.ok(mobileDropdown?.getAttribute('class')?.includes('top-full'));
+      assert.ok(mobileDropdown?.getAttribute('class')?.includes('z-50'));
+      assert.ok(mobileDropdown?.getAttribute('class')?.includes('w-64'));
+
+      // 3. PG Assistant collapsed by default, expands wrapping chips on click
+      const assistantToggle = container.querySelector('[data-testid="pg-assistant-toggle"]');
+      assert.ok(assistantToggle, 'PG Assistant toggle renders');
+      assert.equal(assistantToggle.getAttribute('aria-expanded'), 'false');
+      assert.equal(container.querySelector('[data-testid="pg-assistant-drawer"]'), null);
+      await clickEl(assistantToggle);
+      assert.equal(assistantToggle.getAttribute('aria-expanded'), 'true');
+      const assistantDrawer = container.querySelector('[data-testid="pg-assistant-drawer"]');
+      assert.ok(assistantDrawer, 'PG Assistant drawer opens on toggle click');
+      assert.ok(
+        assistantDrawer.getElementsByTagName('div').some((d) => (d.getAttribute('class') || '').includes('flex-wrap')),
+        'Assistant chips wrap cleanly without horizontal clipping'
+      );
+      assert.ok(assistantDrawer.textContent.includes('Who owes?'));
+      assert.ok(assistantDrawer.textContent.includes('WhatsApp draft'));
     });
   } finally {
     globalThis.fetch = originalFetch;

@@ -19,6 +19,7 @@ import {
   Camera,
   Check,
   CheckCircle2,
+  ChevronDown,
   Copy,
   ExternalLink,
   ImagePlus,
@@ -256,6 +257,7 @@ export function OverviewPage() {
   const [billSearch, setBillSearch] = useState('');
   const [savingPay, setSavingPay] = useState(false);
   const [pilotModalOpen, setPilotModalOpen] = useState(false);
+  const [assistantOpen, setAssistantOpen] = useState(false);
   const [activeAssistantPrompt, setActiveAssistantPrompt] = useState<PgAssistantPromptId | null>(null);
 
   const loadDashboard = useCallback(async () => {
@@ -550,7 +552,7 @@ export function OverviewPage() {
       aria-label="Filter dashboard by hostel"
       value={selectedPropertyId}
       onChange={(e) => setSelectedPropertyId(e.target.value)}
-      className="min-h-[44px] max-w-[116px] rounded-xl border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-semibold text-slate-800 focus:border-emerald-500 focus:outline-none sm:min-h-[38px] sm:max-w-[180px] sm:px-3 sm:text-xs dark:border-slate-700/80 dark:bg-[#0B1220] dark:text-slate-100"
+      className="min-h-[40px] w-full max-w-[220px] rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 focus:border-emerald-500 focus:outline-none sm:min-h-[38px] dark:border-slate-700/80 dark:bg-[#0B1220] dark:text-slate-100"
     >
       <option value="">All Hostels</option>
       {data?.properties.map((p) => (
@@ -567,7 +569,6 @@ export function OverviewPage() {
       mobileTitle={copy.mobileTitle}
       breadcrumb={overviewPeriod}
       hideBreadcrumbOnMobile
-      inlineHeaderControl={hostelFilterControl}
       notificationUnreadCount={unreadNotificationCount}
       notificationBellAriaLabel={copy.bellAriaLabel(unreadNotificationCount)}
       onNotificationBellClick={() => openNotifSheet('all')}
@@ -596,45 +597,46 @@ export function OverviewPage() {
         </div>
       ) : (
         <div className="space-y-3.5 sm:space-y-4">
-          {/* 1. Hero KPI Strip: 4 Icon-First Compact Tiles */}
+          {/* 1. Hostel Selector + Hero KPI Strip (2x2 on mobile, 4-up on desktop) */}
           <section aria-label="Hostel Status Summary">
-            <div className="grid grid-cols-4 gap-1.5 sm:gap-3">
+            <div className="mb-2.5 flex justify-end">{hostelFilterControl}</div>
+            <div className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4">
               <Link
                 to="/dashboard/tenants"
-                className="pg-card-static flex min-h-[76px] flex-col items-center justify-center px-1.5 py-2.5 text-center transition-colors hover:border-emerald-500/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                className="pg-card-static flex min-h-[84px] min-w-0 flex-col items-center justify-center px-3 py-3 text-center transition-colors hover:border-emerald-500/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
               >
-                <Users className="h-4 w-4 text-[#065F46] dark:text-emerald-400" aria-hidden="true" />
-                <span className="mt-1 font-mono text-sm font-bold tabular-nums text-slate-950 sm:text-base dark:text-white">
+                <Users className="h-4.5 w-4.5 text-[#065F46] dark:text-emerald-400" aria-hidden="true" />
+                <span className="mt-1.5 font-mono text-base font-bold tabular-nums text-slate-950 sm:text-lg dark:text-white">
                   {data.kpis.occupiedBeds}/{data.kpis.totalBeds}
                 </span>
-                <span className="mt-0.5 truncate text-[10px] font-semibold text-slate-600 sm:text-xs dark:text-slate-300">
+                <span className="mt-0.5 text-xs font-semibold leading-snug text-slate-600 dark:text-slate-300">
                   {copy.students}
                 </span>
               </Link>
 
               <Link
                 to="/dashboard/properties?tab=rooms"
-                className="flex min-h-[76px] flex-col items-center justify-center rounded-2xl border border-emerald-500/35 bg-emerald-50/75 px-1.5 py-2.5 text-center transition-colors hover:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:border-emerald-500/35 dark:bg-emerald-950/35"
+                className="flex min-h-[84px] min-w-0 flex-col items-center justify-center rounded-2xl border border-emerald-500/35 bg-emerald-50/75 px-3 py-3 text-center transition-colors hover:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:border-emerald-500/35 dark:bg-emerald-950/35"
               >
-                <BedDouble className="h-4 w-4 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
-                <span className="mt-1 font-mono text-sm font-bold tabular-nums text-emerald-900 sm:text-base dark:text-emerald-300">
+                <BedDouble className="h-4.5 w-4.5 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
+                <span className="mt-1.5 font-mono text-base font-bold tabular-nums text-emerald-900 sm:text-lg dark:text-emerald-300">
                   {data.kpis.vacantBeds}
                 </span>
-                <span className="mt-0.5 truncate text-[10px] font-semibold text-emerald-800 sm:text-xs dark:text-emerald-200">
+                <span className="mt-0.5 text-xs font-semibold leading-snug text-emerald-800 dark:text-emerald-200">
                   {copy.free}
                 </span>
               </Link>
 
               <Link
                 to="/dashboard/billing"
-                className={`flex min-h-[76px] flex-col items-center justify-center rounded-2xl border px-1.5 py-2.5 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                className={`flex min-h-[84px] min-w-0 flex-col items-center justify-center rounded-2xl border px-3 py-3 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                   data.kpis.pendingThisMonth > 0
                     ? 'border-rose-400/50 bg-rose-50/75 dark:border-rose-500/35 dark:bg-rose-950/30'
                     : 'pg-card-static'
                 }`}
               >
                 <IndianRupee
-                  className={`h-4 w-4 ${
+                  className={`h-4.5 w-4.5 ${
                     data.kpis.pendingThisMonth > 0
                       ? 'text-rose-600 dark:text-rose-400'
                       : 'text-emerald-600 dark:text-emerald-400'
@@ -642,7 +644,7 @@ export function OverviewPage() {
                   aria-hidden="true"
                 />
                 <span
-                  className={`mt-1 font-mono text-sm font-bold tabular-nums sm:text-base ${
+                  className={`mt-1.5 font-mono text-base font-bold tabular-nums sm:text-lg ${
                     data.kpis.pendingThisMonth > 0
                       ? 'text-rose-700 dark:text-rose-300'
                       : 'text-slate-950 dark:text-white'
@@ -650,31 +652,31 @@ export function OverviewPage() {
                 >
                   {formatCompactRupee(data.kpis.pendingThisMonth)}
                 </span>
-                <span className="mt-0.5 truncate text-[10px] font-semibold text-slate-600 sm:text-xs dark:text-slate-300">
+                <span className="mt-0.5 text-xs font-semibold leading-snug text-slate-600 dark:text-slate-300">
                   {copy.due}
                 </span>
               </Link>
 
               <Link
                 to="/dashboard/complaints?status=OPEN"
-                className={`flex min-h-[76px] flex-col items-center justify-center rounded-2xl border px-1.5 py-2.5 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                className={`flex min-h-[84px] min-w-0 flex-col items-center justify-center rounded-2xl border px-3 py-3 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                   data.kpis.openComplaints > 0
                     ? 'border-amber-400/60 bg-amber-50/75 dark:border-amber-500/40 dark:bg-amber-950/30'
                     : 'pg-card-static'
                 }`}
               >
                 <AlertTriangle
-                  className={`h-4 w-4 ${
+                  className={`h-4.5 w-4.5 ${
                     data.kpis.openComplaints > 0
                       ? 'text-amber-600 dark:text-amber-400'
                       : 'text-slate-500 dark:text-slate-400'
                   }`}
                   aria-hidden="true"
                 />
-                <span className="mt-1 font-mono text-sm font-bold tabular-nums text-slate-950 sm:text-base dark:text-white">
+                <span className="mt-1.5 font-mono text-base font-bold tabular-nums text-slate-950 sm:text-lg dark:text-white">
                   {data.kpis.openComplaints}
                 </span>
-                <span className="mt-0.5 truncate text-[10px] font-semibold text-slate-600 sm:text-xs dark:text-slate-300">
+                <span className="mt-0.5 text-xs font-semibold leading-snug text-slate-600 dark:text-slate-300">
                   {copy.issues}
                 </span>
               </Link>
@@ -1182,84 +1184,102 @@ export function OverviewPage() {
             </div>
           </div>
 
-          {/* 7. Compact Icon-First PG Assistant Strip */}
-          <div className="pg-card-static border-emerald-400/30 p-3 dark:border-emerald-400/25">
-            <div className="flex items-center gap-2">
-              <Sparkles className="h-4 w-4 shrink-0 text-[#065F46] dark:text-emerald-400" aria-hidden="true" />
-              <span className="text-xs font-bold text-slate-900 dark:text-white">{copy.assistantLabel}</span>
-              <div className="flex flex-1 items-center gap-1.5 overflow-x-auto no-scrollbar">
-                {(
-                  [
-                    { id: 'unpaid', label: copy.promptUnpaid },
-                    { id: 'whatsapp', label: copy.promptWhatsapp },
-                    { id: 'leads', label: copy.promptLeads(data.kpis.newLeads) },
-                  ] as const
-                ).map((prompt) => {
-                  const selected = activeAssistantPrompt === prompt.id;
-                  return (
-                    <button
-                      key={prompt.id}
-                      type="button"
-                      aria-pressed={selected}
-                      onClick={() =>
-                        setActiveAssistantPrompt((cur) => (cur === prompt.id ? null : prompt.id))
-                      }
-                      className={`inline-flex min-h-[34px] shrink-0 items-center rounded-full border px-2.5 text-[11px] font-semibold transition-colors ${
-                        selected
-                          ? 'border-[#065F46] bg-emerald-500/15 text-[#065F46] dark:border-emerald-400 dark:text-emerald-400'
-                          : 'border-slate-200 bg-slate-50 text-slate-800 hover:border-emerald-500/50 dark:border-slate-700/80 dark:bg-[#050A14] dark:text-slate-200'
-                      }`}
-                    >
-                      {prompt.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+          {/* 7. Compact PG Assistant Pill Toggle + Expandable Wrapping Drawer */}
+          <div>
+            <button
+              type="button"
+              onClick={() => setAssistantOpen((open) => !open)}
+              aria-expanded={assistantOpen}
+              data-testid="pg-assistant-toggle"
+              className="inline-flex min-h-[40px] items-center gap-2 rounded-full border border-emerald-500/35 bg-white px-3.5 py-2 text-xs font-bold text-[#065F46] shadow-xs transition-colors hover:bg-emerald-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:border-emerald-400/30 dark:bg-[#0B1220] dark:text-emerald-400 dark:hover:bg-slate-800"
+            >
+              <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{copy.assistantLabel}</span>
+              <ChevronDown
+                className={`h-3.5 w-3.5 shrink-0 transition-transform ${assistantOpen ? 'rotate-180' : ''}`}
+                aria-hidden="true"
+              />
+            </button>
 
-            {assistantResponse && (
-              <div className="mt-2.5 rounded-xl border border-slate-200 bg-slate-50/80 p-3 dark:border-slate-800 dark:bg-[#050A14]">
-                <p className="text-xs font-semibold text-slate-900 dark:text-white">{assistantResponse.summary}</p>
-                {assistantResponse.bullets.length > 0 && (
-                  <ul className="mt-1 list-inside list-disc space-y-0.5 text-xs text-slate-600 dark:text-slate-300">
-                    {assistantResponse.bullets.map((line, i) => (
-                      <li key={i}>{line}</li>
-                    ))}
-                  </ul>
-                )}
-                {assistantResponse.draftText && (
-                  <div className="mt-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-2 text-xs text-slate-800 dark:text-slate-100">
-                    <p className="leading-relaxed">{assistantResponse.draftText}</p>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (typeof navigator !== 'undefined' && navigator.clipboard) {
-                          void navigator.clipboard.writeText(assistantResponse.draftText || '');
-                          showToast('WhatsApp reminder draft copied.', 'success');
+            {assistantOpen && (
+              <div
+                data-testid="pg-assistant-drawer"
+                className="pg-card-static mt-2.5 w-full max-w-full overflow-hidden border-emerald-500/30 p-3 dark:border-emerald-400/25"
+              >
+                <div className="flex flex-wrap gap-2">
+                  {(
+                    [
+                      { id: 'unpaid', label: copy.promptUnpaid },
+                      { id: 'whatsapp', label: copy.promptWhatsapp },
+                      { id: 'leads', label: copy.promptLeads(data.kpis.newLeads) },
+                    ] as const
+                  ).map((prompt) => {
+                    const selected = activeAssistantPrompt === prompt.id;
+                    return (
+                      <button
+                        key={prompt.id}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() =>
+                          setActiveAssistantPrompt((cur) => (cur === prompt.id ? null : prompt.id))
                         }
-                      }}
-                      className="pg-btn-primary mt-2 min-h-[34px] gap-1.5 px-2.5 py-1 text-[11px]"
-                    >
-                      <Copy className="h-3 w-3" />
-                      <span>Copy</span>
-                    </button>
+                        className={`inline-flex min-h-[36px] max-w-full items-center rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
+                          selected
+                            ? 'border-[#065F46] bg-emerald-500/15 text-[#065F46] dark:border-emerald-400 dark:text-emerald-400'
+                            : 'border-slate-200 bg-slate-50 text-slate-800 hover:border-emerald-500/50 dark:border-slate-700/80 dark:bg-[#050A14] dark:text-slate-200'
+                        }`}
+                      >
+                        {prompt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {assistantResponse && (
+                  <div className="mt-2.5 rounded-xl border border-slate-200 bg-slate-50/80 p-3 dark:border-slate-800 dark:bg-[#050A14]">
+                    <p className="text-xs font-semibold text-slate-900 dark:text-white">{assistantResponse.summary}</p>
+                    {assistantResponse.bullets.length > 0 && (
+                      <ul className="mt-1 list-inside list-disc space-y-0.5 text-xs text-slate-600 dark:text-slate-300">
+                        {assistantResponse.bullets.map((line, i) => (
+                          <li key={i}>{line}</li>
+                        ))}
+                      </ul>
+                    )}
+                    {assistantResponse.draftText && (
+                      <div className="mt-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-2 text-xs text-slate-800 dark:text-slate-100">
+                        <p className="leading-relaxed">{assistantResponse.draftText}</p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (typeof navigator !== 'undefined' && navigator.clipboard) {
+                              void navigator.clipboard.writeText(assistantResponse.draftText || '');
+                              showToast('WhatsApp reminder draft copied.', 'success');
+                            }
+                          }}
+                          className="pg-btn-primary mt-2 min-h-[34px] gap-1.5 px-2.5 py-1 text-[11px]"
+                        >
+                          <Copy className="h-3 w-3" />
+                          <span>Copy</span>
+                        </button>
+                      </div>
+                    )}
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {assistantResponse.actions.map((act) => (
+                        <Link
+                          key={act.to + act.label}
+                          to={act.to}
+                          target={act.external ? '_blank' : undefined}
+                          className={`min-h-[34px] px-2.5 text-xs ${
+                            act.primary ? 'pg-btn-primary' : 'pg-btn-secondary'
+                          }`}
+                        >
+                          <span>{act.label}</span>
+                          {act.external && <ExternalLink className="h-3 w-3" />}
+                        </Link>
+                      ))}
+                    </div>
                   </div>
                 )}
-                <div className="mt-2 flex flex-wrap gap-2">
-                  {assistantResponse.actions.map((act) => (
-                    <Link
-                      key={act.to + act.label}
-                      to={act.to}
-                      target={act.external ? '_blank' : undefined}
-                      className={`min-h-[34px] px-2.5 text-xs ${
-                        act.primary ? 'pg-btn-primary' : 'pg-btn-secondary'
-                      }`}
-                    >
-                      <span>{act.label}</span>
-                      {act.external && <ExternalLink className="h-3 w-3" />}
-                    </Link>
-                  ))}
-                </div>
               </div>
             )}
           </div>
