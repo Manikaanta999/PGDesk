@@ -15,15 +15,17 @@ import {
   AlertCircle,
   ArrowRight,
   BedDouble,
+  Check,
   CheckCircle2,
+  Copy,
   ExternalLink,
   ImagePlus,
   Inbox,
   IndianRupee,
-  Info,
   MessageCircle,
   MessageSquareWarning,
   Search,
+  Sparkles,
   UserPlus,
   Wrench,
   X,
@@ -54,6 +56,12 @@ import {
   formatTitleCase,
   isExternalMessagingDisabled,
 } from '../../lib/format';
+import {
+  buildHostelSetupChecklist,
+  resolvePgAssistantResponse,
+  summarizeListingReadiness,
+  type PgAssistantPromptId,
+} from '../../lib/overviewAssistant';
 import { isPilotOrganization } from '../../lib/subscriptionPolicy';
 
 interface OverdueTenantItem {
@@ -161,7 +169,15 @@ interface DashboardResponse {
     newEnquiries: NewEnquiryItem[];
     maintenanceBeds: MaintenanceBedItem[];
   };
-  properties: Array<{ id: number; name: string }>;
+  properties: Array<{
+    id: number;
+    name: string;
+    isPublic?: boolean;
+    photos?: string[];
+    latitude?: number | null;
+    longitude?: number | null;
+    automationEnabled?: boolean;
+  }>;
 }
 
 function formatOverviewPeriod(periodLabel?: string): string {
@@ -193,6 +209,14 @@ export function OverviewPage() {
   const [billPickerOpen, setBillPickerOpen] = useState(true);
   const [billSearch, setBillSearch] = useState('');
   const [savingPay, setSavingPay] = useState(false);
+  const [pilotDismissed, setPilotDismissed] = useState<boolean>(() => {
+    try {
+      return typeof window !== 'undefined' && window.localStorage.getItem('pgdesk_pilot_banner_dismissed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [activeAssistantPrompt, setActiveAssistantPrompt] = useState<PgAssistantPromptId | null>(null);
 
   const loadDashboard = useCallback(async () => {
     setLoading(true);
@@ -319,28 +343,65 @@ export function OverviewPage() {
   const netProfit = data?.financialSummary?.netProfit ?? monthlyIncome - monthlyExpenses;
   const sixMonthCollected = data?.revenueSeries.reduce((total, month) => total + month.collected, 0) ?? 0;
   const isOwnerPilotTester = user?.role === 'OWNER' && isPilotOrganization(organization);
+  const studentsCount = data ? (data.kpis.totalStudents ?? data.kpis.occupiedBeds) : 0;
+  const hasZeroStudents = Boolean(data && studentsCount === 0);
+  const primaryProperty =
+    data?.properties.find((p) => String(p.id) === selectedPropertyId) ?? data?.properties[0];
+  const listingReadiness = summarizeListingReadiness(primaryProperty);
+  const setupChecklist = data
+    ? buildHostelSetupChecklist({
+        totalBeds: data.kpis.totalBeds,
+        studentsCount,
+        primaryPropertyId: primaryProperty?.id,
+        readiness: listingReadiness,
+      })
+    : null;
+  const assistantResponse =
+    data && activeAssistantPrompt
+      ? resolvePgAssistantResponse({
+          promptId: activeAssistantPrompt,
+          studentsCount,
+          unpaidItems: unpaidList,
+          newLeads: data.kpis.newLeads,
+          readiness: listingReadiness,
+          primaryPropertyId: primaryProperty?.id,
+          primaryPropertyName: primaryProperty?.name,
+          upiId: organization?.upiId,
+        })
+      : null;
+
+  const dismissPilotBanner = () => {
+    setPilotDismissed(true);
+    try {
+      window.localStorage.setItem('pgdesk_pilot_banner_dismissed', '1');
+    } catch {
+      // Ignore storage failures in private browsing
+    }
+  };
+
+  const hostelFilterControl = (
+    <Select
+      aria-label="Filter dashboard by hostel"
+      value={selectedPropertyId}
+      onChange={(e) => setSelectedPropertyId(e.target.value)}
+      className="min-h-[44px] max-w-[116px] rounded-xl border border-slate-300 bg-white px-2 py-1.5 text-[11px] font-semibold text-slate-800 focus:border-emerald-600 focus:outline-none sm:min-h-[38px] sm:max-w-[180px] sm:px-3 sm:text-xs dark:border-white/20 dark:bg-slate-900 dark:text-slate-100"
+    >
+      <option value="">All Hostels</option>
+      {data?.properties.map((p) => (
+        <option key={p.id} value={p.id}>
+          {p.name}
+        </option>
+      ))}
+    </Select>
+  );
 
   return (
     <DashboardLayout
       title={tHeading('heading.pageOverview')}
-      breadcrumb={`${overviewPeriod} · ${tHeading('heading.dashboardOverview')}`}
-      actions={
-        <div className="flex flex-wrap items-center gap-2">
-          <Select
-            aria-label="Filter dashboard by hostel"
-            value={selectedPropertyId}
-            onChange={(e) => setSelectedPropertyId(e.target.value)}
-            className="min-h-[44px] rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 focus:border-emerald-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
-          >
-            <option value="">All Hostels</option>
-            {data?.properties.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </Select>
-        </div>
-      }
+      mobileTitle={tHeading('heading.dashboardOverview')}
+      breadcrumb={overviewPeriod}
+      inlineHeaderControl={hostelFilterControl}
+      moreBadgeCount={(data?.kpis.openComplaints ?? 0) + (data?.kpis.newLeads ?? 0)}
     >
       {loading ? (
         <div className="space-y-4">
@@ -382,130 +443,289 @@ export function OverviewPage() {
           </div>
         </div>
       ) : (
-        <div className="space-y-6">
+        <div className="space-y-5">
           {/* Greeting Header */}
-          <div className="flex flex-col gap-3 rounded-2xl border border-slate-200/80 bg-gradient-to-r from-emerald-50/80 via-white to-white px-5 py-4 dark:border-slate-800 dark:from-emerald-950/30 dark:via-[#0E1A24] dark:to-[#0E1A24] sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <p className="font-display text-lg font-bold text-slate-900 sm:text-xl dark:text-white">
+          <div className="flex flex-col gap-2.5 rounded-2xl border border-slate-200/80 bg-gradient-to-r from-emerald-50/80 via-white to-white px-4 py-3.5 dark:border-slate-800 dark:from-emerald-950/30 dark:via-[#0E1A24] dark:to-[#0E1A24] sm:flex-row sm:items-center sm:justify-between sm:px-5 sm:py-4">
+            <div className="min-w-0">
+              <p className="font-display text-base font-bold text-slate-900 sm:text-xl dark:text-white">
                 {greeting}, {formatTitleCase(user?.name || 'Owner')}
               </p>
-              <p className="mt-0.5 text-sm text-slate-600 dark:text-slate-400">
-                Here&apos;s what needs your attention today.
+              <p className="mt-0.5 text-xs text-slate-600 sm:text-sm dark:text-slate-300">
+                {hasZeroStudents
+                  ? `${data.kpis.vacantBeds} empty beds ready · Finish quick setup to start tracking rent.`
+                  : "Here's what needs your attention today."}
               </p>
             </div>
-            <span className="inline-flex w-fit items-center rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 dark:border-emerald-900/70 dark:bg-emerald-950/40 dark:text-emerald-300">
-              {overviewPeriod} · {tHeading('heading.dashboardActive')}
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              {isOwnerPilotTester && pilotDismissed && (
+                <Link
+                  to="/dashboard/subscription-billing"
+                  className="inline-flex items-center rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-semibold text-[#065F46] dark:text-emerald-300"
+                >
+                  Free Pilot
+                </Link>
+              )}
+              <span className="inline-flex w-fit items-center rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-800 dark:border-emerald-900/70 dark:bg-emerald-950/40 dark:text-emerald-300">
+                {overviewPeriod} · {tHeading('heading.dashboardActive')}
+              </span>
+            </div>
           </div>
 
-          {isOwnerPilotTester && (
+          {/* Compact Dismissible Pilot Banner (collapses to 1-line badge after dismissal) */}
+          {isOwnerPilotTester && !pilotDismissed && (
             <section
               aria-label="Early Pilot Tester status"
-              className="rounded-2xl border border-emerald-200/90 bg-white p-4 sm:p-5 dark:border-emerald-900/60 dark:bg-[#0E1A24]"
+              className="flex items-start justify-between gap-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2 sm:items-center dark:border-emerald-500/30 dark:bg-emerald-950/35"
             >
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="inline-flex items-center rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-[#065F46] dark:bg-emerald-950/70 dark:text-emerald-300">
-                      Free Pilot Access
-                    </span>
-                    <h2 className="font-display text-sm font-bold text-slate-900 sm:text-base dark:text-white">
-                      You&apos;re an Early Pilot Tester
-                    </h2>
-                  </div>
-                  <p className="mt-1.5 text-xs leading-relaxed text-slate-600 sm:text-sm dark:text-slate-300">
-                    Welcome to PGMantra! You&apos;re among our first users helping us improve hostel management. Enjoy free access during the pilot testing period.
-                  </p>
-                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                    Your feedback helps us build a better product.
-                  </p>
-                </div>
-                <div className="flex shrink-0 flex-wrap items-center gap-2">
-                  <Link
-                    to="/dashboard/subscription-billing"
-                    className="inline-flex min-h-[38px] items-center rounded-xl border border-slate-200 bg-[#FAFCFB] px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
-                  >
-                    Subscription status
-                  </Link>
-                  <Link
-                    to="/dashboard/about"
-                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-1.5 text-xs font-semibold text-[#065F46] hover:bg-emerald-100/70 dark:border-emerald-800/70 dark:bg-emerald-950/40 dark:text-emerald-300"
-                  >
-                    <Info className="h-3.5 w-3.5" />
-                    <span>About PGMantra</span>
-                  </Link>
-                </div>
+              <div className="min-w-0 text-xs leading-snug">
+                <span className="font-semibold text-[#065F46] dark:text-emerald-300">
+                  You&apos;re an Early Pilot Tester
+                </span>{' '}
+                <span className="text-slate-700 dark:text-slate-200">
+                  · Enjoy free access during the pilot testing period. Your feedback helps us build a better product.{' '}
+                </span>
+                <Link
+                  to="/dashboard/subscription-billing"
+                  className="font-semibold text-[#065F46] underline underline-offset-2 dark:text-emerald-300"
+                >
+                  Plan status
+                </Link>
               </div>
+              <button
+                type="button"
+                aria-label="Dismiss pilot notice"
+                onClick={dismissPilotBanner}
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-600 hover:bg-emerald-500/20 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
             </section>
           )}
 
-          {/* Section 1: Four Primary Actions */}
+          {/* Section 1: Context-Aware Quick Daily Actions */}
           <section aria-label="Daily Actions">
-            <h2 className="mb-3 font-display text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+            <h2 className="mb-2.5 font-display text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
               Quick Daily Actions
             </h2>
-            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-              <button
-                type="button"
-                onClick={() => openRecordPay()}
-                className="flex min-h-[84px] items-center gap-3 rounded-2xl bg-emerald-600 p-4 text-left text-white shadow-sm shadow-emerald-600/20 transition-colors hover:bg-emerald-700"
-              >
-                <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white/15">
-                  <IndianRupee className="h-4 w-4" />
-                </span>
-                <span className="flex min-w-0 flex-col gap-1">
-                  <span className="text-sm font-bold">Record Rent</span>
-                  <span className="text-xs text-emerald-50">
-                    {unpaidList.length > 0 ? `${unpaidList.length} pending bills` : 'Mark Cash or UPI paid'}
-                  </span>
-                </span>
-              </button>
+            <div className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4">
+              {hasZeroStudents ? (
+                <>
+                  <Link
+                    to={
+                      data.kpis.totalBeds > 0 && primaryProperty
+                        ? `/dashboard/properties/${primaryProperty.id}/logbook`
+                        : '/dashboard/tenants?new=1'
+                    }
+                    className="flex min-h-[78px] items-center gap-2 rounded-2xl bg-emerald-600 p-3 text-left text-white shadow-sm shadow-emerald-600/20 transition-colors hover:bg-emerald-700 sm:gap-3 sm:p-4"
+                  >
+                    <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-white/15 sm:h-9 sm:w-9">
+                      <UserPlus className="h-4 w-4" />
+                    </span>
+                    <span className="flex min-w-0 flex-col gap-0.5">
+                      <span className="text-[13px] leading-tight font-bold sm:text-sm">
+                        {data.kpis.totalBeds > 0 ? 'Assign Students' : 'Add Student'}
+                      </span>
+                      <span className="truncate text-[11px] text-emerald-50 sm:text-xs">
+                        {data.kpis.totalBeds > 0 ? 'Import PG sheet' : 'Room & bed'}
+                      </span>
+                    </span>
+                  </Link>
 
-              <Link
-                to="/dashboard/tenants?new=1"
-                className="flex min-h-[84px] items-center gap-3 rounded-2xl border border-slate-200/80 bg-white p-4 text-left transition-all hover:border-emerald-500/40 hover:shadow-md dark:border-slate-800 dark:bg-[#0E1A24]"
-              >
-                <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-600 dark:bg-blue-500/15 dark:text-blue-400">
-                  <UserPlus className="h-4 w-4" />
-                </span>
-                <span className="flex min-w-0 flex-col gap-1">
-                  <span className="text-sm font-bold text-slate-900 dark:text-white">Add Student</span>
-                  <span className="text-xs text-slate-500 dark:text-slate-400">Assign room &amp; bed</span>
-                </span>
-              </Link>
+                  <button
+                    type="button"
+                    onClick={() => openRecordPay()}
+                    className="flex min-h-[78px] items-center gap-2 rounded-2xl border border-slate-200/80 bg-white p-3 text-left transition-all hover:border-emerald-500/40 hover:shadow-md sm:gap-3 sm:p-4 dark:border-slate-800 dark:bg-[#0E1A24]"
+                  >
+                    <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700 sm:h-9 sm:w-9 dark:bg-emerald-500/15 dark:text-emerald-400">
+                      <IndianRupee className="h-4 w-4" />
+                    </span>
+                    <span className="flex min-w-0 flex-col gap-0.5">
+                      <span className="text-[13px] leading-tight font-bold text-slate-900 sm:text-sm dark:text-white">
+                        Record Rent
+                      </span>
+                      <span className="truncate text-[11px] text-slate-500 sm:text-xs dark:text-slate-400">
+                        {unpaidList.length > 0 ? `${unpaidList.length} pending bills` : 'Cash or UPI'}
+                      </span>
+                    </span>
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => openRecordPay()}
+                    className="flex min-h-[78px] items-center gap-2 rounded-2xl bg-emerald-600 p-3 text-left text-white shadow-sm shadow-emerald-600/20 transition-colors hover:bg-emerald-700 sm:gap-3 sm:p-4"
+                  >
+                    <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-white/15 sm:h-9 sm:w-9">
+                      <IndianRupee className="h-4 w-4" />
+                    </span>
+                    <span className="flex min-w-0 flex-col gap-0.5">
+                      <span className="text-[13px] leading-tight font-bold sm:text-sm">Record Rent</span>
+                      <span className="truncate text-[11px] text-emerald-50 sm:text-xs">
+                        {unpaidList.length > 0 ? `${unpaidList.length} pending bills` : 'Cash or UPI'}
+                      </span>
+                    </span>
+                  </button>
+
+                  <Link
+                    to="/dashboard/tenants?new=1"
+                    className="flex min-h-[78px] items-center gap-2 rounded-2xl border border-slate-200/80 bg-white p-3 text-left transition-all hover:border-emerald-500/40 hover:shadow-md sm:gap-3 sm:p-4 dark:border-slate-800 dark:bg-[#0E1A24]"
+                  >
+                    <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-600 sm:h-9 sm:w-9 dark:bg-blue-500/15 dark:text-blue-400">
+                      <UserPlus className="h-4 w-4" />
+                    </span>
+                    <span className="flex min-w-0 flex-col gap-0.5">
+                      <span className="text-[13px] leading-tight font-bold text-slate-900 sm:text-sm dark:text-white">
+                        Add Student
+                      </span>
+                      <span className="truncate text-[11px] text-slate-500 sm:text-xs dark:text-slate-400">
+                        Room &amp; bed
+                      </span>
+                    </span>
+                  </Link>
+                </>
+              )}
 
               <Link
                 to="/dashboard/complaints?status=OPEN"
-                className="flex min-h-[84px] items-center gap-3 rounded-2xl border border-slate-200/80 bg-white p-4 text-left transition-all hover:border-emerald-500/40 hover:shadow-md dark:border-slate-800 dark:bg-[#0E1A24]"
+                className="flex min-h-[78px] items-center gap-2 rounded-2xl border border-slate-200/80 bg-white p-3 text-left transition-all hover:border-emerald-500/40 hover:shadow-md sm:gap-3 sm:p-4 dark:border-slate-800 dark:bg-[#0E1A24]"
               >
-                <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-50 text-amber-600 dark:bg-amber-500/15 dark:text-amber-400">
+                <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-amber-50 text-amber-600 sm:h-9 sm:w-9 dark:bg-amber-500/15 dark:text-amber-400">
                   <MessageSquareWarning className="h-4 w-4" />
                 </span>
-                <span className="flex min-w-0 flex-col gap-1">
-                  <span className="text-sm font-bold text-slate-900 dark:text-white">Check Complaints</span>
-                  <span className="text-xs text-slate-500 dark:text-slate-400">
-                    {tHeading('heading.dashboardComplaintsHint')}
+                <span className="flex min-w-0 flex-col gap-0.5">
+                  <span className="text-[13px] leading-tight font-bold text-slate-900 sm:text-sm dark:text-white">
+                    Complaints
+                  </span>
+                  <span className="truncate text-[11px] text-slate-500 sm:text-xs dark:text-slate-400">
+                    {data.kpis.openComplaints > 0 ? `${data.kpis.openComplaints} open` : 'Water, Wi-Fi'}
                   </span>
                 </span>
               </Link>
 
               <Link
                 to="/dashboard/properties?tab=rooms"
-                className="flex min-h-[84px] items-center gap-3 rounded-2xl border border-slate-200/80 bg-white p-4 text-left transition-all hover:border-emerald-500/40 hover:shadow-md dark:border-slate-800 dark:bg-[#0E1A24]"
+                className="flex min-h-[78px] items-center gap-2 rounded-2xl border border-slate-200/80 bg-white p-3 text-left transition-all hover:border-emerald-500/40 hover:shadow-md sm:gap-3 sm:p-4 dark:border-slate-800 dark:bg-[#0E1A24]"
               >
-                <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-400">
+                <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 sm:h-9 sm:w-9 dark:bg-indigo-500/15 dark:text-indigo-400">
                   <BedDouble className="h-4 w-4" />
                 </span>
-                <span className="flex min-w-0 flex-col gap-1">
-                  <span className="text-sm font-bold text-slate-900 dark:text-white">Manage Rooms</span>
-                  <span className="text-xs text-slate-500 dark:text-slate-400">
-                    {tHeading('heading.dashboardManageRoomsHint')}
+                <span className="flex min-w-0 flex-col gap-0.5">
+                  <span className="text-[13px] leading-tight font-bold text-slate-900 sm:text-sm dark:text-white">
+                    Manage Rooms
+                  </span>
+                  <span className="truncate text-[11px] text-slate-500 sm:text-xs dark:text-slate-400">
+                    {data.kpis.vacantBeds} empty beds
                   </span>
                 </span>
               </Link>
             </div>
 
-            {/* 1-Click Public Listing, Photos, Video & Student Leads Card (both Listing+Software and Listing-Only) */}
+            {/* Lightweight PG Assistant Strip */}
+            <div className="mt-3 rounded-2xl border border-cyan-500/30 bg-gradient-to-r from-cyan-500/8 via-white to-emerald-500/8 p-3.5 dark:border-cyan-400/25 dark:from-[#0B1F2C] dark:via-[#0E1A24] dark:to-[#0C1D24]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-cyan-500/15 text-cyan-700 dark:text-cyan-300">
+                    <Sparkles className="h-4 w-4" />
+                  </span>
+                  <span className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                    PG Assistant
+                  </span>
+                </div>
+                <Link
+                  to={
+                    primaryProperty
+                      ? `/dashboard/properties?edit=${primaryProperty.id}`
+                      : '/dashboard/properties?editPublic=1'
+                  }
+                  className="inline-flex items-center gap-1 rounded-full border border-cyan-500/35 bg-cyan-500/10 px-2.5 py-1 text-[11px] font-semibold text-cyan-800 hover:bg-cyan-500/20 dark:text-cyan-200"
+                >
+                  <span>Listing Score {listingReadiness.readyScore}/4</span>
+                  {listingReadiness.readyScore < 4 && <span>· Fix media/GPS</span>}
+                </Link>
+              </div>
+
+              <div className="mt-2.5 flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
+                {(
+                  [
+                    { id: 'unpaid', label: "Who hasn't paid?" },
+                    { id: 'whatsapp', label: 'Draft WhatsApp reminder' },
+                    { id: 'leads', label: `Why ${data.kpis.newLeads} leads?` },
+                  ] as const
+                ).map((prompt) => {
+                  const selected = activeAssistantPrompt === prompt.id;
+                  return (
+                    <button
+                      key={prompt.id}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() =>
+                        setActiveAssistantPrompt((cur) => (cur === prompt.id ? null : prompt.id))
+                      }
+                      className={`inline-flex min-h-[40px] shrink-0 items-center rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
+                        selected
+                          ? 'border-cyan-500 bg-cyan-500/20 text-cyan-950 dark:border-cyan-400 dark:text-cyan-100'
+                          : 'border-slate-300 bg-white text-slate-800 hover:border-cyan-500/50 dark:border-white/15 dark:bg-slate-900/90 dark:text-slate-200'
+                      }`}
+                    >
+                      {prompt.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {assistantResponse && (
+                <div className="mt-3 rounded-xl border border-slate-200 bg-white/95 p-3 dark:border-white/10 dark:bg-slate-950/75">
+                  <p className="text-xs font-semibold text-slate-900 dark:text-white">
+                    {assistantResponse.summary}
+                  </p>
+                  {assistantResponse.bullets.length > 0 && (
+                    <ul className="mt-1.5 list-inside list-disc space-y-1 text-xs text-slate-600 dark:text-slate-300">
+                      {assistantResponse.bullets.map((line, i) => (
+                        <li key={i}>{line}</li>
+                      ))}
+                    </ul>
+                  )}
+                  {assistantResponse.draftText && (
+                    <div className="mt-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-2.5 text-xs text-slate-800 dark:text-slate-100">
+                      <p className="leading-relaxed">{assistantResponse.draftText}</p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (typeof navigator !== 'undefined' && navigator.clipboard) {
+                            void navigator.clipboard.writeText(assistantResponse.draftText || '');
+                            showToast('WhatsApp reminder draft copied.', 'success');
+                          }
+                        }}
+                        className="mt-2 inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-[#065F46] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#064E3B]"
+                      >
+                        <Copy className="h-3 w-3" />
+                        <span>Copy reminder</span>
+                      </button>
+                    </div>
+                  )}
+                  <div className="mt-2.5 flex flex-wrap gap-2">
+                    {assistantResponse.actions.map((act) => (
+                      <Link
+                        key={act.to + act.label}
+                        to={act.to}
+                        target={act.external ? '_blank' : undefined}
+                        className={`inline-flex min-h-[36px] items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                          act.primary
+                            ? 'bg-[#065F46] text-white hover:bg-[#064E3B] dark:bg-emerald-500 dark:text-slate-950'
+                            : 'border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 dark:border-white/15 dark:bg-slate-900 dark:text-slate-200'
+                        }`}
+                      >
+                        <span>{act.label}</span>
+                        {act.external && <ExternalLink className="h-3 w-3" />}
+                      </Link>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* 1-Click Public Listing, Photos, Video & Student Leads Card */}
             <div className="mt-3 flex flex-col justify-between gap-3 rounded-2xl border border-emerald-200/80 bg-gradient-to-r from-emerald-50/80 via-white to-cyan-50/60 p-4 sm:flex-row sm:items-center dark:border-emerald-900/50 dark:from-emerald-950/30 dark:via-[#0E1A24] dark:to-cyan-950/20">
               <div className="flex min-w-0 items-start gap-3">
                 <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-600/15 text-[#065F46] dark:bg-emerald-500/20 dark:text-emerald-300">
@@ -649,16 +869,23 @@ export function OverviewPage() {
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 px-5 py-4 dark:border-slate-800">
               <div>
                 <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
-                  {tHeading('heading.sectionNeedsAttention')}
+                  {hasZeroStudents ? 'Hostel Setup Checklist' : tHeading('heading.sectionNeedsAttention')}
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   {totalAttentionItems > 0
                     ? `${totalAttentionItems} items need follow-up across rent, complaints, enquiries, and rooms`
-                    : 'All daily hostel tasks are currently clear'}
+                    : hasZeroStudents
+                      ? 'Complete these quick steps to activate rent tracking and Near-Me student leads'
+                      : 'All daily hostel tasks are currently clear'}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                {allTasksClear ? (
+                {hasZeroStudents ? (
+                  <span className="inline-flex min-h-[34px] items-center gap-1.5 rounded-full border border-amber-300/70 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-300">
+                    <AlertCircle className="h-4 w-4" />
+                    Setup {setupChecklist?.completedCount ?? 0}/{setupChecklist?.totalCount ?? 3} done
+                  </span>
+                ) : allTasksClear ? (
                   <span className="inline-flex min-h-[34px] items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700 dark:border-emerald-900/70 dark:bg-emerald-500/15 dark:text-emerald-400">
                     <CheckCircle2 className="h-4 w-4" />
                     All clear
@@ -693,12 +920,53 @@ export function OverviewPage() {
             {totalAttentionItems === 0 &&
             data.upcomingMoveOuts.length === 0 &&
             data.kpis.pendingUpiApprovals === 0 ? (
-              <div className="flex items-center gap-3 px-5 py-8 text-sm text-slate-600 dark:text-slate-400">
-                <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400">
-                    <CheckCircle2 className="h-5 w-5" />
-                </span>
-                <span>Everything is up to date — no overdue rent, open complaints, new enquiries, or maintenance rooms.</span>
-              </div>
+              hasZeroStudents && setupChecklist ? (
+                <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {setupChecklist.steps.map((step, idx) => (
+                    <div
+                      key={step.id}
+                      className="flex flex-col justify-between gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:px-5"
+                    >
+                      <div className="flex min-w-0 items-start gap-3">
+                        <span
+                          className={`mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-bold ${
+                            step.completed
+                              ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
+                              : 'border border-amber-400/60 bg-amber-500/10 text-amber-800 dark:text-amber-300'
+                          }`}
+                        >
+                          {step.completed ? <Check className="h-3.5 w-3.5" /> : idx + 1}
+                        </span>
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                            {step.title}
+                          </p>
+                          <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
+                            {step.subtitle}
+                          </p>
+                        </div>
+                      </div>
+                      <Link
+                        to={step.to}
+                        className={`inline-flex min-h-[40px] shrink-0 items-center justify-center rounded-xl px-3.5 py-2 text-xs font-semibold ${
+                          step.completed
+                            ? 'border border-slate-200 text-slate-700 hover:bg-slate-50 dark:border-white/15 dark:text-slate-200 dark:hover:bg-white/5'
+                            : 'bg-[#065F46] text-white hover:bg-[#064E3B] dark:bg-emerald-500 dark:text-slate-950'
+                        }`}
+                      >
+                        {step.ctaLabel} →
+                      </Link>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="flex items-center gap-3 px-5 py-8 text-sm text-slate-600 dark:text-slate-400">
+                  <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400">
+                      <CheckCircle2 className="h-5 w-5" />
+                  </span>
+                  <span>Everything is up to date — no overdue rent, open complaints, new enquiries, or maintenance rooms.</span>
+                </div>
+              )
             ) : (
               <div className="divide-y divide-slate-100 dark:divide-slate-800">
                 {/* 1. Overdue Rent */}

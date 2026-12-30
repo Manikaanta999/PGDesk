@@ -9,6 +9,7 @@ import {
   CreditCard,
   HelpCircle,
   Home,
+  ImagePlus,
   Inbox,
   Info,
   LayoutDashboard,
@@ -35,9 +36,12 @@ import { useAccessibleDialog } from '../ui/useAccessibleDialog';
 
 interface DashboardLayoutProps {
   title: string;
+  mobileTitle?: string;
   breadcrumb?: string;
   actions?: React.ReactNode;
+  inlineHeaderControl?: React.ReactNode;
   hideActionsOnMobile?: boolean;
+  moreBadgeCount?: number;
   children: React.ReactNode;
 }
 
@@ -61,7 +65,7 @@ const NAV_ITEMS = [
 const CORE_NAV_IDS = new Set(['dashboard', 'hostels', 'students', 'rooms', 'billing', 'complaints']);
 
 export interface MoreMenuItem {
-  id: (typeof NAV_ITEMS)[number]['id'] | 'reports' | 'help';
+  id: (typeof NAV_ITEMS)[number]['id'] | 'reports' | 'help' | 'edit-listing';
   to: string;
   label: string;
   sub: string;
@@ -72,9 +76,17 @@ export interface MoreMenuItem {
 export const MORE_MENU_ITEMS: readonly MoreMenuItem[] = [
   { id: 'hostels', to: '/dashboard/properties', label: 'Hostels & Listing', sub: 'Public listing, photos, video & rooms', icon: Building2 },
   {
+    id: 'edit-listing',
+    to: '/dashboard/properties?editPublic=1',
+    label: 'Edit Listing & Media',
+    sub: 'Photos, walkthrough video & GPS pin',
+    icon: ImagePlus,
+    ownerOnly: true,
+  },
+  {
     id: 'rooms',
     to: '/dashboard/properties?tab=rooms',
-    label: 'Rooms and Beds',
+    label: 'Manage Rooms',
     sub: 'Check empty & occupied beds',
     icon: BedDouble,
   },
@@ -101,12 +113,12 @@ export const MORE_MENU_ITEMS: readonly MoreMenuItem[] = [
     sub: 'Alerts & notification feed',
     icon: Bell,
   },
-  { id: 'expenses', to: '/dashboard/expenses', label: 'Expenses', sub: 'Log bills, staff & upkeep', icon: Receipt },
+  { id: 'expenses', to: '/dashboard/expenses', label: 'Detailed Expenses', sub: 'Log bills, staff & upkeep', icon: Receipt },
   {
     id: 'complaints',
-    to: '/dashboard/complaints',
-    label: 'Complaints',
-    sub: 'Track & resolve issues',
+    to: '/dashboard/complaints?status=OPEN',
+    label: 'Check Complaints',
+    sub: 'Track & resolve open issues',
     icon: MessageSquareWarning,
   },
   { id: 'leads', to: '/dashboard/leads', label: 'Enquiries', sub: 'Follow up on room calls', icon: Inbox },
@@ -114,7 +126,7 @@ export const MORE_MENU_ITEMS: readonly MoreMenuItem[] = [
   {
     id: 'reports',
     to: '/dashboard/expenses#monthly-pnl',
-    label: 'Reports',
+    label: 'Monthly Reports',
     sub: 'Monthly income & profit',
     icon: BarChart3,
   },
@@ -129,9 +141,12 @@ export function getVisibleMoreMenuItems(role: string | undefined): readonly More
 
 export function DashboardLayout({
   title,
+  mobileTitle,
   breadcrumb,
   actions,
+  inlineHeaderControl,
   hideActionsOnMobile = false,
+  moreBadgeCount = 0,
   children,
 }: DashboardLayoutProps) {
   const { user, organization, darkMode, toggleDarkMode, logout } = useAuth();
@@ -183,7 +198,7 @@ export function DashboardLayout({
     navigate('/login');
   };
 
-  const isNavItemActive = (id: (typeof NAV_ITEMS)[number]['id'] | 'reports' | 'help') => {
+  const isNavItemActive = (id: (typeof NAV_ITEMS)[number]['id'] | 'reports' | 'help' | 'edit-listing') => {
     const path = location.pathname;
     const params = new URLSearchParams(location.search);
     const tab = params.get('tab');
@@ -191,7 +206,9 @@ export function DashboardLayout({
       case 'dashboard':
         return path === '/dashboard';
       case 'hostels':
-        return path === '/dashboard/properties' && tab !== 'rooms';
+        return path === '/dashboard/properties' && tab !== 'rooms' && params.get('editPublic') !== '1';
+      case 'edit-listing':
+        return path === '/dashboard/properties' && params.get('editPublic') === '1';
       case 'rooms':
         return path === '/dashboard/properties' && tab === 'rooms';
       case 'students':
@@ -374,20 +391,28 @@ export function DashboardLayout({
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col lg:min-h-0">
         <header className="sticky top-0 z-30 flex flex-col gap-3 border-b border-white/70 bg-white/75 px-3.5 py-2.5 backdrop-blur-xl sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-6 sm:py-3 dark:border-white/10 dark:bg-[#060F1E]/85">
-          <div className="flex min-w-0 flex-1 items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-1 items-center justify-between gap-1.5 sm:gap-2">
             <div className="min-w-0 flex-1">
               {breadcrumb && (
                 <p className="truncate text-[11px] font-medium text-slate-600 sm:text-xs dark:text-slate-300">
                   {breadcrumb}
                 </p>
               )}
-              <h1 className="font-display truncate text-lg font-bold tracking-tight text-slate-900 sm:text-2xl dark:text-white">
-                {title}
+              <h1 className="font-display truncate text-base font-bold tracking-tight text-slate-900 sm:text-2xl dark:text-white">
+                {mobileTitle ? (
+                  <>
+                    <span className="sm:hidden">{mobileTitle}</span>
+                    <span className="hidden sm:inline">{title}</span>
+                  </>
+                ) : (
+                  title
+                )}
               </h1>
             </div>
 
-            {/* Mobile compact EN / తెలుగు toggle + account dropdown on single clean row */}
-            <div className="flex shrink-0 items-center gap-1.5 sm:hidden" ref={mobileAccountMenuRef}>
+            {/* Mobile single-row controls: optional hostel filter + compact EN / తె + account trigger */}
+            <div className="flex shrink-0 items-center gap-1 sm:hidden" ref={mobileAccountMenuRef}>
+              {inlineHeaderControl}
               <LanguageSwitcher compact />
               <button
                 type="button"
@@ -464,6 +489,7 @@ export function DashboardLayout({
           <div
             className={`${actions && !hideActionsOnMobile ? 'flex' : 'hidden sm:flex'} w-full flex-wrap items-center gap-2 sm:w-auto sm:shrink-0 sm:justify-end`}
           >
+            {inlineHeaderControl && <div className="hidden sm:block">{inlineHeaderControl}</div>}
             {actions}
             <div className="hidden sm:block">
               <LanguageSwitcher compact />
@@ -566,7 +592,7 @@ export function DashboardLayout({
           </div>
         </header>
 
-        <main className="min-w-0 flex-1 p-4 pb-24 sm:p-6 sm:pb-24 lg:p-8 lg:pb-8">
+        <main className="min-w-0 flex-1 p-4 pb-28 sm:p-6 sm:pb-28 lg:p-8 lg:pb-8">
           {organization?.accountTier === 'LISTING_ONLY' && user?.role === 'OWNER' && (
             <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-3 text-sm dark:border-emerald-500/25 dark:bg-emerald-950/35">
               <div className="min-w-0">
@@ -612,8 +638,11 @@ export function DashboardLayout({
             onClick={() => setMoreOpen(false)}
             aria-hidden="true"
           />
-          <div className="relative z-50 w-full max-w-lg rounded-t-2xl border-t border-slate-200 bg-white pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl dark:border-slate-800 dark:bg-slate-900">
-            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
+          <div className="relative z-50 w-full max-w-lg rounded-t-3xl border-t border-slate-200 bg-white pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl dark:border-white/15 dark:bg-[#0D1821]">
+            <div className="flex justify-center pt-2.5">
+              <span className="h-1 w-10 rounded-full bg-slate-300 dark:bg-white/20" aria-hidden="true" />
+            </div>
+            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-white/10">
               <div>
                 <p className="font-display text-base font-bold text-slate-900 dark:text-white">
                   {organization?.name || 'Hostel Register'}
@@ -683,82 +712,92 @@ export function DashboardLayout({
         </div>
       )}
 
-      {/* Fixed Mobile Bottom Navigation Bar */}
+      {/* Android 17 / IG Floating Pill Dock with Shared Sliding Active Indicator */}
       <nav
         aria-label="Owner bottom navigation"
-        className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md md:hidden dark:border-slate-800 dark:bg-[#0E1A24]/95"
+        className="fixed inset-x-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-30 mx-auto max-w-md rounded-2xl border border-slate-200/90 bg-white/92 p-1.5 shadow-[0_12px_32px_rgba(2,6,23,0.18)] backdrop-blur-xl md:hidden dark:border-white/15 dark:bg-[#0B1722]/94"
       >
-        <div className="grid grid-cols-4">
-          <Link
-            to="/dashboard"
-            className={`flex min-h-[56px] flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[11px] font-semibold transition-colors ${
-              isBottomHome && !moreOpen
-                ? 'text-[#065F46] dark:text-emerald-400'
-                : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
-            }`}
-          >
-            <span
-              className={`h-0.5 w-8 rounded-full ${
-                isBottomHome && !moreOpen ? 'bg-[#065F46] dark:bg-emerald-400' : 'bg-transparent'
-              }`}
-            />
-            <Home className="mt-0.5 h-5 w-5" />
-            <span>Home</span>
-          </Link>
+        {(() => {
+          const activeDockIndex = moreOpen ? 3 : isBottomHome ? 0 : isBottomStudents ? 1 : isBottomRent ? 2 : 3;
+          const homeActive = isBottomHome && !moreOpen;
+          const studentsActive = isBottomStudents && !moreOpen;
+          const rentActive = isBottomRent && !moreOpen;
+          const moreActive = moreOpen || isBottomMore;
+          return (
+            <div className="relative grid grid-cols-4 items-center">
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-y-0 left-0 w-1/4 p-0.5 transition-transform duration-300 ease-out"
+                style={{ transform: `translateX(${activeDockIndex * 100}%)` }}
+              >
+                <span className="block h-full w-full rounded-xl border border-emerald-500/35 bg-emerald-600/12 shadow-xs dark:border-emerald-400/40 dark:bg-emerald-500/20" />
+              </span>
 
-          <Link
-            to="/dashboard/tenants"
-            className={`flex min-h-[56px] flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[11px] font-semibold transition-colors ${
-              isBottomStudents && !moreOpen
-                ? 'text-[#065F46] dark:text-emerald-400'
-                : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
-            }`}
-          >
-            <span
-              className={`h-0.5 w-8 rounded-full ${
-                isBottomStudents && !moreOpen ? 'bg-[#065F46] dark:bg-emerald-400' : 'bg-transparent'
-              }`}
-            />
-            <Users className="mt-0.5 h-5 w-5" />
-            <span>Students</span>
-          </Link>
+              <Link
+                to="/dashboard"
+                aria-current={homeActive ? 'page' : undefined}
+                className={`relative z-10 flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                  homeActive
+                    ? 'text-[#065F46] dark:text-emerald-300'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                }`}
+              >
+                <Home className="h-5 w-5" aria-hidden="true" />
+                <span>Home</span>
+              </Link>
 
-          <Link
-            to="/dashboard/billing"
-            className={`flex min-h-[56px] flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[11px] font-semibold transition-colors ${
-              isBottomRent && !moreOpen
-                ? 'text-[#065F46] dark:text-emerald-400'
-                : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
-            }`}
-          >
-            <span
-              className={`h-0.5 w-8 rounded-full ${
-                isBottomRent && !moreOpen ? 'bg-[#065F46] dark:bg-emerald-400' : 'bg-transparent'
-              }`}
-            />
-            <CreditCard className="mt-0.5 h-5 w-5" />
-            <span>Rent</span>
-          </Link>
+              <Link
+                to="/dashboard/tenants"
+                aria-current={studentsActive ? 'page' : undefined}
+                className={`relative z-10 flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                  studentsActive
+                    ? 'text-[#065F46] dark:text-emerald-300'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                }`}
+              >
+                <Users className="h-5 w-5" aria-hidden="true" />
+                <span>Students</span>
+              </Link>
 
-          <button
-            type="button"
-            onClick={() => setMoreOpen((prev) => !prev)}
-            aria-expanded={moreOpen}
-            className={`flex min-h-[56px] flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[11px] font-semibold transition-colors ${
-              moreOpen || isBottomMore
-                ? 'text-[#065F46] dark:text-emerald-400'
-                : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
-            }`}
-          >
-            <span
-              className={`h-0.5 w-8 rounded-full ${
-                moreOpen || isBottomMore ? 'bg-[#065F46] dark:bg-emerald-400' : 'bg-transparent'
-              }`}
-            />
-            <MoreHorizontal className="mt-0.5 h-5 w-5" />
-            <span>More</span>
-          </button>
-        </div>
+              <Link
+                to="/dashboard/billing"
+                aria-current={rentActive ? 'page' : undefined}
+                className={`relative z-10 flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                  rentActive
+                    ? 'text-[#065F46] dark:text-emerald-300'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                }`}
+              >
+                <CreditCard className="h-5 w-5" aria-hidden="true" />
+                <span>Rent</span>
+              </Link>
+
+              <button
+                type="button"
+                onClick={() => setMoreOpen((prev) => !prev)}
+                aria-expanded={moreOpen}
+                className={`relative z-10 flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                  moreActive
+                    ? 'text-[#065F46] dark:text-emerald-300'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                }`}
+              >
+                <span className="relative">
+                  <MoreHorizontal className="h-5 w-5" aria-hidden="true" />
+                  {moreBadgeCount > 0 && (
+                    <span
+                      aria-label={`${moreBadgeCount} items need review`}
+                      className="absolute -top-1 -right-2 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[9px] font-bold text-slate-950"
+                    >
+                      {moreBadgeCount > 9 ? '9+' : moreBadgeCount}
+                    </span>
+                  )}
+                </span>
+                <span>More</span>
+              </button>
+            </div>
+          );
+        })()}
       </nav>
     </div>
   );
