@@ -16,16 +16,20 @@ const [
   schema,
   {
     applyBrushToCell,
+    detectRoomFloorMismatch,
     formatFloorDisplayName,
     formatManagementPurposeLabel,
     generateInitialWizardGrid,
+    inferFloorNumberFromRoomNumber,
     paintColumnCells,
+    paintFloorCells,
     summarizeWizardGrid,
   },
   {
     bulkCreateRoomsSchema,
     convertRoomCategorySchema,
     createRoomSchema,
+    updateRoomSchema,
   },
   { summarizeRoomsByType, mergeRoomPricing },
   {
@@ -649,4 +653,189 @@ test('Scenario 5: VisualBedMapSection renders Management room placeholder and em
   );
   assert.match(emptyHtml, /Rooms &amp; Beds/);
   assert.equal(formatManagementPurposeLabel('STORE'), 'Store / Utility');
+});
+
+test('Scenario 6: AC & Non-AC paint brushes update single room, column, and floor cells accurately', () => {
+  const rentBySharing = { 4: 6000 };
+  let grid = generateInitialWizardGrid({
+    startFloor: 1,
+    endFloor: 3,
+    startRoomNum: 1,
+    endRoomNum: 4,
+    style: 'STANDARD',
+    groundFormat: 'G_PREFIX',
+    prefix: '',
+    defaultSharing: 4,
+    rentBySharing,
+    existingRoomNumbers: new Set(),
+  });
+
+  // All 12 start Non-AC
+  assert.equal(summarizeWizardGrid(grid).acRoomsCount, 0);
+  assert.equal(summarizeWizardGrid(grid).nonAcRoomsCount, 12);
+
+  // Paint column #01 AC across all 3 floors (101, 201, 301)
+  grid = paintColumnCells(grid, 0, { kind: 'AC' }, rentBySharing);
+  assert.equal(summarizeWizardGrid(grid).acRoomsCount, 3);
+
+  // Paint entire 3rd floor AC (301..304) -> total AC = 101, 201, 301, 302, 303, 304 (6 rooms)
+  grid = paintFloorCells(grid, 3, { kind: 'AC' }, rentBySharing);
+  assert.equal(summarizeWizardGrid(grid).acRoomsCount, 6);
+
+  // Flip specific room 302 back to Non-AC -> 5 AC, 7 Non-AC
+  grid = grid.map((c) =>
+    c.roomNumber === '302' ? applyBrushToCell(c, { kind: 'NON_AC' }, rentBySharing) : c
+  );
+  const summary = summarizeWizardGrid(grid);
+  assert.equal(summary.acRoomsCount, 5);
+  assert.equal(summary.nonAcRoomsCount, 7);
+});
+
+test('Scenario 7: detectRoomFloorMismatch flags 5th-floor rooms accidentally placed on 4th floor', () => {
+  const floors = [
+    { id: 10, name: 'Ground Floor', floorNumber: 0 },
+    { id: 14, name: '4th Floor', floorNumber: 4 },
+    { id: 15, name: '5th Floor', floorNumber: 5 },
+  ];
+
+  // Room 501 selected on 4th Floor -> suggests 5th Floor
+  const mismatch = detectRoomFloorMismatch({
+    roomNumber: '501',
+    selectedFloorId: 14,
+    floors,
+  });
+  assert.ok(mismatch);
+  assert.equal(mismatch.inferredFloorNumber, 5);
+  assert.equal(mismatch.suggestedFloor?.id, 15);
+  assert.match(mismatch.message, /5th Floor/);
+
+  // Ground floor G01 on 4th Floor -> suggests Ground Floor
+  const gMismatch = detectRoomFloorMismatch({
+    roomNumber: 'G01',
+    selectedFloorId: 14,
+    floors,
+  });
+  assert.ok(gMismatch);
+  assert.equal(gMismatch.suggestedFloor?.id, 10);
+
+  // Matching floor clears warning
+  assert.equal(
+    detectRoomFloorMismatch({ roomNumber: '501', selectedFloorId: 15, floors }),
+    null
+  );
+
+  // Sequential numbers (1..65) do not trigger false warnings
+  assert.equal(inferFloorNumberFromRoomNumber('14'), null);
+  assert.equal(detectRoomFloorMismatch({ roomNumber: '14', selectedFloorId: 14, floors }), null);
+});
+
+test('Scenario 8: PATCH /rooms/:roomId allows moving a room and its beds to another floor and rejects invalid floorId', async () => {
+  const parsedWithFloor = updateRoomSchema.safeParse({
+    floorId: 15,
+    roomNumber: '501',
+    roomType: 'DORM',
+    isAc: true,
+    attachedBath: true,
+    rentPerBed: 6000,
+  });
+  assert.equal(parsedWithFloor.success, true);
+
+  let activeMockTx: any;
+  const { updateRoomHandler } = createRoomAndBedMutationHandlers({
+    database: {
+      transaction: async (cb: any) => cb(activeMockTx),
+    } as any,
+    auditTxWriter: async () => {},
+  });
+
+  const app = express();
+  app.use(express.json());
+  app.use((req: any, _res, next) => {
+    req.user = {
+      id: 1,
+      organizationId: 1,
+      role: 'OWNER',
+      name: 'Owner',
+      assignedPropertyIds: [7],
+      organizationPropertyIds: [7],
+    };
+    next();
+  });
+  app.patch('/api/properties/rooms/:roomId', updateRoomHandler);
+
+  const { server, baseUrl } = await startServer(app);
+  try {
+    const updatedTables: string[] = [];
+    const moveQueue = [
+      [{ id: 88, organizationId: 1, propertyId: 7, floorId: 14, roomNumber: '501', roomType: 'DORM', roomCategory: 'RENTABLE', isAc: false, attachedBath: true, rentPerBed: 6000 }],
+      [{ id: 7, recordStatus: 'ACTIVE', deletedAt: null }],
+      [{ id: 88, roomNumber: '501' }],
+      [{ id: 15, organizationId: 1, propertyId: 7, floorNumber: 5, name: '5th Floor' }],
+    ];
+    activeMockTx = {
+      execute: async () => {},
+      select: () => makeQueryChain(moveQueue.shift() ?? []),
+      update: (table: any) => ({
+        set: (vals: any) => ({
+          where: () => {
+            if (table === schema.rooms) {
+              updatedTables.push(`rooms:${vals.floorId}`);
+              return {
+                returning: async () => [{ id: 88, propertyId: 7, ...vals }],
+              };
+            }
+            if (table === schema.beds) {
+              updatedTables.push(`beds:${vals.floorId}`);
+              return Promise.resolve();
+            }
+            return Promise.resolve();
+          },
+        }),
+      }),
+    };
+
+    const moveRes = await fetch(`${baseUrl}/api/properties/rooms/88`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        floorId: 15,
+        roomNumber: '501',
+        roomType: 'DORM',
+        isAc: true,
+        attachedBath: true,
+        rentPerBed: 6000,
+      }),
+    });
+    assert.equal(moveRes.status, 200);
+    const body = (await moveRes.json()) as any;
+    assert.equal(body.room.floorId, 15);
+    assert.deepEqual(updatedTables, ['rooms:15', 'beds:15']);
+
+    // Invalid floor belonging to another property -> 404
+    const badFloorQueue = [
+      [{ id: 88, organizationId: 1, propertyId: 7, floorId: 14, roomNumber: '501', roomType: 'DORM', roomCategory: 'RENTABLE', isAc: false, attachedBath: true, rentPerBed: 6000 }],
+      [{ id: 7, recordStatus: 'ACTIVE', deletedAt: null }],
+      [{ id: 88, roomNumber: '501' }],
+      [], // floor 999 not found in property 7
+    ];
+    activeMockTx = {
+      execute: async () => {},
+      select: () => makeQueryChain(badFloorQueue.shift() ?? []),
+    };
+    const badRes = await fetch(`${baseUrl}/api/properties/rooms/88`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        floorId: 999,
+        roomNumber: '501',
+        roomType: 'DORM',
+        isAc: true,
+        attachedBath: true,
+        rentPerBed: 6000,
+      }),
+    });
+    assert.equal(badRes.status, 404);
+  } finally {
+    await closeServer(server);
+  }
 });

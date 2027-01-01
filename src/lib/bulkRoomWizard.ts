@@ -142,6 +142,8 @@ export interface WizardGridSummary {
   activeNewRoomsCount: number;
   rentableRoomsCount: number;
   managementRoomsCount: number;
+  acRoomsCount: number;
+  nonAcRoomsCount: number;
   totalBedsCount: number;
   skippedExistingCount: number;
   removedCount: number;
@@ -168,6 +170,8 @@ export function summarizeWizardGrid(cells: ReadonlyArray<WizardRoomCell>): Wizar
     activeNewRoomsCount: activeNew.length,
     rentableRoomsCount: rentable.length,
     managementRoomsCount: management.length,
+    acRoomsCount: activeNew.filter((c) => c.isAc).length,
+    nonAcRoomsCount: activeNew.filter((c) => !c.isAc).length,
     totalBedsCount: rentable.reduce((s, r) => s + Math.max(1, r.sharingCapacity), 0),
     skippedExistingCount: cells.filter((c) => c.existsInDb).length,
     removedCount: cells.filter((c) => !c.existsInDb && c.removed).length,
@@ -177,6 +181,8 @@ export function summarizeWizardGrid(cells: ReadonlyArray<WizardRoomCell>): Wizar
 
 export type WizardBrush =
   | { kind: 'SHARING'; sharing: number }
+  | { kind: 'AC' }
+  | { kind: 'NON_AC' }
   | { kind: 'MANAGEMENT'; purpose: ManagementPurpose; note?: string }
   | { kind: 'REMOVE' };
 
@@ -193,6 +199,22 @@ export function applyBrushToCell(
     return {
       ...cell,
       removed: nextRemoved,
+    };
+  }
+
+  if (brush.kind === 'AC') {
+    if (cell.removed) return cell;
+    return {
+      ...cell,
+      isAc: true,
+    };
+  }
+
+  if (brush.kind === 'NON_AC') {
+    if (cell.removed) return cell;
+    return {
+      ...cell,
+      isAc: false,
     };
   }
 
@@ -256,4 +278,60 @@ export function paintFloorCells(
     }
     return applyBrushToCell(cell, brush, rentBySharing);
   });
+}
+
+export interface RoomFloorMismatchInfo {
+  inferredFloorNumber: number;
+  selectedFloorNumber: number;
+  suggestedFloor: { id: number; name: string; floorNumber: number } | null;
+  message: string;
+}
+
+export function inferFloorNumberFromRoomNumber(roomNumber: string): number | null {
+  const clean = String(roomNumber || '').trim();
+  if (!clean) return null;
+
+  // Strip optional single/short block prefix like "A-" or "Block A "
+  const normalized = clean.replace(/^[A-Za-z]{1,4}[-\s]+/, '');
+
+  // Ground floor patterns: G01..G99 or 001..099
+  if (/^G\d{1,2}$/i.test(normalized) || /^0\d{2}$/.test(normalized)) {
+    return 0;
+  }
+
+  // Standard floor+2-digit room pattern: 101..999, 1001..5099
+  const match = normalized.match(/^(\d{1,2})(\d{2})$/);
+  if (!match) return null;
+
+  const floorNum = Number(match[1]);
+  if (!Number.isInteger(floorNum) || floorNum < 0 || floorNum > 50) return null;
+  return floorNum;
+}
+
+export function detectRoomFloorMismatch(params: {
+  roomNumber: string;
+  selectedFloorId: number;
+  floors: ReadonlyArray<{ id: number; name: string; floorNumber: number }>;
+}): RoomFloorMismatchInfo | null {
+  const selectedFloor = params.floors.find((f) => f.id === params.selectedFloorId);
+  if (!selectedFloor) return null;
+
+  const inferredFloorNumber = inferFloorNumberFromRoomNumber(params.roomNumber);
+  if (inferredFloorNumber === null || inferredFloorNumber === selectedFloor.floorNumber) {
+    return null;
+  }
+
+  const suggestedFloor =
+    params.floors.find((f) => f.floorNumber === inferredFloorNumber) ?? null;
+  const expectedFloorLabel =
+    suggestedFloor?.name || formatFloorDisplayName(inferredFloorNumber);
+
+  return {
+    inferredFloorNumber,
+    selectedFloorNumber: selectedFloor.floorNumber,
+    suggestedFloor,
+    message: suggestedFloor
+      ? `Room ${params.roomNumber.trim()} looks like ${expectedFloorLabel}, not ${selectedFloor.name}.`
+      : `Room ${params.roomNumber.trim()} looks like ${expectedFloorLabel}, but ${selectedFloor.name} is currently selected.`,
+  };
 }

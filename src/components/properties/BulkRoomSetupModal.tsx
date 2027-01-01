@@ -9,6 +9,8 @@ import {
   Layers,
   Lock,
   Shield,
+  SlidersHorizontal,
+  Snowflake,
   Sparkles,
   X,
 } from 'lucide-react';
@@ -85,7 +87,11 @@ export function BulkRoomSetupModal({
   );
 
   const [gridCells, setGridCells] = useState<WizardRoomCell[]>([]);
-  const [activeBrush, setActiveBrush] = useState<WizardBrush>({ kind: 'SHARING', sharing: 5 });
+  const [activeBrush, setActiveBrush] = useState<WizardBrush | { kind: 'INSPECT' }>({
+    kind: 'SHARING',
+    sharing: 5,
+  });
+  const [inspectedCellKey, setInspectedCellKey] = useState<string | null>(null);
   const [mgmtPurpose, setMgmtPurpose] = useState<ManagementPurpose>('OWNER_STAY');
   const [mgmtNote, setMgmtNote] = useState<string>('');
   const [submitting, setSubmitting] = useState<boolean>(false);
@@ -127,6 +133,7 @@ export function BulkRoomSetupModal({
       attachedBath: defaultAttachedBath,
     }));
     setGridCells(generated);
+    setInspectedCellKey(null);
     setStep(2);
   };
 
@@ -156,12 +163,26 @@ export function BulkRoomSetupModal({
       .map(([slotIndex, slotLabel]) => ({ slotIndex, slotLabel }));
   }, [gridCells]);
 
-  const effectiveBrush: WizardBrush =
-    activeBrush.kind === 'MANAGEMENT'
-      ? { kind: 'MANAGEMENT', purpose: mgmtPurpose, note: mgmtNote }
-      : activeBrush;
+  const effectiveBrush: WizardBrush | null =
+    activeBrush.kind === 'INSPECT'
+      ? null
+      : activeBrush.kind === 'MANAGEMENT'
+        ? { kind: 'MANAGEMENT', purpose: mgmtPurpose, note: mgmtNote }
+        : activeBrush;
+
+  const inspectedCell = useMemo(
+    () =>
+      inspectedCellKey
+        ? gridCells.find((c) => c.key === inspectedCellKey && !c.existsInDb) ?? null
+        : null,
+    [gridCells, inspectedCellKey]
+  );
 
   const handleCellClick = (key: string) => {
+    if (activeBrush.kind === 'INSPECT' || !effectiveBrush) {
+      setInspectedCellKey((prev) => (prev === key ? null : key));
+      return;
+    }
     setGridCells((prev) =>
       prev.map((c) =>
         c.key === key
@@ -172,11 +193,19 @@ export function BulkRoomSetupModal({
   };
 
   const handleColumnClick = (slotIndex: number) => {
+    if (!effectiveBrush) return;
     setGridCells((prev) => paintColumnCells(prev, slotIndex, effectiveBrush, rentBySharing));
   };
 
   const handleFloorClick = (floorNumber: number) => {
+    if (!effectiveBrush) return;
     setGridCells((prev) => paintFloorCells(prev, floorNumber, effectiveBrush, rentBySharing));
+  };
+
+  const updateSingleCell = (key: string, updater: (cell: WizardRoomCell) => WizardRoomCell) => {
+    setGridCells((prev) =>
+      prev.map((c) => (c.key === key && !c.existsInDb ? updater(c) : c))
+    );
   };
 
   const handleResetAndClose = () => {
@@ -602,6 +631,37 @@ export function BulkRoomSetupModal({
 
                   <button
                     type="button"
+                    onClick={() => {
+                      setInspectedCellKey(null);
+                      setActiveBrush({ kind: 'AC' });
+                    }}
+                    className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition-colors ${
+                      activeBrush.kind === 'AC'
+                        ? 'border-sky-500 bg-sky-600 text-white shadow-sm'
+                        : 'border-slate-300 bg-white text-sky-700 hover:bg-sky-50 dark:border-slate-700 dark:bg-slate-950 dark:text-sky-300 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <Snowflake className="h-3.5 w-3.5" />
+                    AC
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInspectedCellKey(null);
+                      setActiveBrush({ kind: 'NON_AC' });
+                    }}
+                    className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition-colors ${
+                      activeBrush.kind === 'NON_AC'
+                        ? 'border-slate-600 bg-slate-700 text-white shadow-sm dark:border-slate-400 dark:bg-slate-200 dark:text-slate-950'
+                        : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    Non-AC
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() =>
                       setActiveBrush({
                         kind: 'MANAGEMENT',
@@ -631,7 +691,28 @@ export function BulkRoomSetupModal({
                     <Eraser className="h-3.5 w-3.5" />
                     Remove
                   </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveBrush({ kind: 'INSPECT' })}
+                    className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition-colors ${
+                      activeBrush.kind === 'INSPECT'
+                        ? 'border-amber-500 bg-amber-500 text-slate-950 shadow-sm'
+                        : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <SlidersHorizontal className="h-3.5 w-3.5" />
+                    Edit Room
+                  </button>
                 </div>
+
+                {activeBrush.kind === 'INSPECT' && (
+                  <p className="mt-2 text-xs text-amber-800 dark:text-amber-200">
+                    {inspectedCell
+                      ? `Editing Room ${inspectedCell.roomNumber} below — or tap any room chip to switch.`
+                      : 'Tap any room in the grid below to customize AC / Non-AC, sharing, rent, or bath.'}
+                  </p>
+                )}
 
                 {activeBrush.kind === 'MANAGEMENT' && (
                   <div className="mt-2.5 grid grid-cols-1 gap-2 border-t border-slate-200 pt-2.5 sm:grid-cols-2 dark:border-slate-800">
@@ -658,6 +739,105 @@ export function BulkRoomSetupModal({
                   </div>
                 )}
               </div>
+
+              {inspectedCell && (
+                <div className="rounded-2xl border border-amber-400/60 bg-amber-50/75 p-3 dark:border-amber-500/40 dark:bg-amber-950/25">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-sm font-bold text-slate-900 dark:text-white">
+                        Room {inspectedCell.roomNumber}
+                      </span>
+                      <span className="rounded-full bg-white/80 px-2 py-0.5 text-[11px] font-semibold text-slate-700 dark:bg-slate-900 dark:text-slate-300">
+                        {inspectedCell.floorLabel}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setInspectedCellKey(null)}
+                      className="rounded-lg px-2 py-1 text-xs font-semibold text-slate-600 hover:bg-black/5 dark:text-slate-300 dark:hover:bg-white/10"
+                    >
+                      Done
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateSingleCell(inspectedCell.key, (c) => ({ ...c, isAc: !c.isAc }))
+                      }
+                      className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-3 py-1 text-xs font-bold ${
+                        inspectedCell.isAc
+                          ? 'border-sky-500 bg-sky-600 text-white'
+                          : 'border-slate-300 bg-white text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200'
+                      }`}
+                    >
+                      <Snowflake className="h-3.5 w-3.5" />
+                      {inspectedCell.isAc ? 'AC Room' : 'Non-AC Room'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateSingleCell(inspectedCell.key, (c) => ({
+                          ...c,
+                          attachedBath: !c.attachedBath,
+                        }))
+                      }
+                      className={`min-h-[36px] rounded-xl border px-3 py-1 text-xs font-semibold ${
+                        inspectedCell.attachedBath
+                          ? 'border-emerald-500 bg-emerald-600 text-white'
+                          : 'border-slate-300 bg-white text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200'
+                      }`}
+                    >
+                      {inspectedCell.attachedBath ? 'Attached Bath' : 'Common Bath'}
+                    </button>
+                    {inspectedCell.roomCategory === 'RENTABLE' && (
+                      <>
+                        <select
+                          aria-label={`Sharing for room ${inspectedCell.roomNumber}`}
+                          value={inspectedCell.sharingCapacity}
+                          onChange={(e) => {
+                            const nextSh = Number(e.target.value);
+                            updateSingleCell(inspectedCell.key, (c) => ({
+                              ...c,
+                              sharingCapacity: nextSh,
+                              defaultMonthlyRent:
+                                rentBySharing[nextSh] ?? c.defaultMonthlyRent,
+                            }));
+                          }}
+                          className="h-9 rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                        >
+                          {SHARING_TIERS.map((tier) => (
+                            <option key={tier} value={tier}>
+                              {tier}-Sharing
+                            </option>
+                          ))}
+                        </select>
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                            ₹
+                          </span>
+                          <input
+                            type="number"
+                            min={1000}
+                            max={200000}
+                            step={500}
+                            aria-label={`Monthly rent for room ${inspectedCell.roomNumber}`}
+                            value={inspectedCell.defaultMonthlyRent}
+                            onChange={(e) => {
+                              const nextRent = Math.max(1000, Number(e.target.value) || 1000);
+                              updateSingleCell(inspectedCell.key, (c) => ({
+                                ...c,
+                                defaultMonthlyRent: nextRent,
+                              }));
+                            }}
+                            className="h-9 w-24 rounded-xl border border-slate-300 bg-white px-2 text-right font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                          />
+                        </div>
+                      </>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {/* Matrix Grid */}
               <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900/40">
@@ -749,7 +929,9 @@ export function BulkRoomSetupModal({
                                     <button
                                       type="button"
                                       onClick={() => handleCellClick(cell.key)}
-                                      className="flex min-h-[54px] min-w-[62px] w-full flex-col items-center justify-center rounded-xl border border-indigo-400/60 bg-indigo-50 px-1.5 py-1 text-center transition-colors hover:border-indigo-500 dark:border-indigo-500/45 dark:bg-indigo-950/40"
+                                      className={`flex min-h-[58px] min-w-[66px] w-full flex-col items-center justify-center rounded-xl border border-indigo-400/60 bg-indigo-50 px-1.5 py-1 text-center transition-colors hover:border-indigo-500 dark:border-indigo-500/45 dark:bg-indigo-950/40 ${
+                                        inspectedCellKey === cell.key ? 'ring-2 ring-amber-400' : ''
+                                      }`}
                                     >
                                       <span className="font-mono text-xs font-bold text-indigo-900 dark:text-indigo-200">
                                         {cell.roomNumber}
@@ -758,6 +940,11 @@ export function BulkRoomSetupModal({
                                         <Shield className="h-2.5 w-2.5" />
                                         Mgmt
                                       </span>
+                                      {cell.isAc && (
+                                        <span className="mt-0.5 rounded bg-sky-500/15 px-1 text-[9px] font-bold text-sky-700 dark:text-sky-300">
+                                          AC
+                                        </span>
+                                      )}
                                     </button>
                                   </td>
                                 );
@@ -768,13 +955,24 @@ export function BulkRoomSetupModal({
                                   <button
                                     type="button"
                                     onClick={() => handleCellClick(cell.key)}
-                                    className="flex min-h-[54px] min-w-[62px] w-full flex-col items-center justify-center rounded-xl border border-emerald-500/40 bg-emerald-50/75 px-1.5 py-1 text-center transition-colors hover:border-emerald-500 hover:bg-emerald-100/80 dark:border-emerald-500/35 dark:bg-emerald-950/35 dark:hover:bg-emerald-900/40"
+                                    className={`flex min-h-[58px] min-w-[66px] w-full flex-col items-center justify-center rounded-xl border border-emerald-500/40 bg-emerald-50/75 px-1.5 py-1 text-center transition-colors hover:border-emerald-500 hover:bg-emerald-100/80 dark:border-emerald-500/35 dark:bg-emerald-950/35 dark:hover:bg-emerald-900/40 ${
+                                      inspectedCellKey === cell.key ? 'ring-2 ring-amber-400' : ''
+                                    }`}
                                   >
                                     <span className="font-mono text-xs font-bold text-slate-900 dark:text-white">
                                       {cell.roomNumber}
                                     </span>
                                     <span className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
                                       {cell.sharingCapacity}-Sh
+                                    </span>
+                                    <span
+                                      className={`mt-0.5 rounded px-1 text-[9px] font-bold ${
+                                        cell.isAc
+                                          ? 'bg-sky-500/20 text-sky-800 dark:bg-sky-500/25 dark:text-sky-200'
+                                          : 'text-slate-500 dark:text-slate-400'
+                                      }`}
+                                    >
+                                      {cell.isAc ? 'AC' : 'Non-AC'}
                                     </span>
                                   </button>
                                 </td>
@@ -792,7 +990,8 @@ export function BulkRoomSetupModal({
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs dark:border-slate-800 dark:bg-slate-900">
                 <span className="font-semibold text-slate-800 dark:text-slate-100">
                   {summary.floorsCount} Floors · {summary.rentableRoomsCount} Rentable (
-                  {summary.totalBedsCount} Beds) · {summary.managementRoomsCount} Management
+                  {summary.totalBedsCount} Beds) · {summary.managementRoomsCount} Mgmt ·{' '}
+                  {summary.acRoomsCount} AC / {summary.nonAcRoomsCount} Non-AC
                 </span>
                 {summary.skippedExistingCount > 0 && (
                   <span className="text-slate-500 dark:text-slate-400">

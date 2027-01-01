@@ -1402,6 +1402,25 @@ export function createRoomAndBedMutationHandlers(deps: PropertyAttachmentDeps = 
           return { kind: 'DUPLICATE_ROOM' as const, dupRoom };
         }
 
+        let nextFloorId = existing.floorId;
+        if (parsed.data.floorId !== undefined && parsed.data.floorId !== existing.floorId) {
+          const [targetFloor] = await tx
+            .select()
+            .from(schema.floors)
+            .where(
+              and(
+                eq(schema.floors.id, parsed.data.floorId),
+                eq(schema.floors.propertyId, existing.propertyId),
+                eq(schema.floors.organizationId, user.organizationId)
+              )
+            )
+            .limit(1);
+          if (!floorBelongsToProperty(targetFloor, user.organizationId, existing.propertyId)) {
+            return { kind: 'FLOOR_NOT_FOUND' as const };
+          }
+          nextFloorId = targetFloor.id;
+        }
+
         const isExistingManagement = existing.roomCategory === 'MANAGEMENT';
         const nextPurpose = isExistingManagement
           ? (parsed.data.managementPurpose ?? existing.managementPurpose ?? 'OWNER_STAY')
@@ -1415,6 +1434,7 @@ export function createRoomAndBedMutationHandlers(deps: PropertyAttachmentDeps = 
         const [room] = await tx
           .update(schema.rooms)
           .set({
+            floorId: nextFloorId,
             roomNumber: parsed.data.roomNumber,
             roomType: isExistingManagement ? existing.roomType : parsed.data.roomType,
             managementPurpose: nextPurpose,
@@ -1426,6 +1446,18 @@ export function createRoomAndBedMutationHandlers(deps: PropertyAttachmentDeps = 
           })
           .where(eq(schema.rooms.id, existing.id))
           .returning();
+
+        if (nextFloorId !== existing.floorId) {
+          await tx
+            .update(schema.beds)
+            .set({ floorId: nextFloorId })
+            .where(
+              and(
+                eq(schema.beds.roomId, existing.id),
+                eq(schema.beds.organizationId, user.organizationId)
+              )
+            );
+        }
 
         await auditTxWriter(tx, {
           organizationId: user.organizationId,
@@ -1439,6 +1471,7 @@ export function createRoomAndBedMutationHandlers(deps: PropertyAttachmentDeps = 
           entityType: 'ROOM',
           entityId: room.id,
           previousValue: {
+            floorId: existing.floorId,
             roomNumber: existing.roomNumber,
             roomType: existing.roomType,
             isAc: existing.isAc,
@@ -1446,6 +1479,7 @@ export function createRoomAndBedMutationHandlers(deps: PropertyAttachmentDeps = 
             rentPerBed: existing.rentPerBed,
           },
           newValue: {
+            floorId: room.floorId,
             roomNumber: room.roomNumber,
             roomType: room.roomType,
             isAc: room.isAc,
@@ -1454,6 +1488,7 @@ export function createRoomAndBedMutationHandlers(deps: PropertyAttachmentDeps = 
           },
           metadata: {
             propertyId: room.propertyId,
+            floorId: room.floorId,
             roomNumber: room.roomNumber,
             roomType: room.roomType,
             isAc: room.isAc,
@@ -1466,6 +1501,9 @@ export function createRoomAndBedMutationHandlers(deps: PropertyAttachmentDeps = 
       });
 
       if (updated.kind === 'NOT_FOUND') return res.status(404).json({ error: 'Room not found' });
+      if (updated.kind === 'FLOOR_NOT_FOUND') {
+        return res.status(404).json({ error: 'Selected floor not found in this hostel' });
+      }
       if (updated.kind === 'FORBIDDEN') return res.status(403).json({ error: 'Access denied' });
       if (updated.kind === 'ARCHIVED_PROPERTY') {
         return res.status(409).json({ error: 'Archived or deleted hostels cannot edit rooms or beds.' });

@@ -54,6 +54,7 @@ export interface BedMapBedItem {
 
 export interface BedMapRoomItem {
   id: number;
+  floorId?: number;
   roomNumber: string;
   roomType: 'SINGLE' | 'DOUBLE' | 'TRIPLE' | 'DORM';
   roomCategory?: 'RENTABLE' | 'MANAGEMENT';

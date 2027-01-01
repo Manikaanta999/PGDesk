@@ -197,6 +197,7 @@ export const updateRoomCapacitySchema = z.object({
 
 export const updateRoomSchema = z
   .object({
+    floorId: z.coerce.number().int().positive().optional(),
     roomNumber: z.string().trim().min(1, 'Room number is required').max(20),
     roomType: z.enum(['SINGLE', 'DOUBLE', 'TRIPLE', 'DORM']).optional().default('DOUBLE'),
     roomCategory: z.enum(['RENTABLE', 'MANAGEMENT']).optional(),

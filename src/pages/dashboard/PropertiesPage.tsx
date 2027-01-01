@@ -2,6 +2,7 @@ import { Select } from '../../components/ui/Select';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
+  AlertTriangle,
   Archive,
   ArrowRightLeft,
   BedDouble,
@@ -34,7 +35,11 @@ import { ExactLocationPinField } from '../../components/properties/ExactLocation
 import { HostelAmenitiesRulesEditor } from '../../components/properties/HostelAmenitiesRulesEditor';
 import { HostelMediaEditor } from '../../components/properties/HostelMediaEditor';
 import { VisualBedMapSection } from '../../components/properties/VisualBedMapSection';
-import { MANAGEMENT_PURPOSES, type ManagementPurpose } from '../../lib/bulkRoomWizard';
+import {
+  detectRoomFloorMismatch,
+  MANAGEMENT_PURPOSES,
+  type ManagementPurpose,
+} from '../../lib/bulkRoomWizard';
 import { AccessibleModal } from '../../components/ui/AccessibleModal';
 import { DuplicateConflictBanner } from '../../components/ui/DuplicateConflictBanner';
 import {
@@ -168,6 +173,7 @@ interface BedMapBed {
 
 interface BedMapRoom {
   id: number;
+  floorId?: number;
   roomNumber: string;
   roomType: 'SINGLE' | 'DOUBLE' | 'TRIPLE' | 'DORM';
   roomCategory?: 'RENTABLE' | 'MANAGEMENT';
@@ -312,6 +318,7 @@ export function PropertiesPage() {
   // Edit existing room attributes (AC/Non-AC, room number, rent, sharing type, or management purpose)
   const [editingRoom, setEditingRoom] = useState<BedMapRoom | null>(null);
   const [editRoomForm, setEditRoomForm] = useState({
+    floorId: 0,
     roomNumber: '',
     roomType: 'DOUBLE' as 'SINGLE' | 'DOUBLE' | 'TRIPLE' | 'DORM',
     managementPurpose: 'OWNER_STAY' as ManagementPurpose,
@@ -321,6 +328,8 @@ export function PropertiesPage() {
     rentPerBed: 6000,
   });
   const [savingRoomEdit, setSavingRoomEdit] = useState(false);
+  const [confirmAddFloorMismatch, setConfirmAddFloorMismatch] = useState(false);
+  const [confirmEditFloorMismatch, setConfirmEditFloorMismatch] = useState(false);
 
   // Convert between Rentable and Management room categories
   const [convertRoomTarget, setConvertRoomTarget] = useState<BedMapRoom | null>(null);
@@ -675,6 +684,15 @@ export function PropertiesPage() {
       showToast('Please add a floor before adding a room.', 'error');
       return;
     }
+    const addMismatch = detectRoomFloorMismatch({
+      roomNumber: roomForm.roomNumber,
+      selectedFloorId: effectiveFloorId,
+      floors,
+    });
+    if (addMismatch && !confirmAddFloorMismatch) {
+      showToast(addMismatch.message, 'error');
+      return;
+    }
     setRoomConflict(null);
     const localDupRoom = floors
       .flatMap((f) => f.rooms)
@@ -725,12 +743,25 @@ export function PropertiesPage() {
   const handleSaveRoomEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingRoom || !activePropId || savingRoomEdit) return;
+    const effectiveEditFloorId = editRoomForm.floorId || editingRoom.floorId || 0;
+    const editMismatch = effectiveEditFloorId
+      ? detectRoomFloorMismatch({
+          roomNumber: editRoomForm.roomNumber,
+          selectedFloorId: effectiveEditFloorId,
+          floors,
+        })
+      : null;
+    if (editMismatch && !confirmEditFloorMismatch) {
+      showToast(editMismatch.message, 'error');
+      return;
+    }
     setSavingRoomEdit(true);
     try {
       const isMgmt = editingRoom.roomCategory === 'MANAGEMENT';
       await apiFetch(`/api/properties/rooms/${editingRoom.id}`, {
         method: 'PATCH',
         body: JSON.stringify({
+          floorId: effectiveEditFloorId > 0 ? effectiveEditFloorId : undefined,
           roomNumber: editRoomForm.roomNumber,
           roomType: editRoomForm.roomType,
           roomCategory: editingRoom.roomCategory ?? 'RENTABLE',
@@ -1205,12 +1236,20 @@ export function PropertiesPage() {
               if (targetFloorId) {
                 setRoomForm((rf) => ({ ...rf, floorId: targetFloorId }));
               }
+              setConfirmAddFloorMismatch(false);
               setShowAddRoom(true);
             }}
             onOpenBulkAddRooms={() => setShowBulkAddModal(true)}
             onOpenEditRoom={(room) => {
+              const resolvedFloorId =
+                room.floorId ??
+                floors.find((f) => f.rooms.some((r) => r.id === room.id))?.id ??
+                floors[0]?.id ??
+                0;
               setEditingRoom(room);
+              setConfirmEditFloorMismatch(false);
               setEditRoomForm({
+                floorId: resolvedFloorId,
                 roomNumber: room.roomNumber,
                 roomType: room.roomType,
                 managementPurpose: (room.managementPurpose as ManagementPurpose) || 'OWNER_STAY',
@@ -1882,7 +1921,15 @@ export function PropertiesPage() {
       )}
 
       {/* Edit Room Details Modal */}
-      {editingRoom && (
+      {editingRoom && (() => {
+        const editMismatch = detectRoomFloorMismatch({
+          roomNumber: editRoomForm.roomNumber,
+          selectedFloorId: editRoomForm.floorId,
+          floors,
+        });
+        const selectedEditFloor = floors.find((f) => f.id === editRoomForm.floorId);
+
+        return (
         <AccessibleModal
           open
           busy={savingRoomEdit}
@@ -1906,14 +1953,73 @@ export function PropertiesPage() {
             </div>
             <div className="grid gap-3 sm:grid-cols-2">
               <div>
+                <label htmlFor="edit-room-floor" className="block text-xs font-medium">Floor *</label>
+                <Select
+                  id="edit-room-floor"
+                  aria-label="Floor"
+                  value={editRoomForm.floorId || floors[0]?.id || ''}
+                  onChange={(e) => {
+                    setConfirmEditFloorMismatch(false);
+                    setEditRoomForm({ ...editRoomForm, floorId: Number(e.target.value) });
+                  }}
+                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                >
+                  {floors.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.name}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <div>
                 <label className="block text-xs font-medium">Room Number *</label>
                 <input
                   required
                   value={editRoomForm.roomNumber}
-                  onChange={(e) => setEditRoomForm({ ...editRoomForm, roomNumber: e.target.value })}
+                  onChange={(e) => {
+                    setConfirmEditFloorMismatch(false);
+                    setEditRoomForm({ ...editRoomForm, roomNumber: e.target.value });
+                  }}
                   className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                 />
               </div>
+              {editMismatch && (
+                <div className="space-y-2 rounded-xl border border-amber-400/60 bg-amber-50/85 p-3 text-xs text-amber-950 sm:col-span-2 dark:border-amber-500/40 dark:bg-amber-950/35 dark:text-amber-100">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                    <div className="min-w-0 space-y-1.5">
+                      <p className="font-semibold">{editMismatch.message}</p>
+                      {editMismatch.suggestedFloor && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditRoomForm((prev) => ({
+                              ...prev,
+                              floorId: editMismatch.suggestedFloor!.id,
+                            }));
+                            setConfirmEditFloorMismatch(false);
+                          }}
+                          className="inline-flex min-h-[34px] items-center rounded-lg bg-amber-600 px-3 py-1 text-xs font-semibold text-white hover:bg-amber-500"
+                        >
+                          Move to {editMismatch.suggestedFloor.name}
+                        </button>
+                      )}
+                      <label className="flex cursor-pointer items-center gap-2 pt-0.5 text-[11px] font-medium">
+                        <input
+                          type="checkbox"
+                          checked={confirmEditFloorMismatch}
+                          onChange={(e) => setConfirmEditFloorMismatch(e.target.checked)}
+                          className="h-3.5 w-3.5 accent-amber-600"
+                        />
+                        <span>
+                          Yes, keep Room {editRoomForm.roomNumber.trim()} on{' '}
+                          {selectedEditFloor?.name ?? 'this floor'} intentionally
+                        </span>
+                      </label>
+                    </div>
+                  </div>
+                </div>
+              )}
               {editingRoom.roomCategory === 'MANAGEMENT' ? (
                 <>
                   <div>
@@ -2006,7 +2112,7 @@ export function PropertiesPage() {
               </button>
               <button
                 type="submit"
-                disabled={savingRoomEdit}
+                disabled={savingRoomEdit || (Boolean(editMismatch) && !confirmEditFloorMismatch)}
                 className="pg-btn-primary min-h-10 px-4 py-2 text-xs disabled:opacity-60"
               >
                 {savingRoomEdit ? 'Saving...' : 'Save Room Changes'}
@@ -2014,7 +2120,8 @@ export function PropertiesPage() {
             </div>
           </form>
         </AccessibleModal>
-      )}
+        );
+      })()}
 
       {/* Configure Room Capacity Modal */}
       {capacityRoom && (
@@ -2480,6 +2587,17 @@ export function PropertiesPage() {
               : undefined;
         const suggestedNextNumber = previousRoom ? incrementRoomNumber(previousRoom.roomNumber) : '';
         const previewLabels = Array.from({ length: Math.max(1, Math.min(8, roomForm.bedCount)) }, (_, i) => `B${i + 1}`);
+        const effectiveAddFloorId = floors.some((f) => f.id === roomForm.floorId)
+          ? roomForm.floorId
+          : floors[0]?.id ?? 0;
+        const addMismatch = effectiveAddFloorId
+          ? detectRoomFloorMismatch({
+              roomNumber: roomForm.roomNumber,
+              selectedFloorId: effectiveAddFloorId,
+              floors,
+            })
+          : null;
+        const selectedAddFloor = floors.find((f) => f.id === effectiveAddFloorId);
 
         return (
           <AccessibleModal
@@ -2551,7 +2669,10 @@ export function PropertiesPage() {
                     id="add-room-floor"
                     aria-label="Floor"
                     value={floors.some((f) => f.id === roomForm.floorId) ? roomForm.floorId : floors[0]?.id ?? ''}
-                    onChange={(e) => setRoomForm({ ...roomForm, floorId: Number(e.target.value) })}
+                    onChange={(e) => {
+                      setConfirmAddFloorMismatch(false);
+                      setRoomForm({ ...roomForm, floorId: Number(e.target.value) });
+                    }}
                     className="mt-1 min-h-10 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-white/15 dark:bg-slate-950"
                   >
                     {floors.length === 0 ? (
@@ -2574,10 +2695,50 @@ export function PropertiesPage() {
                     required
                     placeholder="e.g., 101"
                     value={roomForm.roomNumber}
-                    onChange={(e) => setRoomForm({ ...roomForm, roomNumber: e.target.value })}
+                    onChange={(e) => {
+                      setConfirmAddFloorMismatch(false);
+                      setRoomForm({ ...roomForm, roomNumber: e.target.value });
+                    }}
                     className="mt-1 min-h-10 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-white/15 dark:bg-slate-950"
                   />
                 </div>
+                {addMismatch && (
+                  <div className="space-y-2 rounded-xl border border-amber-400/60 bg-amber-50/85 p-3 text-xs text-amber-950 sm:col-span-2 dark:border-amber-500/40 dark:bg-amber-950/35 dark:text-amber-100">
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                      <div className="min-w-0 space-y-1.5">
+                        <p className="font-semibold">{addMismatch.message}</p>
+                        {addMismatch.suggestedFloor && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRoomForm((prev) => ({
+                                ...prev,
+                                floorId: addMismatch.suggestedFloor!.id,
+                              }));
+                              setConfirmAddFloorMismatch(false);
+                            }}
+                            className="inline-flex min-h-[34px] items-center rounded-lg bg-amber-600 px-3 py-1 text-xs font-semibold text-white hover:bg-amber-500"
+                          >
+                            Switch to {addMismatch.suggestedFloor.name}
+                          </button>
+                        )}
+                        <label className="flex cursor-pointer items-center gap-2 pt-0.5 text-[11px] font-medium">
+                          <input
+                            type="checkbox"
+                            checked={confirmAddFloorMismatch}
+                            onChange={(e) => setConfirmAddFloorMismatch(e.target.checked)}
+                            className="h-3.5 w-3.5 accent-amber-600"
+                          />
+                          <span>
+                            Yes, add Room {roomForm.roomNumber.trim()} to{' '}
+                            {selectedAddFloor?.name ?? 'this floor'} intentionally
+                          </span>
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+                )}
                 {roomForm.roomCategory === 'MANAGEMENT' ? (
                   <>
                     <div className="sm:col-span-2">
@@ -2746,10 +2907,14 @@ export function PropertiesPage() {
                 </button>
                 <button
                   type="submit"
-                  disabled={addRoomLock.submitting}
+                  disabled={addRoomLock.submitting || (Boolean(addMismatch) && !confirmAddFloorMismatch)}
                   className="min-h-10 rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60 dark:bg-emerald-600"
                 >
-                  {addRoomLock.submitting ? 'Creating...' : `Create Room & ${roomForm.bedCount} Beds`}
+                  {addRoomLock.submitting
+                    ? 'Creating...'
+                    : roomForm.roomCategory === 'MANAGEMENT'
+                      ? 'Create Management Room'
+                      : `Create Room & ${roomForm.bedCount} Beds`}
                 </button>
               </div>
             </form>
