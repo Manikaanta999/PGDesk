@@ -16,20 +16,35 @@ import { resolveOrganizationPaymentMethods } from '../../lib/upiPayment.ts';
 import { generateReceiptPdfBytes } from '../../lib/pdfReceipt.ts';
 import {
   createPastDueArrearSchema,
+  deskSignoffPaymentSchema,
   generateInvoicesSchema,
   recordPaymentSchema,
   recordTenantFifoPaymentSchema,
+  resolveDisputePaymentSchema,
   reversePaymentSchema,
+  reviewPaymentSchema,
   updatePastDueArrearSchema,
 } from '../../lib/validation.ts';
 import {
-  AuthRequest,
+  type AuthRequest,
   canAccessProperty,
   getAllowedPropertyIds,
   requireAuth,
   requireRole,
 } from '../../middleware/auth.ts';
-import { hasConsistentPaymentRelations, resolvePropertyFilter } from './authorization.ts';
+import {
+  canAttachUploadedFileReference,
+  hasConsistentPaymentRelations,
+  isUploadedFileReference,
+  parseUploadedFileId,
+  resolvePropertyFilter,
+} from './authorization.ts';
+import {
+  buildReceiptConfirmationUrl,
+  createPaymentConfirmationToken,
+  loadSignatureImageBytesForReceipt,
+} from '../paymentConfirmation.ts';
+import { formatStudentConfirmationLabel } from '../../lib/paymentConfirmation.ts';
 import { logAudit, recordAuditTx } from '../audit.ts';
 import {
   canonicalizeUtrReference,
@@ -355,11 +370,45 @@ export function createGetBillingInvoicesHandler(deps: { database?: typeof db } =
       .map((p) => {
         const tenant = tenantMap.get(p.tenantId);
         const inv = invMap.get(p.invoiceId);
+        const bed = tenant?.bedId ? bedMap.get(tenant.bedId) : undefined;
+        const room = bed ? roomMap.get(bed.roomId) : undefined;
         return {
           ...p,
           tenantName: tenant?.name || 'Resident',
           invoiceNumber: inv?.invoiceNumber || '',
           propertyName: inv ? propMap.get(inv.propertyId)?.name || '' : '',
+          roomNumber: room?.roomNumber || '',
+          bedLabel: bed?.bedLabel || '',
+        };
+      });
+
+    const disputedPayments = livePayments
+      .filter((p) => {
+        if (
+          p.approvalStatus !== 'APPROVED' ||
+          p.source === 'REVERSAL' ||
+          p.studentConfirmationStatus !== 'DISPUTED' ||
+          reversedPaymentIds.has(p.id)
+        ) {
+          return false;
+        }
+        const inv = invMap.get(p.invoiceId);
+        return Boolean(inv && allowedPropSet.has(inv.propertyId));
+      })
+      .map((p) => {
+        const tenant = tenantMap.get(p.tenantId);
+        const inv = invMap.get(p.invoiceId);
+        const bed = tenant?.bedId ? bedMap.get(tenant.bedId) : undefined;
+        const room = bed ? roomMap.get(bed.roomId) : undefined;
+        return {
+          ...p,
+          tenantName: tenant?.name || 'Resident',
+          tenantPhone: tenant?.phone || '',
+          invoiceNumber: inv?.invoiceNumber || '',
+          periodLabel: inv ? formatMonthYear(inv.periodMonth, inv.periodYear) : '',
+          propertyName: inv ? propMap.get(inv.propertyId)?.name || '' : '',
+          roomNumber: room?.roomNumber || '',
+          bedLabel: bed?.bedLabel || '',
         };
       });
 
@@ -371,6 +420,7 @@ export function createGetBillingInvoicesHandler(deps: { database?: typeof db } =
       page,
       pageSize,
       pendingApprovals,
+      disputedPayments,
       availableMonths,
       summary,
     });
@@ -565,8 +615,32 @@ export function createRecordPaymentHandler(deps: BillingPaymentMutationDeps = {}
 
       const d = parsed.data;
       const todayStr = getIstTodayYmd();
+      let screenshotFileId: number | null = null;
+      if (d.screenshotUrl && isUploadedFileReference(d.screenshotUrl)) {
+        screenshotFileId = parseUploadedFileId(d.screenshotUrl);
+        if (screenshotFileId === null) {
+          return res.status(400).json({ error: 'Invalid payment proof file URL' });
+        }
+      }
+      const confirmToken = createPaymentConfirmationToken();
+      const confirmUrl = buildReceiptConfirmationUrl(confirmToken.rawToken);
 
       const result = await database.transaction(async (tx) => {
+        let attachedScreenshotSha256: string | null = null;
+        if (screenshotFileId !== null) {
+          const [screenshotFile] = await tx
+            .select()
+            .from(schema.uploadedFiles)
+            .where(eq(schema.uploadedFiles.id, screenshotFileId))
+            .for('update')
+            .limit(1);
+          if (!screenshotFile || !canAttachUploadedFileReference(user, screenshotFile)) {
+            throw new BillingHttpError(403, 'You can only attach your own ready uploaded payment proof.');
+          }
+          attachedScreenshotSha256 = normalizePaymentScreenshotSha256(
+            (screenshotFile as { contentSha256?: string | null }).contentSha256
+          );
+        }
         const [dupByKey] = await tx
           .select()
           .from(schema.payments)
@@ -663,10 +737,15 @@ export function createRecordPaymentHandler(deps: BillingPaymentMutationDeps = {}
           );
         }
 
+        const screenshotSha256 =
+          attachedScreenshotSha256 ??
+          (d.screenshotUrl ? await resolveUploadedScreenshotSha256(tx, user.organizationId, d.screenshotUrl) : null);
         const conflict = await findOrgPaymentConflict(tx, {
           organizationId: user.organizationId,
           method: d.method,
           reference: d.reference,
+          screenshotUrl: d.screenshotUrl || null,
+          screenshotSha256,
           approvalStatuses: ['PENDING_APPROVAL', 'APPROVED'],
         });
         if (conflict?.conflict === 'reference') {
@@ -674,6 +753,13 @@ export function createRecordPaymentHandler(deps: BillingPaymentMutationDeps = {}
             409,
             'This payment reference / UTR is already used by an active payment in your organization.',
             'DUPLICATE_PAYMENT_REFERENCE'
+          );
+        }
+        if (conflict?.conflict === 'screenshot') {
+          throw new BillingHttpError(
+            409,
+            'This payment proof image is already used by another active payment.',
+            'DUPLICATE_PAYMENT_SCREENSHOT'
           );
         }
 
@@ -686,7 +772,12 @@ export function createRecordPaymentHandler(deps: BillingPaymentMutationDeps = {}
             amount: d.amount,
             method: d.method,
             reference: d.reference,
+            screenshotUrl: d.screenshotUrl || null,
+            screenshotSha256: screenshotSha256 || null,
             approvalStatus: 'APPROVED',
+            studentConfirmationStatus: 'PENDING',
+            confirmationTokenHash: confirmToken.tokenHash,
+            confirmationTokenExpiresAt: confirmToken.expiresAt,
             paidAt: d.paidAt,
             recordedByUserId: user.id,
             idempotencyKey: d.idempotencyKey,
@@ -828,13 +919,15 @@ export function createRecordPaymentHandler(deps: BillingPaymentMutationDeps = {}
               idempotencyKey: paymentReceiptOutboxKey(result.payment.id, 'in_app'),
               payloadJson: {
                 subject: notificationContent.subject,
-                body: notificationContent.body,
+                body: `${notificationContent.body} Confirm or report a mismatch: ${confirmUrl}`,
                 receiptNumber: summary.receiptNumber,
                 amountPaid: summary.amountReceived,
                 totalRent: summary.totalRent,
                 previouslyPaid: summary.previouslyPaid,
                 remainingBalance: summary.remainingBalance,
                 paidDate: summary.paidDate,
+                paymentId: result.payment.id,
+                confirmUrl,
               },
             });
           }
@@ -895,6 +988,7 @@ export function createRecordPaymentHandler(deps: BillingPaymentMutationDeps = {}
                 remainingBalance: summary.remainingBalance,
                 paidDate: summary.paidDate,
                 paymentMethod: summary.paymentMethod,
+                confirmUrl,
               },
             });
 
@@ -974,6 +1068,7 @@ export function createRecordPaymentHandler(deps: BillingPaymentMutationDeps = {}
         invoice: result.invoice,
         summary,
         whatsappReceipt,
+        confirmUrl,
       });
     } catch (err: any) {
       if (err instanceof BillingHttpError) {
@@ -1016,10 +1111,13 @@ export function createReviewPaymentHandler(deps: BillingPaymentMutationDeps = {}
     try {
       const user = req.user!;
       const paymentId = Number(req.params.id);
-      const decision = String(req.body?.decision || '').toUpperCase();
-      if (decision !== 'APPROVE' && decision !== 'REJECT') {
-        return res.status(400).json({ error: 'Decision must be APPROVE or REJECT' });
+      const parsedReview = reviewPaymentSchema.safeParse(req.body);
+      if (!parsedReview.success) {
+        return res.status(400).json({ error: parsedReview.error.issues[0]?.message || 'Decision must be APPROVE or REJECT' });
       }
+      const decision = parsedReview.data.decision;
+      const rejectionNote = (parsedReview.data.reason || parsedReview.data.notes || '').trim();
+      const now = new Date();
 
       const result = await database.transaction(async (tx) => {
         const [payment] = await tx
@@ -1121,7 +1219,17 @@ export function createReviewPaymentHandler(deps: BillingPaymentMutationDeps = {}
           .set({
             approvalStatus: newApprovalStatus,
             recordedByUserId: user.id,
-            updatedAt: new Date(),
+            ...(decision === 'APPROVE'
+              ? {
+                  studentConfirmationStatus: 'CONFIRMED',
+                  studentConfirmedAt: now,
+                  studentConfirmationMethod: 'AUTO_STUDENT_SUBMITTED',
+                  rejectionReason: null,
+                }
+              : {
+                  rejectionReason: rejectionNote || 'Payment proof could not be verified.',
+                }),
+            updatedAt: now,
           })
           .where(
             and(
@@ -1291,7 +1399,10 @@ export function createReviewPaymentHandler(deps: BillingPaymentMutationDeps = {}
         }
       } else if (!deps.database && result.newApprovalStatus === 'REJECTED') {
         const keyBase = `payment-rejected:${result.payment.id}:${Date.now()}`;
-        const rejectionNote = (typeof req.body?.notes === 'string' ? req.body.notes.trim() : '') || 'Payment proof could not be verified.';
+        const finalRejectionReason =
+          result.payment.rejectionReason ||
+          rejectionNote ||
+          'Payment proof could not be verified.';
         if (result.tenant.userId) {
           await enqueueOutboxNotificationSafe({
             organizationId: user.organizationId,
@@ -1303,14 +1414,46 @@ export function createReviewPaymentHandler(deps: BillingPaymentMutationDeps = {}
             notificationType: 'PAYMENT_RECEIPT',
             idempotencyKey: `${keyBase}:in_app`,
             payloadJson: {
+              noticeKind: 'REJECTED',
+              reason: finalRejectionReason,
               subject: `Payment proof rejected for ${result.invoice.invoiceNumber}`,
-              body: `Your payment proof of ₹${result.payment.amount.toLocaleString('en-IN')} was rejected (${rejectionNote}). Please upload a clearer proof.`,
+              body: `Your payment proof of ₹${result.payment.amount.toLocaleString('en-IN')} was rejected (${finalRejectionReason}). Please upload a clearer proof or check your UTR.`,
             },
           });
         }
+        if (
+          result.tenant.phone &&
+          result.tenant.whatsappNotificationConsent &&
+          !result.tenant.whatsappNotificationOptOutAt
+        ) {
+          const waRejectedId = await enqueueOutbox({
+            organizationId: user.organizationId,
+            propertyId: result.invoice.propertyId,
+            tenantId: result.tenant.id,
+            userId: result.tenant.userId,
+            invoiceId: result.invoice.id,
+            channel: 'WHATSAPP',
+            notificationType: 'PAYMENT_RECEIPT',
+            idempotencyKey: `${keyBase}:wa`,
+            payloadJson: {
+              noticeKind: 'REJECTED',
+              recipient: result.tenant.phone,
+              reason: finalRejectionReason,
+              subject: `Payment proof rejected (${result.invoice.invoiceNumber})`,
+              amountPaid: result.payment.amount,
+            },
+          });
+          if (waRejectedId !== null) {
+            await processOutboxFn(undefined, new Date(), 5).catch(() => {});
+          }
+        }
       }
 
-      return res.json({ ok: true, approvalStatus: result.newApprovalStatus });
+      return res.json({
+        ok: true,
+        payment: result.payment,
+        approvalStatus: result.newApprovalStatus,
+      });
     } catch (err: any) {
       if (err instanceof BillingHttpError) {
         return res.status(err.status).json(
@@ -1345,6 +1488,8 @@ billingRouter.post('/payments/:id/review', requireAuth, requireRole('OWNER', 'MA
 export function createReversePaymentHandler(deps: BillingPaymentMutationDeps = {}) {
   const database = deps.database ?? db;
   const auditWriter = deps.auditWriter ?? recordAuditTx;
+  const enqueueOutbox = deps.enqueueOutbox ?? enqueueOutboxNotificationSafe;
+  const processOutboxFn = deps.processOutbox ?? processNotificationOutbox;
 
   return async (req: AuthRequest, res: Response) => {
     try {
@@ -1490,10 +1635,63 @@ export function createReversePaymentHandler(deps: BillingPaymentMutationDeps = {
           },
         });
 
-        return { reversal, invoice: updatedInvoice, originalPaymentId: original.id };
+        return { reversal, invoice: updatedInvoice, originalPaymentId: original.id, original, tenant };
       });
 
-      return res.status(201).json(result);
+      const shouldNotifyReversal = !deps.database || Boolean(deps.enqueueOutbox);
+      if (shouldNotifyReversal && result.tenant) {
+        const keyBase = `payment-reversed:${result.reversal.id}`;
+        if (result.tenant.userId) {
+          await enqueueOutbox({
+            organizationId: user.organizationId,
+            propertyId: result.invoice.propertyId,
+            tenantId: result.tenant.id,
+            userId: result.tenant.userId,
+            invoiceId: result.invoice.id,
+            channel: 'IN_APP',
+            notificationType: 'PAYMENT_RECEIPT',
+            idempotencyKey: `${keyBase}:in_app`,
+            payloadJson: {
+              noticeKind: 'REVERSED',
+              reason: parsed.data.reason,
+              subject: `Payment of ₹${result.original.amount.toLocaleString('en-IN')} reversed (${result.invoice.invoiceNumber})`,
+              body: `A payment of ₹${result.original.amount.toLocaleString('en-IN')} (${result.original.method}) on ${result.invoice.invoiceNumber} was reversed by the hostel owner. Reason: ${parsed.data.reason}.`,
+            },
+          });
+        }
+        if (
+          result.tenant.phone &&
+          result.tenant.whatsappNotificationConsent &&
+          !result.tenant.whatsappNotificationOptOutAt
+        ) {
+          const waRevId = await enqueueOutbox({
+            organizationId: user.organizationId,
+            propertyId: result.invoice.propertyId,
+            tenantId: result.tenant.id,
+            userId: result.tenant.userId,
+            invoiceId: result.invoice.id,
+            channel: 'WHATSAPP',
+            notificationType: 'PAYMENT_RECEIPT',
+            idempotencyKey: `${keyBase}:wa`,
+            payloadJson: {
+              noticeKind: 'REVERSED',
+              recipient: result.tenant.phone,
+              reason: parsed.data.reason,
+              subject: `Payment ₹${result.original.amount.toLocaleString('en-IN')} reversed`,
+              amountPaid: result.original.amount,
+            },
+          });
+          if (waRevId !== null) {
+            await processOutboxFn(undefined, new Date(), 5).catch(() => {});
+          }
+        }
+      }
+
+      return res.status(201).json({
+        reversal: result.reversal,
+        invoice: result.invoice,
+        originalPaymentId: result.originalPaymentId,
+      });
     } catch (err: any) {
       if (err instanceof BillingHttpError) {
         return res.status(err.status).json({ error: err.message });
@@ -1513,6 +1711,223 @@ export function createReversePaymentHandler(deps: BillingPaymentMutationDeps = {
 }
 
 billingRouter.post('/payments/:id/reverse', requireAuth, requireRole('OWNER'), createReversePaymentHandler());
+
+export function createDeskSignoffPaymentHandler(deps: BillingPaymentMutationDeps = {}) {
+  const database = deps.database ?? db;
+  const auditWriter = deps.auditWriter ?? recordAuditTx;
+
+  return async (req: AuthRequest, res: Response) => {
+    try {
+      const user = req.user!;
+      const paymentId = Number(req.params.id);
+      if (!Number.isSafeInteger(paymentId) || paymentId < 1) {
+        return res.status(400).json({ error: 'Invalid payment ID' });
+      }
+      const parsed = deskSignoffPaymentSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid sign-off payload' });
+      }
+
+      let signatureFileId: number | null = null;
+      if (parsed.data.signatureFileUrl && isUploadedFileReference(parsed.data.signatureFileUrl)) {
+        signatureFileId = parseUploadedFileId(parsed.data.signatureFileUrl);
+        if (signatureFileId === null) {
+          return res.status(400).json({ error: 'Invalid signature file URL' });
+        }
+      }
+
+      const now = new Date();
+      const updated = await database.transaction(async (tx) => {
+        const [payment] = await tx
+          .select()
+          .from(schema.payments)
+          .where(and(eq(schema.payments.id, paymentId), eq(schema.payments.organizationId, user.organizationId)))
+          .for('update')
+          .limit(1);
+
+        if (!payment || payment.approvalStatus !== 'APPROVED' || payment.source === 'REVERSAL') {
+          throw new BillingHttpError(404, 'Approved payment not found');
+        }
+
+        const [invoice] = await tx
+          .select()
+          .from(schema.invoices)
+          .where(and(eq(schema.invoices.id, payment.invoiceId), eq(schema.invoices.organizationId, user.organizationId)))
+          .limit(1);
+        if (!invoice || !canAccessProperty(user, invoice.propertyId)) {
+          throw new BillingHttpError(403, 'Access denied');
+        }
+
+        if (signatureFileId !== null) {
+          const [sigFile] = await tx
+            .select()
+            .from(schema.uploadedFiles)
+            .where(eq(schema.uploadedFiles.id, signatureFileId))
+            .limit(1);
+          if (!sigFile || !canAttachUploadedFileReference(user, sigFile)) {
+            throw new BillingHttpError(403, 'You can only attach your own ready signature image.');
+          }
+        }
+
+        const [saved] = await tx
+          .update(schema.payments)
+          .set({
+            studentConfirmationStatus: 'CONFIRMED',
+            studentConfirmedAt: now,
+            studentConfirmationMethod: 'DESK_SIGNATURE',
+            studentSignatureUrl: parsed.data.signatureFileUrl || payment.studentSignatureUrl || null,
+            confirmationTokenHash: null,
+            confirmationTokenExpiresAt: null,
+            updatedAt: now,
+          })
+          .where(and(eq(schema.payments.id, payment.id), eq(schema.payments.organizationId, user.organizationId)))
+          .returning();
+
+        await auditWriter(tx, {
+          organizationId: user.organizationId,
+          propertyId: invoice.propertyId,
+          actorUserId: user.id,
+          actorName: user.name,
+          actorRole: user.role,
+          action: 'PAYMENT_DESK_SIGNOFF',
+          module: 'PAYMENT',
+          eventCategory: 'FINANCIAL',
+          entityType: 'PAYMENT',
+          entityId: saved.id,
+          idempotencyKey: `desk-signoff:${saved.id}:${now.getTime()}`,
+          metadata: {
+            propertyId: invoice.propertyId,
+            invoiceId: invoice.id,
+            confirmedByName: parsed.data.confirmedByName,
+            hasSignatureImage: Boolean(parsed.data.signatureFileUrl),
+          },
+        });
+
+        return saved;
+      });
+
+      return res.json({ payment: updated });
+    } catch (err: any) {
+      if (err instanceof BillingHttpError) {
+        return res.status(err.status).json({ error: err.message });
+      }
+      logServerError('billing.desk_signoff_failed', err, {
+        req,
+        res,
+        actorId: req.user?.id,
+        organizationId: req.user?.organizationId,
+      });
+      return res.status(500).json({ error: 'Failed to save student sign-off' });
+    }
+  };
+}
+
+billingRouter.post(
+  '/payments/:id/desk-signoff',
+  requireAuth,
+  requireRole('OWNER', 'MANAGER'),
+  createDeskSignoffPaymentHandler()
+);
+
+export function createResolveDisputePaymentHandler(deps: BillingPaymentMutationDeps = {}) {
+  const database = deps.database ?? db;
+  const auditWriter = deps.auditWriter ?? recordAuditTx;
+
+  return async (req: AuthRequest, res: Response) => {
+    try {
+      const user = req.user!;
+      const paymentId = Number(req.params.id);
+      if (!Number.isSafeInteger(paymentId) || paymentId < 1) {
+        return res.status(400).json({ error: 'Invalid payment ID' });
+      }
+      const parsed = resolveDisputePaymentSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid resolution note' });
+      }
+
+      const now = new Date();
+      const updated = await database.transaction(async (tx) => {
+        const [payment] = await tx
+          .select()
+          .from(schema.payments)
+          .where(and(eq(schema.payments.id, paymentId), eq(schema.payments.organizationId, user.organizationId)))
+          .for('update')
+          .limit(1);
+        if (!payment || payment.studentConfirmationStatus !== 'DISPUTED') {
+          throw new BillingHttpError(404, 'Disputed payment not found');
+        }
+        const [invoice] = await tx
+          .select()
+          .from(schema.invoices)
+          .where(and(eq(schema.invoices.id, payment.invoiceId), eq(schema.invoices.organizationId, user.organizationId)))
+          .limit(1);
+        if (!invoice || !canAccessProperty(user, invoice.propertyId)) {
+          throw new BillingHttpError(403, 'Access denied');
+        }
+
+        const mergedNotes = [payment.notes, `Dispute resolved: ${parsed.data.resolutionNote}`]
+          .filter(Boolean)
+          .join(' · ')
+          .slice(0, 240);
+
+        const [saved] = await tx
+          .update(schema.payments)
+          .set({
+            studentConfirmationStatus: 'CONFIRMED',
+            studentConfirmedAt: now,
+            studentConfirmationMethod: 'OWNER_RESOLVED',
+            notes: mergedNotes,
+            confirmationTokenHash: null,
+            confirmationTokenExpiresAt: null,
+            updatedAt: now,
+          })
+          .where(and(eq(schema.payments.id, payment.id), eq(schema.payments.organizationId, user.organizationId)))
+          .returning();
+
+        await auditWriter(tx, {
+          organizationId: user.organizationId,
+          propertyId: invoice.propertyId,
+          actorUserId: user.id,
+          actorName: user.name,
+          actorRole: user.role,
+          action: 'PAYMENT_DISPUTE_RESOLVED',
+          module: 'PAYMENT',
+          eventCategory: 'FINANCIAL',
+          entityType: 'PAYMENT',
+          entityId: saved.id,
+          idempotencyKey: `dispute-resolved:${saved.id}:${now.getTime()}`,
+          metadata: {
+            propertyId: invoice.propertyId,
+            invoiceId: invoice.id,
+            resolutionNote: parsed.data.resolutionNote,
+          },
+        });
+
+        return saved;
+      });
+
+      return res.json({ payment: updated });
+    } catch (err: any) {
+      if (err instanceof BillingHttpError) {
+        return res.status(err.status).json({ error: err.message });
+      }
+      logServerError('billing.resolve_dispute_failed', err, {
+        req,
+        res,
+        actorId: req.user?.id,
+        organizationId: req.user?.organizationId,
+      });
+      return res.status(500).json({ error: 'Failed to resolve payment dispute' });
+    }
+  };
+}
+
+billingRouter.post(
+  '/payments/:id/resolve-dispute',
+  requireAuth,
+  requireRole('OWNER', 'MANAGER'),
+  createResolveDisputePaymentHandler()
+);
 
 export function createRetryPaymentReceiptHandler(deps: BillingPaymentMutationDeps = {}) {
   const database = deps.database ?? db;
@@ -1883,6 +2298,32 @@ export function createGetInvoiceReceiptPdfHandler(deps: { database?: typeof db }
       if (bed) roomBedLabel = bed.bedLabel;
     }
 
+    const latestSigned = [...invPayments]
+      .reverse()
+      .find((p) => Boolean(p.studentSignatureUrl));
+    const signatureImage =
+      latestSigned?.studentSignatureUrl && !deps.database
+        ? await loadSignatureImageBytesForReceipt(
+            database,
+            user.organizationId,
+            latestSigned.studentSignatureUrl
+          )
+        : null;
+    const latestConfirmed = [...invPayments]
+      .reverse()
+      .find((p) => p.studentConfirmationStatus === 'CONFIRMED' || p.studentConfirmationStatus === 'AUTO_CONFIRMED');
+    const latestDisputed = invPayments.some((p) => p.studentConfirmationStatus === 'DISPUTED');
+    const verificationSummaryLine = latestDisputed
+      ? 'Verified by Owner • Mismatch flagged by Student (under review)'
+      : latestConfirmed
+        ? `Verified by Owner • ${
+            formatStudentConfirmationLabel(
+              latestConfirmed.studentConfirmationStatus,
+              latestConfirmed.studentConfirmationMethod
+            ).label
+          }${latestConfirmed.studentConfirmedAt ? ` (${formatDateIN(latestConfirmed.studentConfirmedAt)})` : ''}`
+        : 'Verified by Owner • Pending Student Confirmation';
+
     const baseAppUrl = (process.env.APP_URL || '').replace(/\/$/, '');
     const pdfBytes = await generateReceiptPdfBytes({
       organizationName: org?.name || 'PGMantra Residence',
@@ -1909,7 +2350,13 @@ export function createGetInvoiceReceiptPdfHandler(deps: { database?: typeof db }
         method: p.method,
         reference: p.reference,
         amount: p.amount,
+        confirmationStamp: formatStudentConfirmationLabel(
+          p.studentConfirmationStatus,
+          p.studentConfirmationMethod
+        ).label,
       })),
+      signatureImage,
+      verificationSummaryLine,
       verificationUrl: baseAppUrl ? `${baseAppUrl}/tenant` : undefined,
     });
 
@@ -1951,8 +2398,32 @@ export function createRecordTenantFifoPaymentHandler(deps: BillingPaymentMutatio
 
       const d = parsed.data;
       const todayStr = getIstTodayYmd();
+      let screenshotFileId: number | null = null;
+      if (d.screenshotUrl && isUploadedFileReference(d.screenshotUrl)) {
+        screenshotFileId = parseUploadedFileId(d.screenshotUrl);
+        if (screenshotFileId === null) {
+          return res.status(400).json({ error: 'Invalid payment proof file URL' });
+        }
+      }
+      const confirmToken = createPaymentConfirmationToken();
+      const confirmUrl = buildReceiptConfirmationUrl(confirmToken.rawToken);
 
       const result = await database.transaction(async (tx) => {
+        let attachedScreenshotSha256: string | null = null;
+        if (screenshotFileId !== null) {
+          const [screenshotFile] = await tx
+            .select()
+            .from(schema.uploadedFiles)
+            .where(eq(schema.uploadedFiles.id, screenshotFileId))
+            .for('update')
+            .limit(1);
+          if (!screenshotFile || !canAttachUploadedFileReference(user, screenshotFile)) {
+            throw new BillingHttpError(403, 'You can only attach your own ready uploaded payment proof.');
+          }
+          attachedScreenshotSha256 = normalizePaymentScreenshotSha256(
+            (screenshotFile as { contentSha256?: string | null }).contentSha256
+          );
+        }
         const [dupByKey] = await tx
           .select()
           .from(schema.payments)
@@ -1997,10 +2468,15 @@ export function createRecordTenantFifoPaymentHandler(deps: BillingPaymentMutatio
           throw new BillingHttpError(409, 'Live billing payments cannot be recorded against archived logbook imports.');
         }
 
+        const screenshotSha256 =
+          attachedScreenshotSha256 ??
+          (d.screenshotUrl ? await resolveUploadedScreenshotSha256(tx, user.organizationId, d.screenshotUrl) : null);
         const conflict = await findOrgPaymentConflict(tx, {
           organizationId: user.organizationId,
           method: d.method,
           reference: d.reference,
+          screenshotUrl: d.screenshotUrl || null,
+          screenshotSha256,
           approvalStatuses: ['PENDING_APPROVAL', 'APPROVED'],
         });
         if (conflict?.conflict === 'reference') {
@@ -2008,6 +2484,13 @@ export function createRecordTenantFifoPaymentHandler(deps: BillingPaymentMutatio
             409,
             'This payment reference / UTR is already used by an active payment in your organization.',
             'DUPLICATE_PAYMENT_REFERENCE'
+          );
+        }
+        if (conflict?.conflict === 'screenshot') {
+          throw new BillingHttpError(
+            409,
+            'This payment proof image is already used by another active payment.',
+            'DUPLICATE_PAYMENT_SCREENSHOT'
           );
         }
 
@@ -2146,7 +2629,12 @@ export function createRecordTenantFifoPaymentHandler(deps: BillingPaymentMutatio
               amount: alloc.amountAllocated,
               method: d.method,
               reference: d.reference,
+              screenshotUrl: d.screenshotUrl || null,
+              screenshotSha256: idx === 0 ? screenshotSha256 || null : null,
               approvalStatus: 'APPROVED',
+              studentConfirmationStatus: 'PENDING',
+              confirmationTokenHash: idx === 0 ? confirmToken.tokenHash : null,
+              confirmationTokenExpiresAt: idx === 0 ? confirmToken.expiresAt : null,
               paidAt: d.paidAt,
               recordedByUserId: user.id,
               idempotencyKey: rowIdempotencyKey,
@@ -2253,13 +2741,15 @@ export function createRecordTenantFifoPaymentHandler(deps: BillingPaymentMutatio
             idempotencyKey: paymentReceiptOutboxKey(primaryPayment.id, 'in_app'),
             payloadJson: {
               subject: notificationContent.subject,
-              body: notificationContent.body,
+              body: `${notificationContent.body} Confirm or report a mismatch: ${confirmUrl}`,
               receiptNumber: summary.receiptNumber,
               amountPaid: d.amount,
               totalRent: summary.totalRent,
               previouslyPaid: summary.previouslyPaid,
               remainingBalance: result.totalRemainingAfter,
               paidDate: summary.paidDate,
+              paymentId: primaryPayment.id,
+              confirmUrl,
             },
           });
         }
@@ -2292,6 +2782,7 @@ export function createRecordTenantFifoPaymentHandler(deps: BillingPaymentMutatio
               remainingBalance: result.totalRemainingAfter,
               paidDate: summary.paidDate,
               paymentMethod: primaryPayment.method,
+              confirmUrl,
             },
           });
           if (outboxId !== null) {
@@ -2333,6 +2824,7 @@ export function createRecordTenantFifoPaymentHandler(deps: BillingPaymentMutatio
         totalRemainingAfter: result.totalRemainingAfter,
         summary,
         whatsappReceipt,
+        confirmUrl,
       });
     } catch (err: any) {
       if (err instanceof BillingHttpError) {

@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { Banknote, CheckCircle2, Copy, Download, ExternalLink, Eye, Landmark, Loader2, QrCode, ScanText, Smartphone, X } from 'lucide-react';
+import { AlertTriangle, Banknote, CheckCircle2, Copy, Download, ExternalLink, Eye, Landmark, Loader2, QrCode, ScanText, Smartphone, X } from 'lucide-react';
 import { FileUploadField, type FileUploadFieldHandle } from '../../components/ui/FileUploadField';
 import { AccessibleModal } from '../../components/ui/AccessibleModal';
 import { DueSplitBadges } from '../../components/billing/DueSplitBadges';
@@ -11,6 +11,10 @@ import { useLanguage } from '../../context/LanguageContext';
 import { useToast } from '../../context/ToastContext';
 import { apiFetch, downloadAuthorizedFile } from '../../lib/api';
 import { validateUpiTransactionReference } from '../../lib/billing';
+import {
+  buildUpiShortRemark,
+  formatStudentConfirmationLabel,
+} from '../../lib/paymentConfirmation';
 import { extractUtrFromImageFile } from '../../lib/upiOcr';
 import { createClientIdempotencyKey, type DuplicateConflictInfo, parseDuplicateConflict } from '../../lib/duplicateProtection';
 import { formatDateIN, formatINR } from '../../lib/format';
@@ -51,6 +55,10 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
   const screenshotUploadRef = useRef<FileUploadFieldHandle | null>(null);
   const [upiIdempotencyKey, setUpiIdempotencyKey] = useState('');
   const [previewScreenshotUrl, setPreviewScreenshotUrl] = useState<string | null>(null);
+  const [confirmingPaymentId, setConfirmingPaymentId] = useState<number | null>(null);
+  const [disputeTarget, setDisputeTarget] = useState<TenantPaymentRow | null>(null);
+  const [disputeReason, setDisputeReason] = useState('');
+  const [submittingDispute, setSubmittingDispute] = useState(false);
 
   const paymentMethods = useMemo(
     () => resolveOrganizationPaymentMethods(data.organization, { activeOnly: true }),
@@ -74,13 +82,18 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
 
   const intentUrls = useMemo(() => {
     if (!upiInv || !activePaymentMethod?.upiId) return null;
+    const shortRemark = buildUpiShortRemark({
+      roomNumber: data.room?.roomNumber,
+      periodLabel: upiInv.periodLabel,
+      invoiceNumber: upiInv.invoiceNumber,
+    });
     return buildUpiAppIntentUrls({
       upiId: activePaymentMethod.upiId,
       payeeName: activePaymentMethod.payeeName || data.organization?.upiPayeeName || data.organization?.name,
       amount: effectiveQrAmount,
-      note: `${upiInv.invoiceNumber} ${upiInv.periodLabel || 'Rent'}`,
+      note: shortRemark,
     });
-  }, [upiInv, activePaymentMethod, data.organization, effectiveQrAmount]);
+  }, [upiInv, activePaymentMethod, data.organization, data.room?.roomNumber, effectiveQrAmount]);
 
   const openPayModal = (inv: TenantInvoiceRow) => {
     setUpiInv(inv);
@@ -206,6 +219,51 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
 
   const unpaidInvoices = data.invoices.filter((inv) => inv.balanceDue > 0);
   const pendingApprovalPayments = data.payments.filter((p) => p.approvalStatus === 'PENDING_APPROVAL');
+  const pendingStudentConfirmations = data.payments.filter(
+    (p) =>
+      p.approvalStatus === 'APPROVED' &&
+      p.source !== 'REVERSAL' &&
+      p.amount > 0 &&
+      p.studentConfirmationStatus === 'PENDING'
+  );
+
+  const handleConfirmPaymentReceipt = async (paymentId: number) => {
+    if (confirmingPaymentId !== null) return;
+    setConfirmingPaymentId(paymentId);
+    try {
+      await apiFetch(`/api/tenant/payments/${paymentId}/confirm`, { method: 'POST' });
+      showToast('Payment receipt confirmed! Thank you.');
+      await onRefresh();
+    } catch (err: any) {
+      showToast(err.message || 'Could not confirm payment', 'error');
+    } finally {
+      setConfirmingPaymentId(null);
+    }
+  };
+
+  const handleSubmitDispute = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!disputeTarget || submittingDispute) return;
+    if (disputeReason.trim().length < 5) {
+      showToast('Please enter at least 5 characters explaining the mismatch.', 'error');
+      return;
+    }
+    setSubmittingDispute(true);
+    try {
+      await apiFetch(`/api/tenant/payments/${disputeTarget.id}/dispute`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: disputeReason.trim() }),
+      });
+      showToast('Mismatch reported. Your hostel owner has been notified.');
+      setDisputeTarget(null);
+      setDisputeReason('');
+      await onRefresh();
+    } catch (err: any) {
+      showToast(err.message || 'Could not submit mismatch', 'error');
+    } finally {
+      setSubmittingDispute(false);
+    }
+  };
 
   const inputClass =
     'mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100';
@@ -222,6 +280,62 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
           </p>
         </div>
       </div>
+
+      {/* Pinned Digital Sign-Off Card for Owner-Recorded Payments */}
+      {pendingStudentConfirmations.length > 0 && (
+        <div className="space-y-2.5 rounded-2xl border border-amber-400/50 bg-amber-50/75 p-4 dark:border-amber-500/40 dark:bg-amber-950/25">
+          <div className="flex items-center gap-2 text-xs font-bold text-amber-900 dark:text-amber-200">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+            <span>
+              Confirm Receipt ({pendingStudentConfirmations.length} payment
+              {pendingStudentConfirmations.length > 1 ? 's' : ''} recorded by owner)
+            </span>
+          </div>
+          <div className="space-y-2">
+            {pendingStudentConfirmations.map((p) => (
+              <div
+                key={`confirm-${p.id}`}
+                className="flex flex-col justify-between gap-2.5 rounded-xl border border-amber-300/60 bg-white/90 p-3 text-xs sm:flex-row sm:items-center dark:border-amber-700/40 dark:bg-slate-900/80"
+              >
+                <div>
+                  <p className="font-semibold text-slate-900 dark:text-white">
+                    Owner recorded{' '}
+                    <span className="font-mono text-[#065F46] dark:text-emerald-400">
+                      {formatINR(p.amount)}
+                    </span>{' '}
+                    ({p.method}) on {formatDateIN(p.paidAt)}
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                    {p.reference ? `Ref: ${p.reference} · ` : ''}Please verify this amount matches what you paid (auto-confirms in 72h).
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={confirmingPaymentId === p.id}
+                    onClick={() => void handleConfirmPaymentReceipt(p.id)}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#065F46] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    <span>{confirmingPaymentId === p.id ? 'Confirming…' : 'Confirm Receipt'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDisputeTarget(p);
+                      setDisputeReason('');
+                    }}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-amber-400/70 bg-white px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-50 dark:border-amber-600/60 dark:bg-slate-950 dark:text-amber-200"
+                  >
+                    <AlertTriangle className="h-3.5 w-3.5" />
+                    <span>Report Mismatch</span>
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Quick Payment Verification Request Banner */}
       <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/5 p-4 dark:border-emerald-400/25 dark:bg-emerald-500/5">
@@ -522,7 +636,15 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
           </div>
         ) : (
           <div className="divide-y divide-slate-100 dark:divide-white/5">
-            {data.payments.map((p) => (
+            {data.payments.map((p) => {
+              const confirmBadge =
+                p.approvalStatus === 'APPROVED' && p.source !== 'REVERSAL' && p.amount > 0
+                  ? formatStudentConfirmationLabel(
+                      p.studentConfirmationStatus,
+                      p.studentConfirmationMethod
+                    )
+                  : null;
+              return (
               <div
                 key={p.id}
                 className="flex flex-col justify-between gap-2 px-5 py-3.5 text-xs sm:flex-row sm:items-center"
@@ -536,8 +658,18 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
                     {p.source === 'HISTORICAL_IMPORT' ? ' · Imported history' : ''}
                     {p.notes ? ` · ${p.notes}` : ''}
                   </p>
+                  {p.approvalStatus === 'REJECTED' && p.rejectionReason && (
+                    <p className="mt-0.5 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                      Rejection reason: {p.rejectionReason}
+                    </p>
+                  )}
+                  {p.studentConfirmationStatus === 'DISPUTED' && p.studentDisputeReason && (
+                    <p className="mt-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                      Your mismatch note: {p.studentDisputeReason}
+                    </p>
+                  )}
                 </div>
-                <div className="flex flex-wrap items-center gap-3">
+                <div className="flex flex-wrap items-center gap-2.5">
                   {p.screenshotUrl && (
                     <button
                       type="button"
@@ -546,6 +678,21 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
                     >
                       View Screenshot
                     </button>
+                  )}
+                  {confirmBadge && (
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                        confirmBadge.tone === 'emerald'
+                          ? 'bg-emerald-500/15 text-emerald-800 dark:text-emerald-300'
+                          : confirmBadge.tone === 'rose'
+                            ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                            : confirmBadge.tone === 'amber'
+                              ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                              : 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                      }`}
+                    >
+                      {confirmBadge.label}
+                    </span>
                   )}
                   <span
                     className={`font-semibold ${
@@ -567,7 +714,8 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
                   </span>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
@@ -1016,6 +1164,65 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
                 className="pg-btn-primary min-h-10 px-4 py-2 text-xs disabled:opacity-60"
               >
                 {submittingUpi ? 'Submitting...' : 'Submit UTR for Owner Check'}
+              </button>
+            </div>
+          </form>
+        </AccessibleModal>
+      )}
+
+      {/* Report Mismatch Modal */}
+      {disputeTarget && (
+        <AccessibleModal
+          open
+          busy={submittingDispute}
+          onClose={() => setDisputeTarget(null)}
+          ariaLabel="Report Payment Mismatch"
+        >
+          <form
+            onSubmit={handleSubmitDispute}
+            className="pg-modal-panel w-full max-w-md space-y-4 rounded-t-2xl border border-slate-200 bg-white p-5 shadow-xl sm:rounded-2xl dark:border-white/10 dark:bg-[#0B1220]"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+                Report Payment Mismatch
+              </h3>
+              <button
+                type="button"
+                onClick={() => setDisputeTarget(null)}
+                aria-label="Close modal"
+                className="flex min-h-10 min-w-10 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-white/10"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              Owner recorded <strong className="font-mono">{formatINR(disputeTarget.amount)}</strong> ({disputeTarget.method}) on {formatDateIN(disputeTarget.paidAt)}. Explain what looks wrong:
+            </p>
+            <textarea
+              required
+              minLength={5}
+              maxLength={240}
+              rows={3}
+              value={disputeReason}
+              onChange={(e) => setDisputeReason(e.target.value)}
+              placeholder="e.g., I paid ₹6,000 in Cash at desk, recorded as ₹4,000"
+              className="w-full rounded-xl border border-slate-200 bg-white p-3 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={submittingDispute}
+                onClick={() => setDisputeTarget(null)}
+                className="pg-btn-secondary min-h-10 px-4 py-2 text-xs"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={submittingDispute}
+                className="min-h-10 rounded-xl bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-500 disabled:opacity-60"
+              >
+                {submittingDispute ? 'Submitting…' : 'Send Mismatch to Owner'}
               </button>
             </div>
           </form>

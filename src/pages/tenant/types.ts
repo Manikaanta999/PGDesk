@@ -38,6 +38,11 @@ export interface TenantPaymentRow {
   reference: string;
   screenshotUrl?: string | null;
   approvalStatus: string;
+  studentConfirmationStatus?: 'PENDING' | 'CONFIRMED' | 'AUTO_CONFIRMED' | 'DISPUTED';
+  studentConfirmationMethod?: string | null;
+  studentConfirmedAt?: string | null;
+  studentDisputeReason?: string | null;
+  rejectionReason?: string | null;
   paidAt: string;
   notes?: string | null;
 }

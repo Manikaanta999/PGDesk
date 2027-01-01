@@ -570,6 +570,7 @@ export const recordPaymentSchema = z.object({
   method: z.enum(['CASH', 'UPI', 'BANK', 'ONLINE']),
   reference: z.string().trim().max(120).default(''),
   paidAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  screenshotUrl: z.string().trim().max(255).optional().nullable(),
   notes: z.string().trim().max(240).optional(),
   idempotencyKey: z.string().trim().min(8).max(120),
   sendWhatsappReceipt: z.boolean().default(true),
@@ -581,9 +582,44 @@ export const recordTenantFifoPaymentSchema = z.object({
   method: z.enum(['CASH', 'UPI', 'BANK', 'ONLINE']),
   reference: z.string().trim().max(120).default(''),
   paidAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  screenshotUrl: z.string().trim().max(255).optional().nullable(),
   notes: z.string().trim().max(240).optional(),
   idempotencyKey: z.string().trim().min(8).max(120),
   sendWhatsappReceipt: z.boolean().default(true),
+});
+
+export const reviewPaymentSchema = z.object({
+  decision: z.enum(['APPROVE', 'REJECT']),
+  reason: z.string().trim().max(240).optional(),
+  notes: z.string().trim().max(240).optional(),
+});
+
+export const deskSignoffPaymentSchema = z.object({
+  signatureFileUrl: z.string().trim().max(255).optional().nullable(),
+  confirmedByName: z.string().trim().min(1, 'Student name is required').max(120),
+});
+
+export const studentDisputePaymentSchema = z.object({
+  reason: z.string().trim().min(5, 'Please describe the mismatch (at least 5 characters)').max(240),
+});
+
+export const publicReceiptConfirmActionSchema = z
+  .object({
+    action: z.enum(['CONFIRM', 'DISPUTE']),
+    reason: z.string().trim().max(240).optional(),
+  })
+  .superRefine((val, ctx) => {
+    if (val.action === 'DISPUTE' && (!val.reason || val.reason.trim().length < 5)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Please explain the mismatch (at least 5 characters).',
+        path: ['reason'],
+      });
+    }
+  });
+
+export const resolveDisputePaymentSchema = z.object({
+  resolutionNote: z.string().trim().min(3, 'Enter a short resolution note').max(240),
 });
 
 export const createPastDueArrearSchema = z.object({

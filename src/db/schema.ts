@@ -54,6 +54,12 @@ export const paymentApprovalEnum = pgEnum('payment_approval_status', [
   'PENDING_APPROVAL',
   'REJECTED',
 ]);
+export const studentConfirmationEnum = pgEnum('student_confirmation_status', [
+  'PENDING',
+  'CONFIRMED',
+  'AUTO_CONFIRMED',
+  'DISPUTED',
+]);
 export const expenseCategoryEnum = pgEnum('expense_category', [
   'ELECTRICITY',
   'WATER',
@@ -734,6 +740,17 @@ export const payments = pgTable(
     gatewayOrderId: integer('gateway_order_id').references(() => paymentGatewayOrders.id),
     idempotencyKey: text('idempotency_key'),
     notes: text('notes'),
+    studentConfirmationStatus: studentConfirmationEnum('student_confirmation_status')
+      .notNull()
+      .default('PENDING'),
+    studentConfirmedAt: timestamp('student_confirmed_at'),
+    studentConfirmationMethod: text('student_confirmation_method'),
+    studentSignatureUrl: text('student_signature_url'),
+    studentDisputeReason: text('student_dispute_reason'),
+    studentDisputedAt: timestamp('student_disputed_at'),
+    confirmationTokenHash: text('confirmation_token_hash'),
+    confirmationTokenExpiresAt: timestamp('confirmation_token_expires_at'),
+    rejectionReason: text('rejection_reason'),
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
@@ -741,11 +758,19 @@ export const payments = pgTable(
     check('payments_source_check', sql`${table.source} IN ('NORMAL', 'HISTORICAL_IMPORT', 'REVERSAL')`),
     check('payments_reversal_amount_check', sql`${table.source} <> 'REVERSAL' OR ${table.amount} < 0`),
     check('payments_channel_type_check', sql`${table.paymentChannelType} IN ('MANUAL', 'GATEWAY_CONFIRMED')`),
+    check(
+      'payments_student_confirmation_method_check',
+      sql`${table.studentConfirmationMethod} IS NULL OR ${table.studentConfirmationMethod} IN ('AUTO_STUDENT_SUBMITTED', 'DESK_SIGNATURE', 'IN_APP_TAP', 'WHATSAPP_LINK', 'AUTO_72H', 'OWNER_RESOLVED')`
+    ),
     index('payments_org_idx').on(table.organizationId),
     index('payments_invoice_idx').on(table.invoiceId),
     index('payments_tenant_idx').on(table.tenantId),
     index('payments_approval_idx').on(table.approvalStatus),
+    index('payments_student_confirmation_idx').on(table.studentConfirmationStatus),
     index('payments_gateway_order_idx').on(table.gatewayOrderId),
+    uniqueIndex('payments_confirmation_token_hash_idx')
+      .on(table.confirmationTokenHash)
+      .where(sql`${table.confirmationTokenHash} IS NOT NULL`),
     uniqueIndex('payments_org_idempotency_idx').on(table.organizationId, table.idempotencyKey),
     uniqueIndex('payments_gateway_order_unique_idx')
       .on(table.gatewayOrderId)
@@ -1254,7 +1279,7 @@ export const uploadedFiles = pgTable(
     check('uploaded_files_delete_attempts_check', sql`${table.deleteAttempts} >= 0`),
     check(
       'uploaded_files_category_check',
-      sql`${table.category} IN ('KYC_DOCUMENT', 'PAYMENT_PROOF', 'PAYMENT_QR', 'COMPLAINT_PHOTO', 'PROPERTY_IMAGE', 'PROPERTY_VIDEO', 'PROFILE_AVATAR', 'OTHER')`
+      sql`${table.category} IN ('KYC_DOCUMENT', 'PAYMENT_PROOF', 'PAYMENT_SIGNATURE', 'PAYMENT_QR', 'COMPLAINT_PHOTO', 'PROPERTY_IMAGE', 'PROPERTY_VIDEO', 'PROFILE_AVATAR', 'OTHER')`
     ),
     check('uploaded_files_encryption_version_check', sql`${table.encryptionVersion} IN (0, 1)`),
     check(

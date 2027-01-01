@@ -25,6 +25,8 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { DeskSignoffModal, type DeskSignoffTarget } from '../../components/billing/DeskSignoffModal';
+import { QuickDeskPayBar } from '../../components/billing/QuickDeskPayBar';
 import {
   RecordPaymentModal,
   type RecordPaymentSubmitPayload,
@@ -242,6 +244,7 @@ export function TenantsPage() {
   const [activePayTarget, setActivePayTarget] = useState<RecordPaymentTarget | null>(null);
   const [payInitialFifo, setPayInitialFifo] = useState(false);
   const [recordingPayment, setRecordingPayment] = useState(false);
+  const [signoffTarget, setSignoffTarget] = useState<DeskSignoffTarget | null>(null);
   const [exportingCsv, setExportingCsv] = useState(false);
   const savedScrollYRef = useRef<number | null>(null);
 
@@ -984,39 +987,58 @@ export function TenantsPage() {
     if (recordingPayment) return;
     preserveScroll();
     setRecordingPayment(true);
+    const savedTarget = activePayTarget;
     try {
-      if (payload.useFifo && payload.tenantId) {
-        await apiFetch(`/api/billing/tenants/${payload.tenantId}/payments`, {
-          method: 'POST',
-          body: JSON.stringify({
-            amount: payload.amount,
-            method: payload.method,
-            reference: payload.reference,
-            paidAt: payload.paidAt,
-            notes: payload.notes,
-            idempotencyKey: payload.idempotencyKey,
-            sendWhatsappReceipt: payload.sendWhatsappReceipt,
-          }),
-        });
-      } else {
-        await apiFetch('/api/billing/payments', {
-          method: 'POST',
-          body: JSON.stringify({
-            invoiceId: payload.invoiceId,
-            amount: payload.amount,
-            method: payload.method,
-            reference: payload.reference,
-            paidAt: payload.paidAt,
-            notes: payload.notes,
-            idempotencyKey: payload.idempotencyKey,
-            sendWhatsappReceipt: payload.sendWhatsappReceipt,
-          }),
-        });
-      }
+      const res =
+        payload.useFifo && payload.tenantId
+          ? await apiFetch<{
+              payment: { id: number; amount: number; method: string };
+              confirmUrl?: string;
+            }>(`/api/billing/tenants/${payload.tenantId}/payments`, {
+              method: 'POST',
+              body: JSON.stringify({
+                amount: payload.amount,
+                method: payload.method,
+                reference: payload.reference,
+                paidAt: payload.paidAt,
+                screenshotUrl: payload.screenshotUrl,
+                notes: payload.notes,
+                idempotencyKey: payload.idempotencyKey,
+                sendWhatsappReceipt: payload.sendWhatsappReceipt,
+              }),
+            })
+          : await apiFetch<{
+              payment: { id: number; amount: number; method: string };
+              confirmUrl?: string;
+            }>('/api/billing/payments', {
+              method: 'POST',
+              body: JSON.stringify({
+                invoiceId: payload.invoiceId,
+                amount: payload.amount,
+                method: payload.method,
+                reference: payload.reference,
+                paidAt: payload.paidAt,
+                screenshotUrl: payload.screenshotUrl,
+                notes: payload.notes,
+                idempotencyKey: payload.idempotencyKey,
+                sendWhatsappReceipt: payload.sendWhatsappReceipt,
+              }),
+            });
       showToast(`Payment of ${formatINR(payload.amount)} saved.`, 'success');
       setActivePayTarget(null);
       setPayTargets([]);
       setDetailTenant(null);
+      if (savedTarget && res?.payment?.id) {
+        setSignoffTarget({
+          paymentId: res.payment.id,
+          tenantName: savedTarget.tenantName,
+          amount: res.payment.amount,
+          method: res.payment.method,
+          periodLabel: savedTarget.periodLabel,
+          invoiceNumber: savedTarget.invoiceNumber,
+          confirmUrl: res.confirmUrl,
+        });
+      }
       await loadTenants({ keepScroll: true });
     } catch (err: any) {
       showToast(err.message || 'Could not record payment', 'error');
@@ -1455,25 +1477,46 @@ export function TenantsPage() {
                         onRecordPayment={(invId) => void openRecordPaymentForTenant(t, invId)}
                       />
 
-                      {/* Row 3 (only if due > 0): Record payment + WhatsApp reminder */}
+                      {/* Row 3 (only if due > 0): Quick Cash/UPI + Record payment + WhatsApp reminder */}
                       {hasDue && (
-                        <div className="flex min-w-0 flex-wrap gap-2 border-t border-slate-100 pt-2.5 dark:border-white/10">
-                          <button
-                            type="button"
-                            onClick={() => void openRecordPaymentForTenant(t)}
-                            className="pg-btn-primary min-h-[44px] min-w-[132px] flex-1 px-3 py-2 text-sm"
-                          >
-                            <IndianRupee className="h-4 w-4 shrink-0" aria-hidden="true" />
-                            <span>{isTe ? 'చెల్లింపు నమోదు' : 'Record payment'}</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => openWhatsappForTenant(t)}
-                            className="pg-btn-secondary min-h-[44px] min-w-[144px] flex-1 px-3 py-2 text-sm"
-                          >
-                            <MessageCircle className="h-4 w-4 shrink-0 text-[#065F46] dark:text-emerald-400" aria-hidden="true" />
-                            <span>{isTe ? 'WhatsApp రిమైండర్' : 'WhatsApp reminder'}</span>
-                          </button>
+                        <div className="space-y-2 border-t border-slate-100 pt-2.5 dark:border-white/10">
+                          {t.openInvoice && (
+                            <QuickDeskPayBar
+                              compact
+                              target={{
+                                invoiceId: t.openInvoice.invoiceId,
+                                tenantId: t.id,
+                                tenantName: t.name,
+                                invoiceNumber: t.openInvoice.invoiceNumber,
+                                periodLabel: t.openInvoice.periodLabel,
+                                balanceDue: t.balanceDue,
+                              }}
+                              useFifoTenantEndpoint
+                              onMoreClick={() => void openRecordPaymentForTenant(t)}
+                              onSaved={async (so) => {
+                                setSignoffTarget(so);
+                                await loadTenants({ keepScroll: true });
+                              }}
+                            />
+                          )}
+                          <div className="flex min-w-0 flex-wrap gap-2">
+                            <button
+                              type="button"
+                              onClick={() => void openRecordPaymentForTenant(t)}
+                              className="pg-btn-primary min-h-[44px] min-w-[132px] flex-1 px-3 py-2 text-sm"
+                            >
+                              <IndianRupee className="h-4 w-4 shrink-0" aria-hidden="true" />
+                              <span>{isTe ? 'చెల్లింపు నమోదు' : 'Record payment'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openWhatsappForTenant(t)}
+                              className="pg-btn-secondary min-h-[44px] min-w-[144px] flex-1 px-3 py-2 text-sm"
+                            >
+                              <MessageCircle className="h-4 w-4 shrink-0 text-[#065F46] dark:text-emerald-400" aria-hidden="true" />
+                              <span>{isTe ? 'WhatsApp రిమైండర్' : 'WhatsApp reminder'}</span>
+                            </button>
+                          </div>
                         </div>
                       )}
                     </article>
@@ -1893,6 +1936,13 @@ export function TenantsPage() {
           onConfirm={handleConfirmRecordPayment}
         />
       )}
+
+      <DeskSignoffModal
+        open={Boolean(signoffTarget)}
+        target={signoffTarget}
+        onClose={() => setSignoffTarget(null)}
+        onCompleted={() => loadTenants({ keepScroll: true })}
+      />
 
       {/* Multi-step Add Tenant Onboarding Wizard */}
       {wizardOpen && (

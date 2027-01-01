@@ -38,6 +38,8 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
+import { DeskSignoffModal, type DeskSignoffTarget } from '../../components/billing/DeskSignoffModal';
+import { QuickDeskPayBar } from '../../components/billing/QuickDeskPayBar';
 import { RecordPaymentModal, type RecordPaymentSubmitPayload, type RecordPaymentTarget } from '../../components/billing/RecordPaymentModal';
 import { DueSplitBadges } from '../../components/billing/DueSplitBadges';
 import type { WhatsappReceiptInfo } from '../../components/billing/WhatsappReceiptBadge';
@@ -162,6 +164,7 @@ interface DashboardResponse {
     openComplaints: number;
     newLeads: number;
     pendingUpiApprovals: number;
+    disputedPaymentsCount?: number;
   };
   financialSummary?: {
     periodLabel: string;
@@ -346,6 +349,7 @@ export function OverviewPage() {
   const [billPickerOpen, setBillPickerOpen] = useState(true);
   const [billSearch, setBillSearch] = useState('');
   const [savingPay, setSavingPay] = useState(false);
+  const [signoffTarget, setSignoffTarget] = useState<DeskSignoffTarget | null>(null);
   const [pilotModalOpen, setPilotModalOpen] = useState(false);
   const [assistantOpen, setAssistantOpen] = useState(false);
   const [activeAssistantPrompt, setActiveAssistantPrompt] = useState<PgAssistantPromptId | null>(null);
@@ -444,10 +448,15 @@ export function OverviewPage() {
   const handleConfirmOverviewPayment = async (payload: RecordPaymentSubmitPayload) => {
     if (!payTarget || savingPay) return;
     setSavingPay(true);
+    const savedTarget = payTarget;
     try {
       const res =
         payload.useFifo && payload.tenantId
-          ? await apiFetch<{ whatsappReceipt?: WhatsappReceiptInfo }>(
+          ? await apiFetch<{
+              payment?: { id: number; amount: number; method: string };
+              confirmUrl?: string;
+              whatsappReceipt?: WhatsappReceiptInfo;
+            }>(
               `/api/billing/tenants/${payload.tenantId}/payments`,
               {
                 method: 'POST',
@@ -456,13 +465,18 @@ export function OverviewPage() {
                   method: payload.method,
                   reference: payload.reference,
                   paidAt: payload.paidAt,
+                  screenshotUrl: payload.screenshotUrl,
                   notes: payload.notes,
                   idempotencyKey: payload.idempotencyKey,
                   sendWhatsappReceipt: payload.sendWhatsappReceipt,
                 }),
               }
             )
-          : await apiFetch<{ whatsappReceipt?: WhatsappReceiptInfo }>('/api/billing/payments', {
+          : await apiFetch<{
+              payment?: { id: number; amount: number; method: string };
+              confirmUrl?: string;
+              whatsappReceipt?: WhatsappReceiptInfo;
+            }>('/api/billing/payments', {
               method: 'POST',
               body: JSON.stringify({
                 invoiceId: payload.invoiceId,
@@ -470,6 +484,7 @@ export function OverviewPage() {
                 method: payload.method,
                 reference: payload.reference,
                 paidAt: payload.paidAt,
+                screenshotUrl: payload.screenshotUrl,
                 notes: payload.notes,
                 idempotencyKey: payload.idempotencyKey,
                 sendWhatsappReceipt: payload.sendWhatsappReceipt,
@@ -492,6 +507,17 @@ export function OverviewPage() {
       );
       setPayModalOpen(false);
       setPayTarget(null);
+      if (savedTarget && res.payment?.id) {
+        setSignoffTarget({
+          paymentId: res.payment.id,
+          tenantName: savedTarget.tenantName,
+          amount: res.payment.amount,
+          method: res.payment.method,
+          periodLabel: savedTarget.periodLabel,
+          invoiceNumber: savedTarget.invoiceNumber,
+          confirmUrl: res.confirmUrl,
+        });
+      }
       await loadDashboard();
     } catch (err: any) {
       showToast(err.message || 'Failed to record payment', 'error');
@@ -964,6 +990,32 @@ export function OverviewPage() {
             </div>
 
             <div className="divide-y divide-slate-100 dark:divide-slate-800">
+              {/* Disputed Payments Mismatch Alert */}
+              {(data.kpis?.disputedPaymentsCount ?? 0) > 0 && (
+                <div className="flex items-center justify-between gap-2.5 bg-rose-50/70 px-3.5 py-2.5 dark:bg-rose-950/25">
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-rose-500/15 text-rose-600 dark:text-rose-300">
+                      <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-bold text-rose-900 dark:text-rose-100">
+                        {data.kpis.disputedPaymentsCount} disputed payment
+                        {(data.kpis.disputedPaymentsCount ?? 0) > 1 ? 's' : ''} to review
+                      </p>
+                      <p className="truncate text-[11px] text-rose-700 dark:text-rose-300">
+                        Student flagged a mismatch
+                      </p>
+                    </div>
+                  </div>
+                  <Link
+                    to="/dashboard/billing"
+                    className="inline-flex min-h-[40px] shrink-0 items-center rounded-xl bg-rose-600 px-3 text-xs font-semibold text-white hover:bg-rose-500 sm:min-h-[36px]"
+                  >
+                    Review
+                  </Link>
+                </div>
+              )}
+
               {/* UPI Proofs Waiting Review */}
               {data.kpis.pendingUpiApprovals > 0 && (
                 <div className="flex items-center justify-between gap-2.5 px-3.5 py-2.5">
@@ -1117,13 +1169,22 @@ export function OverviewPage() {
                             <MessageCircle className="h-4 w-4" aria-hidden="true" />
                           </a>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => openRecordPay(item)}
-                          className="pg-btn-primary min-h-[44px] px-3 text-xs sm:min-h-[36px] sm:px-2.5"
-                        >
-                          {copy.quickPayBtn}
-                        </button>
+                        <QuickDeskPayBar
+                          compact
+                          target={{
+                            invoiceId: item.invoiceId,
+                            tenantId: item.tenantId,
+                            tenantName: item.tenantName,
+                            invoiceNumber: item.invoiceNumber,
+                            periodLabel: item.periodLabel,
+                            balanceDue: item.balanceDue,
+                          }}
+                          onMoreClick={() => openRecordPay(item)}
+                          onSaved={async (so) => {
+                            setSignoffTarget(so);
+                            await loadDashboard();
+                          }}
+                        />
                       </div>
                     </div>
                   ))}
@@ -2003,6 +2064,13 @@ export function OverviewPage() {
           />
         );
       })()}
+
+      <DeskSignoffModal
+        open={Boolean(signoffTarget)}
+        target={signoffTarget}
+        onClose={() => setSignoffTarget(null)}
+        onCompleted={loadDashboard}
+      />
     </DashboardLayout>
   );
 }

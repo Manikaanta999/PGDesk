@@ -50,6 +50,13 @@ export const IMAGE_COMPRESSION_PROFILES: Record<FileCategory, ImageCompressionPr
     initialQuality: 0.88,
     minQuality: 0.6,
   },
+  PAYMENT_SIGNATURE: {
+    maxDimension: 800,
+    targetMaxBytes: 90 * 1024,
+    skipBelowBytes: 30 * 1024,
+    initialQuality: 0.9,
+    minQuality: 0.6,
+  },
   KYC_DOCUMENT: {
     maxDimension: 1600,
     targetMaxBytes: 260 * 1024, // 260 KB (keeps ID text sharp)

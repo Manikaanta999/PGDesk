@@ -21,7 +21,15 @@ export interface ReceiptPdfInput {
   items: Array<{ label: string; amount: number }>;
   totalAmount: number;
   paidAmount: number;
-  payments: Array<{ paidAt: string; method: string; reference: string; amount: number }>;
+  payments: Array<{
+    paidAt: string;
+    method: string;
+    reference: string;
+    amount: number;
+    confirmationStamp?: string | null;
+  }>;
+  signatureImage?: { mimeType: string; bytes: Buffer } | null;
+  verificationSummaryLine?: string | null;
   verificationUrl?: string;
 }
 
@@ -193,10 +201,13 @@ export async function generateReceiptPdfBytes(data: ReceiptPdfInput): Promise<Ui
     page.drawText('RECORDED PAYMENTS', { x: 44, y, size: 9, font: fontBold, color: muted });
     y -= 18;
     for (const p of data.payments) {
-      page.drawText(`${p.paidAt}  |  ${p.method}  |  Ref: ${p.reference || 'N/A'}`, {
+      const refText = `${p.paidAt}  |  ${p.method}  |  Ref: ${p.reference || 'N/A'}${
+        p.confirmationStamp ? `  |  ${p.confirmationStamp}` : ''
+      }`;
+      page.drawText(refText.slice(0, 82), {
         x: 44,
         y,
-        size: 9.5,
+        size: 9,
         font: fontRegular,
         color: dark,
       });
@@ -206,19 +217,42 @@ export async function generateReceiptPdfBytes(data: ReceiptPdfInput): Promise<Ui
   }
 
   // Footer
+  if (data.signatureImage && data.signatureImage.bytes.length > 0) {
+    try {
+      const embedded =
+        data.signatureImage.mimeType === 'image/png'
+          ? await doc.embedPng(data.signatureImage.bytes)
+          : await doc.embedJpg(data.signatureImage.bytes);
+      page.drawText('Student Digital Sign-Off:', { x: 410, y: 146, size: 8, font: fontBold, color: muted });
+      page.drawImage(embedded, { x: 410, y: 104, width: 135, height: 38 });
+    } catch {
+      // Skip malformed signature image cleanly without failing PDF receipt
+    }
+  }
+
   page.drawLine({ start: { x: 44, y: 98 }, end: { x: 551, y: 98 }, thickness: 1, color: lineCol });
   page.drawText(`UPI Payment ID: ${data.upiId}`, { x: 44, y: 78, size: 9.5, font: fontBold, color: dark });
-  if (data.verificationUrl) {
+  if (data.verificationSummaryLine) {
+    page.drawText(data.verificationSummaryLine.slice(0, 90), {
+      x: 44,
+      y: 63,
+      size: 8.5,
+      font: fontBold,
+      color: accent,
+    });
+  } else if (data.verificationUrl) {
     page.drawText(`Verify online: ${data.verificationUrl}`, {
       x: 44,
-      y: 62,
+      y: 63,
       size: 8.5,
       font: fontRegular,
       color: accent,
     });
   }
   page.drawText(
-    'This is a computer-generated receipt issued via PGMantra. No physical signature required.',
+    data.verificationSummaryLine && data.verificationUrl
+      ? `Online portal: ${data.verificationUrl} | Issued via PGMantra`
+      : 'This is a computer-generated receipt issued via PGMantra. No physical signature required.',
     { x: 44, y: 46, size: 8.5, font: fontRegular, color: muted }
   );
 

@@ -48,7 +48,12 @@ import {
   publicEnquirySchema,
   publicHostelClaimRequestSchema,
   publicPropertyReviewSchema,
+  publicReceiptConfirmActionSchema,
 } from '../../lib/validation.ts';
+import { formatMonthYear } from '../../lib/format.ts';
+import { hashPaymentConfirmationToken } from '../paymentConfirmation.ts';
+import { enqueueOutboxNotificationSafe } from '../transactionalOutbox.ts';
+import { recordAuditTx } from '../audit.ts';
 import { resolveAuthUser } from '../../middleware/auth.ts';
 import { isPublicEnquiryEligible } from './authorization.ts';
 import { emailTemplates, resolvePublicAppOrigin } from '../emailTemplates.ts';
@@ -1381,5 +1386,217 @@ publicRouter.post('/properties/:slug/claim', async (req, res) => {
     }
     logServerError('public.property_claim_failed', err, { req, res });
     return res.status(500).json({ error: 'Could not submit handover request right now.' });
+  }
+});
+
+publicRouter.get('/receipt-confirm/:token', async (req, res) => {
+  try {
+    const rawToken = String(req.params.token || '').trim();
+    if (rawToken.length < 16 || rawToken.length > 128) {
+      return res.status(404).json({ error: 'Confirmation link is invalid or expired.' });
+    }
+    const tokenHash = hashPaymentConfirmationToken(rawToken);
+    const now = new Date();
+
+    const [payment] = await db
+      .select()
+      .from(schema.payments)
+      .where(
+        and(
+          eq(schema.payments.confirmationTokenHash, tokenHash),
+          gt(schema.payments.confirmationTokenExpiresAt, now)
+        )
+      )
+      .limit(1);
+
+    if (!payment || payment.approvalStatus !== 'APPROVED' || payment.source === 'REVERSAL') {
+      return res.status(404).json({ error: 'Confirmation link is invalid, already used, or expired.' });
+    }
+
+    const [[invoice], [tenant]] = await Promise.all([
+      db.select().from(schema.invoices).where(eq(schema.invoices.id, payment.invoiceId)).limit(1),
+      db
+        .select({ name: schema.tenants.name })
+        .from(schema.tenants)
+        .where(eq(schema.tenants.id, payment.tenantId))
+        .limit(1),
+    ]);
+    const [prop] = invoice
+      ? await db
+          .select({ name: schema.properties.name })
+          .from(schema.properties)
+          .where(eq(schema.properties.id, invoice.propertyId))
+          .limit(1)
+      : [];
+
+    const firstName = String(tenant?.name || 'Resident').trim().split(/\s+/)[0] || 'Resident';
+    return res.json({
+      paymentId: payment.id,
+      hostelName: prop?.name || 'Hostel',
+      studentFirstName: firstName,
+      amount: payment.amount,
+      method: payment.method,
+      paidAt: payment.paidAt,
+      invoiceNumber: invoice?.invoiceNumber || `RCPT-${payment.id}`,
+      periodLabel: invoice ? formatMonthYear(invoice.periodMonth, invoice.periodYear) : '',
+      studentConfirmationStatus: payment.studentConfirmationStatus,
+      studentDisputeReason: payment.studentDisputeReason,
+    });
+  } catch (err) {
+    logServerError('public.receipt_confirm_lookup_failed', err, { req, res });
+    return res.status(500).json({ error: 'Could not load payment confirmation details.' });
+  }
+});
+
+publicRouter.post('/receipt-confirm/:token', async (req, res) => {
+  try {
+    const rawToken = String(req.params.token || '').trim();
+    if (rawToken.length < 16 || rawToken.length > 128) {
+      return res.status(404).json({ error: 'Confirmation link is invalid or expired.' });
+    }
+    const parsed = publicReceiptConfirmActionSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid confirmation action' });
+    }
+
+    const tokenHash = hashPaymentConfirmationToken(rawToken);
+    const now = new Date();
+
+    const updated = await db.transaction(async (tx) => {
+      const [payment] = await tx
+        .select()
+        .from(schema.payments)
+        .where(
+          and(
+            eq(schema.payments.confirmationTokenHash, tokenHash),
+            gt(schema.payments.confirmationTokenExpiresAt, now)
+          )
+        )
+        .for('update')
+        .limit(1);
+
+      if (!payment || payment.approvalStatus !== 'APPROVED' || payment.source === 'REVERSAL') {
+        return null;
+      }
+
+      const [invoice] = await tx
+        .select()
+        .from(schema.invoices)
+        .where(eq(schema.invoices.id, payment.invoiceId))
+        .limit(1);
+      const [tenant] = await tx
+        .select({ id: schema.tenants.id, name: schema.tenants.name, propertyId: schema.tenants.propertyId })
+        .from(schema.tenants)
+        .where(eq(schema.tenants.id, payment.tenantId))
+        .limit(1);
+
+      if (parsed.data.action === 'CONFIRM') {
+        const [saved] = await tx
+          .update(schema.payments)
+          .set({
+            studentConfirmationStatus: 'CONFIRMED',
+            studentConfirmedAt: now,
+            studentConfirmationMethod: 'WHATSAPP_LINK',
+            confirmationTokenHash: null,
+            confirmationTokenExpiresAt: null,
+            updatedAt: now,
+          })
+          .where(eq(schema.payments.id, payment.id))
+          .returning();
+
+        await recordAuditTx(tx, {
+          organizationId: payment.organizationId,
+          propertyId: invoice?.propertyId ?? tenant?.propertyId ?? null,
+          actorUserId: null,
+          actorName: tenant?.name || 'Resident',
+          actorRole: 'TENANT',
+          action: 'PAYMENT_WHATSAPP_CONFIRMED',
+          module: 'PAYMENT',
+          eventCategory: 'FINANCIAL',
+          entityType: 'PAYMENT',
+          entityId: saved.id,
+          idempotencyKey: `wa-link-confirm:${saved.id}`,
+          metadata: { invoiceId: payment.invoiceId, amount: payment.amount, method: 'WHATSAPP_LINK' },
+        });
+        return { saved, invoice, tenant, action: 'CONFIRM' as const };
+      }
+
+      const reason = parsed.data.reason!.trim();
+      const [saved] = await tx
+        .update(schema.payments)
+        .set({
+          studentConfirmationStatus: 'DISPUTED',
+          studentDisputeReason: reason,
+          studentDisputedAt: now,
+          confirmationTokenHash: null,
+          confirmationTokenExpiresAt: null,
+          updatedAt: now,
+        })
+        .where(eq(schema.payments.id, payment.id))
+        .returning();
+
+      await recordAuditTx(tx, {
+        organizationId: payment.organizationId,
+        propertyId: invoice?.propertyId ?? tenant?.propertyId ?? null,
+        actorUserId: null,
+        actorName: tenant?.name || 'Resident',
+        actorRole: 'TENANT',
+        action: 'PAYMENT_WHATSAPP_DISPUTED',
+        module: 'PAYMENT',
+        eventCategory: 'FINANCIAL',
+        entityType: 'PAYMENT',
+        entityId: saved.id,
+        idempotencyKey: `wa-link-dispute:${saved.id}:${now.getTime()}`,
+        metadata: { invoiceId: payment.invoiceId, amount: payment.amount, reason },
+      });
+      return { saved, invoice, tenant, action: 'DISPUTE' as const, reason };
+    });
+
+    if (!updated) {
+      return res.status(404).json({ error: 'Confirmation link is invalid, already used, or expired.' });
+    }
+
+    if (updated.action === 'DISPUTE') {
+      const owners = await db
+        .select({ id: schema.users.id })
+        .from(schema.users)
+        .where(
+          and(
+            eq(schema.users.organizationId, updated.saved.organizationId),
+            eq(schema.users.role, 'OWNER'),
+            eq(schema.users.isActive, true)
+          )
+        )
+        .limit(10);
+      for (const owner of owners) {
+        await enqueueOutboxNotificationSafe({
+          organizationId: updated.saved.organizationId,
+          propertyId: updated.invoice?.propertyId ?? updated.tenant?.propertyId ?? null,
+          userId: owner.id,
+          invoiceId: updated.saved.invoiceId,
+          channel: 'IN_APP',
+          notificationType: 'PAYMENT_RECEIPT',
+          idempotencyKey: `wa-pay-dispute:${updated.saved.id}:owner:${owner.id}:in_app`,
+          payloadJson: {
+            noticeKind: 'DISPUTED',
+            subject: `Payment mismatch flagged by ${updated.tenant?.name || 'Resident'}`,
+            body: `${updated.tenant?.name || 'Resident'} reported a mismatch on ₹${updated.saved.amount.toLocaleString('en-IN')}: "${updated.reason}"`,
+            linkUrl: '/dashboard/billing?filter=disputed',
+          },
+        });
+      }
+    }
+
+    return res.json({
+      ok: true,
+      studentConfirmationStatus: updated.saved.studentConfirmationStatus,
+      message:
+        updated.action === 'CONFIRM'
+          ? 'Thank you! Your rent payment confirmation is saved.'
+          : 'Mismatch reported. Your hostel owner has been alerted.',
+    });
+  } catch (err) {
+    logServerError('public.receipt_confirm_submit_failed', err, { req, res });
+    return res.status(500).json({ error: 'Could not save confirmation right now.' });
   }
 });

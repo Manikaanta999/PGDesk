@@ -76,6 +76,7 @@ export function createDashboardRouter(deps: DashboardRouterDeps = {}) {
           openComplaints: 0,
           newLeads: 0,
           pendingUpiApprovals: 0,
+          disputedPaymentsCount: 0,
         },
         revenueSeries: [],
         overdueTenants: [],
@@ -95,6 +96,7 @@ export function createDashboardRouter(deps: DashboardRouterDeps = {}) {
           unresolvedComplaints: [],
           newEnquiries: [],
           maintenanceBeds: [],
+          disputedPayments: [],
         },
         properties: [],
       });
@@ -496,6 +498,35 @@ export function createDashboardRouter(deps: DashboardRouterDeps = {}) {
       .filter((x): x is NonNullable<typeof x> => x !== null)
       .sort((a, b) => b.totalDue - a.totalDue);
 
+    const invoiceById = new Map(reconciledInvoices.map((inv) => [inv.id, inv]));
+    const disputedPaymentsList = livePayments
+      .filter(
+        (p) =>
+          p.approvalStatus === 'APPROVED' &&
+          p.source !== 'REVERSAL' &&
+          p.studentConfirmationStatus === 'DISPUTED' &&
+          invoiceById.has(p.invoiceId)
+      )
+      .map((p) => {
+        const inv = invoiceById.get(p.invoiceId)!;
+        const t = tenantMap.get(p.tenantId);
+        const prop = propMap.get(inv.propertyId);
+        return {
+          paymentId: p.id,
+          invoiceId: inv.id,
+          invoiceNumber: inv.invoiceNumber,
+          tenantId: p.tenantId,
+          tenantName: t?.name || 'Resident',
+          propertyName: prop?.name || '',
+          amount: p.amount,
+          method: p.method,
+          paidAt: p.paidAt,
+          reason: p.studentDisputeReason || 'Mismatch flagged by student',
+          disputedAt: p.studentDisputedAt,
+        };
+      });
+    const disputedPaymentsCount = disputedPaymentsList.length;
+
     return res.json({
       periodLabel: formatMonthYear(latestPeriod.month, latestPeriod.year),
       kpis: {
@@ -515,6 +546,7 @@ export function createDashboardRouter(deps: DashboardRouterDeps = {}) {
         openComplaints,
         newLeads,
         pendingUpiApprovals,
+        disputedPaymentsCount,
       },
       residentDueSplits,
       financialSummary: {
@@ -535,6 +567,7 @@ export function createDashboardRouter(deps: DashboardRouterDeps = {}) {
         unresolvedComplaints,
         newEnquiries,
         maintenanceBeds: maintenanceBedsList,
+        disputedPayments: disputedPaymentsList,
       },
       properties: orgProperties.filter((p) => allowedIds.includes(p.id)),
     });

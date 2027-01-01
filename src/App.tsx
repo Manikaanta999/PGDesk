@@ -57,6 +57,9 @@ const TermsPage = lazy(() => import('./pages/InfoPages').then((m) => ({ default:
 const PublicListingPage = lazy(() =>
   import('./pages/PublicListingPage').then((m) => ({ default: m.PublicListingPage }))
 );
+const PublicReceiptConfirmPage = lazy(() =>
+  import('./pages/PublicReceiptConfirmPage').then((m) => ({ default: m.PublicReceiptConfirmPage }))
+);
 const LoginPage = lazy(() => import('./pages/LoginPage').then((m) => ({ default: m.LoginPage })));
 const AcceptInvitationPage = lazy(() =>
   import('./pages/AcceptInvitationPage').then((m) => ({ default: m.AcceptInvitationPage }))
@@ -277,6 +280,7 @@ export default function App() {
                 <Route path="/privacy" element={<PrivacyPolicyPage />} />
                 <Route path="/terms" element={<TermsPage />} />
                 <Route path="/login" element={<LoginPage />} />
+                <Route path="/receipt-confirm" element={<PublicReceiptConfirmPage />} />
                 <Route path="/accept-invitation" element={<AcceptInvitationPage />} />
                 <Route
                   path="/platform-admin"

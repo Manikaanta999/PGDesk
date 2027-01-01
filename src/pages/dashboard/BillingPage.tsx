@@ -2,10 +2,18 @@ import { Select } from '../../components/ui/Select';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { ColumnDef } from '@tanstack/react-table';
-import { Check, Download, Eye, MessageCircle, Plus, Receipt, X } from 'lucide-react';
+import { AlertTriangle, Check, Download, Eye, MessageCircle, Plus, Receipt, Search, Sparkles, X } from 'lucide-react';
+import { DeskSignoffModal, type DeskSignoffTarget } from '../../components/billing/DeskSignoffModal';
+import { QuickDeskPayBar } from '../../components/billing/QuickDeskPayBar';
 import { RecordPaymentModal, type RecordPaymentSubmitPayload } from '../../components/billing/RecordPaymentModal';
 import { WhatsappReceiptBadge, type WhatsappReceiptInfo } from '../../components/billing/WhatsappReceiptBadge';
 import { SendManualWhatsappModal, type ManualWhatsappTarget } from '../../components/whatsapp/SendManualWhatsappModal';
+import {
+  formatStudentConfirmationLabel,
+  matchPendingApprovalWithQuery,
+  parseBankSmsOrQuery,
+  QUICK_REJECT_REASONS,
+} from '../../lib/paymentConfirmation';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { AccessibleModal } from '../../components/ui/AccessibleModal';
 import { AuthorizedImage } from '../../components/ui/AuthorizedImage';
@@ -38,6 +46,10 @@ interface PaymentRow {
   reference: string;
   paidAt: string;
   approvalStatus: string;
+  studentConfirmationStatus?: 'PENDING' | 'CONFIRMED' | 'AUTO_CONFIRMED' | 'DISPUTED';
+  studentConfirmationMethod?: string | null;
+  studentConfirmedAt?: string | null;
+  studentDisputeReason?: string | null;
   isReversed: boolean;
   whatsappReceipt?: WhatsappReceiptInfo | null;
 }
@@ -81,11 +93,31 @@ interface PendingApproval {
   invoiceNumber: string;
   tenantName: string;
   propertyName: string;
+  roomNumber?: string;
+  bedLabel?: string;
   amount: number;
   reference: string;
   paidAt: string;
   screenshotUrl?: string | null;
   notes: string | null;
+}
+
+interface DisputedPaymentItem {
+  id: number;
+  invoiceId: number;
+  invoiceNumber: string;
+  periodLabel: string;
+  tenantName: string;
+  tenantPhone?: string;
+  propertyName: string;
+  roomNumber?: string;
+  bedLabel?: string;
+  amount: number;
+  method: string;
+  reference: string;
+  paidAt: string;
+  studentDisputeReason?: string | null;
+  studentDisputedAt?: string | null;
 }
 
 interface BillingSummary {
@@ -103,6 +135,14 @@ export function BillingPage() {
   const { showToast } = useToast();
   const [invoices, setInvoices] = useState<InvoiceRow[]>([]);
   const [pendingApprovals, setPendingApprovals] = useState<PendingApproval[]>([]);
+  const [disputedPayments, setDisputedPayments] = useState<DisputedPaymentItem[]>([]);
+  const [smsSearchQuery, setSmsSearchQuery] = useState('');
+  const [rejectTarget, setRejectTarget] = useState<PendingApproval | null>(null);
+  const [rejectReasonDraft, setRejectReasonDraft] = useState('');
+  const [signoffTarget, setSignoffTarget] = useState<DeskSignoffTarget | null>(null);
+  const [resolveDisputeTarget, setResolveDisputeTarget] = useState<DisputedPaymentItem | null>(null);
+  const [resolveDisputeNote, setResolveDisputeNote] = useState('');
+  const [resolvingDispute, setResolvingDispute] = useState(false);
   const [properties, setProperties] = useState<Array<{ id: number; name: string }>>([]);
   const [availableMonths, setAvailableMonths] = useState<Array<{ key: string; label: string }>>([]);
   const [summary, setSummary] = useState<BillingSummary>({
@@ -160,6 +200,7 @@ export function BillingPage() {
         apiFetch<{
           invoices: InvoiceRow[];
           pendingApprovals: PendingApproval[];
+          disputedPayments?: DisputedPaymentItem[];
           availableMonths?: Array<{ key: string; label: string }>;
           summary?: BillingSummary;
         }>(`/api/billing/invoices?${params.toString()}`),
@@ -167,6 +208,7 @@ export function BillingPage() {
       ]);
       setInvoices(bRes.invoices);
       setPendingApprovals(bRes.pendingApprovals);
+      setDisputedPayments(bRes.disputedPayments ?? []);
       setAvailableMonths(bRes.availableMonths || []);
       if (bRes.summary) {
         setSummary(bRes.summary);
@@ -240,9 +282,11 @@ export function BillingPage() {
   const handleConfirmRecordPayment = async (payload: RecordPaymentSubmitPayload) => {
     if (recording) return;
     setRecording(true);
+    const savedTarget = payTarget;
     try {
       const response = await apiFetch<{
-        payment: { id: number; amount: number };
+        payment: { id: number; amount: number; method: string };
+        confirmUrl?: string;
         whatsappReceipt?: WhatsappReceiptInfo;
       }>('/api/billing/payments', {
         method: 'POST',
@@ -264,6 +308,17 @@ export function BillingPage() {
         receipt?.status === 'FAILED' ? 'error' : 'success'
       );
       setPayTarget(null);
+      if (savedTarget) {
+        setSignoffTarget({
+          paymentId: response.payment.id,
+          tenantName: savedTarget.tenantName,
+          amount: response.payment.amount,
+          method: response.payment.method,
+          periodLabel: savedTarget.periodLabel,
+          invoiceNumber: savedTarget.invoiceNumber,
+          confirmUrl: response.confirmUrl,
+        });
+      }
       await loadBilling();
     } catch (err: any) {
       showToast(err.message || 'Payment entry failed', 'error');
@@ -304,16 +359,22 @@ export function BillingPage() {
     }
   }, [retryingReceiptId, showToast, loadBilling]);
 
-  const handleReviewUpi = async (paymentId: number, decision: 'APPROVE' | 'REJECT') => {
+  const handleReviewUpi = async (
+    paymentId: number,
+    decision: 'APPROVE' | 'REJECT',
+    reason?: string
+  ) => {
     if (upiReviewLockRef.current || reviewingUpiId === paymentId) return;
     upiReviewLockRef.current = true;
     setReviewingUpiId(paymentId);
     try {
       await apiFetch(`/api/billing/payments/${paymentId}/review`, {
         method: 'POST',
-        body: JSON.stringify({ decision }),
+        body: JSON.stringify({ decision, ...(reason ? { reason } : {}) }),
       });
       showToast(decision === 'APPROVE' ? 'UPI payment approved & ledger updated' : 'UPI submission rejected');
+      setRejectTarget(null);
+      setRejectReasonDraft('');
       await loadBilling();
     } catch (err: any) {
       showToast(err.message || 'Review action failed', 'error');
@@ -322,6 +383,46 @@ export function BillingPage() {
       setReviewingUpiId(null);
     }
   };
+
+  const handleResolveDispute = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resolveDisputeTarget || resolvingDispute || resolveDisputeNote.trim().length < 3) return;
+    setResolvingDispute(true);
+    try {
+      await apiFetch(`/api/billing/payments/${resolveDisputeTarget.id}/resolve-dispute`, {
+        method: 'POST',
+        body: JSON.stringify({ resolutionNote: resolveDisputeNote.trim() }),
+      });
+      showToast('Payment dispute resolved and marked confirmed.');
+      setResolveDisputeTarget(null);
+      setResolveDisputeNote('');
+      await loadBilling();
+    } catch (err: any) {
+      showToast(err.message || 'Could not resolve dispute', 'error');
+    } finally {
+      setResolvingDispute(false);
+    }
+  };
+
+  const parsedSmsQuery = useMemo(() => parseBankSmsOrQuery(smsSearchQuery), [smsSearchQuery]);
+
+  const rankedPendingApprovals = useMemo(() => {
+    const scored = pendingApprovals.map((pa) => ({
+      pa,
+      matchQuality: matchPendingApprovalWithQuery(pa, parsedSmsQuery),
+    }));
+    const rankWeight: Record<string, number> = {
+      EXACT_UTR_AND_AMOUNT: 0,
+      LAST4_AND_AMOUNT: 1,
+      UTR_MATCH: 2,
+      TEXT_MATCH: 3,
+      NONE: 4,
+    };
+    if (!parsedSmsQuery.raw) return scored;
+    return scored
+      .filter((item) => item.matchQuality !== 'NONE')
+      .sort((a, b) => (rankWeight[a.matchQuality] ?? 9) - (rankWeight[b.matchQuality] ?? 9));
+  }, [pendingApprovals, parsedSmsQuery]);
 
   const handleDownloadPdf = (inv: InvoiceRow) => {
     downloadAuthorizedFile(`/api/billing/invoices/${inv.id}/receipt.pdf`, `${inv.invoiceNumber}.pdf`).catch((e) =>
@@ -446,15 +547,21 @@ export function BillingPage() {
                 <span>View</span>
               </button>
               {inv.balanceDue > 0 && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => openPayModal(inv)}
-                    className="rounded-lg bg-[#065F46] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-[#064E3B] whitespace-nowrap"
-                  >
-                    Record Pay
-                  </button>
-                </>
+                <QuickDeskPayBar
+                  target={{
+                    invoiceId: inv.id,
+                    tenantId: inv.tenantId,
+                    tenantName: inv.tenantName,
+                    invoiceNumber: inv.invoiceNumber,
+                    periodLabel: inv.periodLabel,
+                    balanceDue: inv.balanceDue,
+                  }}
+                  onMoreClick={() => openPayModal(inv)}
+                  onSaved={async (so) => {
+                    setSignoffTarget(so);
+                    await loadBilling();
+                  }}
+                />
               )}
               {inv.tenantPhone && (
                 <button
@@ -600,60 +707,196 @@ export function BillingPage() {
           </button>
         </div>
 
-        {/* Pending UPI Approval Queue */}
-        {pendingApprovals.length > 0 && (
-          <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-5 dark:border-amber-900/60 dark:bg-amber-950/20">
+        {/* Disputed Payments Banner */}
+        {disputedPayments.length > 0 && (
+          <div className="rounded-2xl border border-rose-300/70 bg-rose-50/75 p-4 sm:p-5 dark:border-rose-800/60 dark:bg-rose-950/25">
             <div className="flex items-center gap-2">
-              <Receipt className="h-4 w-4 text-amber-700 dark:text-amber-400" />
-              <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-white">
-                Student UPI Payment Checks ({pendingApprovals.length})
+              <AlertTriangle className="h-4 w-4 text-rose-600 dark:text-rose-400" />
+              <h2 className="font-display text-sm font-bold text-rose-950 dark:text-rose-100">
+                Disputed Payments ({disputedPayments.length}) — Student Flagged Mismatch
               </h2>
             </div>
-            <div className="mt-3 divide-y divide-amber-200/70 dark:divide-amber-900/50">
-              {pendingApprovals.map((pa) => (
+            <div className="mt-3 divide-y divide-rose-200/70 dark:divide-rose-800/50">
+              {disputedPayments.map((dp) => (
                 <div
-                  key={pa.id}
-                  className="flex flex-col justify-between gap-3 py-3 sm:flex-row sm:items-center"
+                  key={`dispute-${dp.id}`}
+                  className="flex flex-col justify-between gap-3 py-3 text-xs sm:flex-row sm:items-center"
                 >
-                  <div className="flex items-start gap-3 text-xs">
-                    {pa.screenshotUrl && (
-                      <AuthorizedImage
-                        src={pa.screenshotUrl}
-                        alt={`UPI payment proof for ${pa.tenantName}`}
-                        className="h-14 w-14 shrink-0 rounded-lg border border-amber-200 object-cover dark:border-amber-800"
-                      />
-                    )}
-                    <div>
-                      <p className="font-semibold text-slate-900 dark:text-white">
-                        {formatTitleCase(pa.tenantName)} · {formatINR(pa.amount)} ({pa.invoiceNumber})
-                      </p>
-                      <p className="text-slate-600 dark:text-slate-400">
-                        {pa.propertyName} · UTR: <span className="font-mono font-medium">{pa.reference}</span> ·{' '}
-                        {formatDateIN(pa.paidAt)}
-                      </p>
-                    </div>
+                  <div>
+                    <p className="font-semibold text-slate-900 dark:text-white">
+                      {formatTitleCase(dp.tenantName)} · {formatINR(dp.amount)} ({dp.method}) · {dp.invoiceNumber}
+                    </p>
+                    <p className="mt-0.5 font-medium text-rose-700 dark:text-rose-300">
+                      Mismatch note: &ldquo;{dp.studentDisputeReason || 'No note provided'}&rdquo;
+                    </p>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      disabled={reviewingUpiId === pa.id}
-                      onClick={() => handleReviewUpi(pa.id, 'APPROVE')}
-                      className="inline-flex min-h-[44px] items-center gap-1 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white active:scale-95 hover:bg-emerald-700 disabled:opacity-50"
+                      onClick={() => {
+                        setResolveDisputeTarget(dp);
+                        setResolveDisputeNote('');
+                      }}
+                      className="min-h-[38px] rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
                     >
-                      <Check className="h-3.5 w-3.5" />
-                      <span>{reviewingUpiId === pa.id ? 'Processing...' : 'Approve'}</span>
+                      Mark Resolved
                     </button>
-                    <button
-                      type="button"
-                      disabled={reviewingUpiId === pa.id}
-                      onClick={() => handleReviewUpi(pa.id, 'REJECT')}
-                      className="min-h-[44px] rounded-xl border border-red-200 bg-white px-3.5 py-2 text-xs font-medium text-red-700 active:scale-95 hover:bg-red-50 disabled:opacity-50 dark:border-red-900 dark:bg-slate-900 dark:text-red-400"
-                    >
-                      Reject
-                    </button>
+                    {user?.role === 'OWNER' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReversalTarget({
+                            id: dp.id,
+                            amount: dp.amount,
+                            source: 'NORMAL',
+                            method: dp.method,
+                            reference: dp.reference,
+                            paidAt: dp.paidAt,
+                            approvalStatus: 'APPROVED',
+                            isReversed: false,
+                          });
+                          setReversalReason(dp.studentDisputeReason || 'Amount mismatch corrected');
+                        }}
+                        className="min-h-[38px] rounded-xl border border-rose-300 bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50 dark:border-rose-700 dark:bg-slate-900 dark:text-rose-300"
+                      >
+                        Reverse Entry
+                      </button>
+                    )}
                   </div>
                 </div>
               ))}
+            </div>
+          </div>
+        )}
+
+        {/* Pending UPI Approval Queue with SMS Bank-Match Search */}
+        {pendingApprovals.length > 0 && (
+          <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-5 dark:border-amber-900/60 dark:bg-amber-950/20">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-center gap-2">
+                <Receipt className="h-4 w-4 text-amber-700 dark:text-amber-400" />
+                <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-white">
+                  Student UPI Payment Checks ({pendingApprovals.length})
+                </h2>
+              </div>
+              <div className="relative w-full sm:max-w-sm">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={smsSearchQuery}
+                  onChange={(e) => setSmsSearchQuery(e.target.value)}
+                  placeholder="Search last 4 UTR, name, or paste bank SMS…"
+                  aria-label="Search UTR or paste bank credit SMS"
+                  className="h-10 w-full rounded-xl border border-amber-300/80 bg-white pl-8 pr-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none dark:border-amber-700/60 dark:bg-slate-950 dark:text-white"
+                />
+                {smsSearchQuery && (
+                  <button
+                    type="button"
+                    aria-label="Clear SMS search"
+                    onClick={() => setSmsSearchQuery('')}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {parsedSmsQuery.raw && (parsedSmsQuery.utr12 || parsedSmsQuery.amount !== null) && (
+              <p className="mt-2 flex items-center gap-1.5 text-[11px] font-medium text-emerald-800 dark:text-emerald-300">
+                <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  SMS Matcher detected:{' '}
+                  {parsedSmsQuery.utr12 ? `UTR ${parsedSmsQuery.utr12}` : parsedSmsQuery.utrLast4 ? `Last 4: ${parsedSmsQuery.utrLast4}` : ''}
+                  {parsedSmsQuery.amount !== null ? ` · Amount ${formatINR(parsedSmsQuery.amount)}` : ''}
+                </span>
+              </p>
+            )}
+
+            <div className="mt-3 space-y-2.5">
+              {rankedPendingApprovals.length === 0 ? (
+                <p className="rounded-xl bg-white/80 p-3 text-xs text-slate-600 dark:bg-slate-900/60 dark:text-slate-300">
+                  No pending UPI proof matches &ldquo;{smsSearchQuery}&rdquo;.
+                </p>
+              ) : (
+                rankedPendingApprovals.map(({ pa, matchQuality }) => {
+                  const isStrongMatch =
+                    matchQuality === 'EXACT_UTR_AND_AMOUNT' || matchQuality === 'LAST4_AND_AMOUNT';
+                  const refStr = String(pa.reference || '');
+                  const refPrefix = refStr.length > 4 ? refStr.slice(0, -4) : '';
+                  const refLast4 = refStr.length > 4 ? refStr.slice(-4) : refStr;
+                  return (
+                    <div
+                      key={pa.id}
+                      className={`flex flex-col justify-between gap-3 rounded-xl border p-3 sm:flex-row sm:items-center ${
+                        isStrongMatch
+                          ? 'border-emerald-500 bg-emerald-50/90 shadow-sm dark:border-emerald-500/70 dark:bg-emerald-950/40'
+                          : 'border-amber-200/80 bg-white/80 dark:border-amber-900/50 dark:bg-slate-900/55'
+                      }`}
+                    >
+                      <div className="flex items-start gap-3 text-xs">
+                        {pa.screenshotUrl && (
+                          <AuthorizedImage
+                            src={pa.screenshotUrl}
+                            alt={`UPI payment proof for ${pa.tenantName}`}
+                            className="h-14 w-14 shrink-0 rounded-lg border border-amber-200 object-cover dark:border-amber-800"
+                          />
+                        )}
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="font-semibold text-slate-900 dark:text-white">
+                              {formatTitleCase(pa.tenantName)} · {formatINR(pa.amount)} ({pa.invoiceNumber})
+                            </p>
+                            {matchQuality === 'EXACT_UTR_AND_AMOUNT' && (
+                              <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white">
+                                Exact UTR &amp; Amount Match
+                              </span>
+                            )}
+                            {matchQuality === 'LAST4_AND_AMOUNT' && (
+                              <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-900 dark:text-emerald-200">
+                                Last 4 + Amount Match
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-0.5 text-slate-600 dark:text-slate-400">
+                            {pa.propertyName}
+                            {pa.roomNumber ? ` · Room ${pa.roomNumber}` : ''} · UTR:{' '}
+                            <span className="font-mono font-medium">
+                              {refPrefix}
+                              <strong className="rounded bg-amber-200/70 px-1 font-bold text-slate-950 dark:bg-amber-500/30 dark:text-amber-100">
+                                {refLast4}
+                              </strong>
+                            </span>{' '}
+                            · {formatDateIN(pa.paidAt)}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={reviewingUpiId === pa.id}
+                          onClick={() => handleReviewUpi(pa.id, 'APPROVE')}
+                          className="inline-flex min-h-[44px] items-center gap-1 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white active:scale-95 hover:bg-emerald-700 disabled:opacity-50"
+                        >
+                          <Check className="h-3.5 w-3.5" />
+                          <span>{reviewingUpiId === pa.id ? 'Processing...' : 'Approve'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={reviewingUpiId === pa.id}
+                          onClick={() => {
+                            setRejectTarget(pa);
+                            setRejectReasonDraft(QUICK_REJECT_REASONS[0]);
+                          }}
+                          className="min-h-[44px] rounded-xl border border-red-200 bg-white px-3.5 py-2 text-xs font-medium text-red-700 active:scale-95 hover:bg-red-50 disabled:opacity-50 dark:border-red-900 dark:bg-slate-900 dark:text-red-400"
+                        >
+                          Reject
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
             </div>
           </div>
         )}
@@ -745,13 +988,22 @@ export function BillingPage() {
                   <span>View</span>
                 </button>
                 {inv.balanceDue > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => openPayModal(inv)}
-                    className="pg-btn-primary min-h-[44px] px-3.5 py-1.5 text-xs"
-                  >
-                    Record Pay
-                  </button>
+                  <QuickDeskPayBar
+                    compact
+                    target={{
+                      invoiceId: inv.id,
+                      tenantId: inv.tenantId,
+                      tenantName: inv.tenantName,
+                      invoiceNumber: inv.invoiceNumber,
+                      periodLabel: inv.periodLabel,
+                      balanceDue: inv.balanceDue,
+                    }}
+                    onMoreClick={() => openPayModal(inv)}
+                    onSaved={async (so) => {
+                      setSignoffTarget(so);
+                      await loadBilling();
+                    }}
+                  />
                 )}
                 {inv.tenantPhone && (
                   <button
@@ -1021,6 +1273,49 @@ export function BillingPage() {
                           retrying={retryingReceiptId === p.id}
                           onRetry={() => void handleRetryWhatsappReceipt(p.id)}
                         />
+                        {p.source !== 'REVERSAL' && p.approvalStatus === 'APPROVED' && !p.isReversed && (
+                          <div className="mt-1 flex flex-wrap items-center gap-2">
+                            {(() => {
+                              const badge = formatStudentConfirmationLabel(
+                                p.studentConfirmationStatus,
+                                p.studentConfirmationMethod
+                              );
+                              return (
+                                <span
+                                  className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                    badge.tone === 'emerald'
+                                      ? 'bg-emerald-500/15 text-emerald-800 dark:text-emerald-300'
+                                      : badge.tone === 'rose'
+                                        ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                                        : badge.tone === 'amber'
+                                          ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                                          : 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                                  }`}
+                                >
+                                  {badge.label}
+                                </span>
+                              );
+                            })()}
+                            {(p.studentConfirmationStatus === 'PENDING' || !p.studentConfirmationStatus) && viewTarget && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setSignoffTarget({
+                                    paymentId: p.id,
+                                    tenantName: viewTarget.tenantName,
+                                    amount: p.amount,
+                                    method: p.method,
+                                    periodLabel: viewTarget.periodLabel,
+                                    invoiceNumber: viewTarget.invoiceNumber,
+                                  })
+                                }
+                                className="text-[11px] font-semibold text-[#065F46] hover:underline dark:text-emerald-400"
+                              >
+                                Get Student Sign-Off
+                              </button>
+                            )}
+                          </div>
+                        )}
                       </div>
                       <div className="flex shrink-0 items-center gap-2">
                         {user?.role === 'OWNER' && p.source !== 'REVERSAL' && p.approvalStatus === 'APPROVED' && (
@@ -1199,6 +1494,157 @@ export function BillingPage() {
           onSent={() => void loadBilling()}
         />
       )}
+
+      {/* Quick Reject Reason Modal */}
+      {rejectTarget && (
+        <AccessibleModal
+          open
+          busy={reviewingUpiId === rejectTarget.id}
+          onClose={() => setRejectTarget(null)}
+          ariaLabel="Reject Payment Proof"
+        >
+          <div className="pg-modal-panel w-full max-w-md space-y-4 rounded-t-2xl border border-slate-200 bg-white p-5 shadow-xl sm:rounded-2xl dark:border-white/10 dark:bg-[#0B1220]">
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+                Reject Payment Proof
+              </h3>
+              <button
+                type="button"
+                onClick={() => setRejectTarget(null)}
+                aria-label="Close reject modal"
+                className="flex h-10 w-10 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              {formatTitleCase(rejectTarget.tenantName)} · {formatINR(rejectTarget.amount)} · UTR {rejectTarget.reference}
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {QUICK_REJECT_REASONS.map((chip) => (
+                <button
+                  key={chip}
+                  type="button"
+                  onClick={() => setRejectReasonDraft(chip)}
+                  className={`min-h-[36px] rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                    rejectReasonDraft === chip
+                      ? 'border-rose-500 bg-rose-600 text-white'
+                      : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200'
+                  }`}
+                >
+                  {chip}
+                </button>
+              ))}
+            </div>
+            <div>
+              <label htmlFor="reject-reason-input" className="block text-xs font-medium">
+                Rejection reason shown to student
+              </label>
+              <input
+                id="reject-reason-input"
+                maxLength={240}
+                value={rejectReasonDraft}
+                onChange={(e) => setRejectReasonDraft(e.target.value)}
+                placeholder="Enter or pick a reason above..."
+                className="pg-input mt-1 w-full text-sm"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setRejectTarget(null)}
+                className="pg-btn-secondary min-h-10 px-4 py-2 text-xs"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={reviewingUpiId === rejectTarget.id}
+                onClick={() =>
+                  void handleReviewUpi(
+                    rejectTarget.id,
+                    'REJECT',
+                    rejectReasonDraft.trim() || QUICK_REJECT_REASONS[0]
+                  )
+                }
+                className="min-h-10 rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-60"
+              >
+                {reviewingUpiId === rejectTarget.id ? 'Rejecting…' : 'Confirm Reject'}
+              </button>
+            </div>
+          </div>
+        </AccessibleModal>
+      )}
+
+      {/* Resolve Disputed Payment Modal */}
+      {resolveDisputeTarget && (
+        <AccessibleModal
+          open
+          busy={resolvingDispute}
+          onClose={() => setResolveDisputeTarget(null)}
+          ariaLabel="Resolve Payment Dispute"
+        >
+          <form
+            onSubmit={handleResolveDispute}
+            className="pg-modal-panel w-full max-w-md space-y-4 rounded-t-2xl border border-slate-200 bg-white p-5 shadow-xl sm:rounded-2xl dark:border-white/10 dark:bg-[#0B1220]"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+                Resolve Payment Dispute
+              </h3>
+              <button
+                type="button"
+                onClick={() => setResolveDisputeTarget(null)}
+                aria-label="Close modal"
+                className="flex h-10 w-10 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              Student note: &ldquo;{resolveDisputeTarget.studentDisputeReason}&rdquo;
+            </p>
+            <div>
+              <label htmlFor="resolve-dispute-note" className="block text-xs font-medium">
+                Resolution note (e.g., Clarified with student)
+              </label>
+              <input
+                id="resolve-dispute-note"
+                required
+                minLength={3}
+                maxLength={240}
+                value={resolveDisputeNote}
+                onChange={(e) => setResolveDisputeNote(e.target.value)}
+                className="pg-input mt-1 w-full text-sm"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setResolveDisputeTarget(null)}
+                className="pg-btn-secondary min-h-10 px-4 py-2 text-xs"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={resolvingDispute}
+                className="pg-btn-primary min-h-10 px-4 py-2 text-xs disabled:opacity-60"
+              >
+                {resolvingDispute ? 'Saving…' : 'Mark Resolved'}
+              </button>
+            </div>
+          </form>
+        </AccessibleModal>
+      )}
+
+      {/* Post-Save Instant Desk Sign-Off Modal */}
+      <DeskSignoffModal
+        open={Boolean(signoffTarget)}
+        target={signoffTarget}
+        onClose={() => setSignoffTarget(null)}
+        onCompleted={loadBilling}
+      />
     </DashboardLayout>
   );
 }

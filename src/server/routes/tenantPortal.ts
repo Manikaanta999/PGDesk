@@ -13,10 +13,13 @@ import { splitActiveAndPastStays } from '../../lib/studentPortalHelpers.ts';
 import { resolveOrganizationPaymentMethods } from '../../lib/upiPayment.ts';
 import {
   createComplaintSchema,
+  studentDisputePaymentSchema,
   studentMoveOutRequestSchema,
   tenantUpiSubmissionSchema,
   updateTenantProfileSchema,
 } from '../../lib/validation.ts';
+import { formatStudentConfirmationLabel } from '../../lib/paymentConfirmation.ts';
+import { loadSignatureImageBytesForReceipt } from '../paymentConfirmation.ts';
 import {
   canAssociateTenantDocument,
   canAttachUploadedFileReference,
@@ -983,6 +986,220 @@ router.post('/payments', authenticate, requireRole('TENANT'), async (req: AuthRe
   }
 });
 
+router.post('/payments/:id/confirm', authenticate, requireRole('TENANT'), async (req: AuthRequest, res) => {
+  try {
+    const user = req.user!;
+    const paymentId = Number(req.params.id);
+    if (!Number.isSafeInteger(paymentId) || paymentId < 1) {
+      return res.status(400).json({ error: 'Invalid payment ID' });
+    }
+    const { activeTenant: tenant } = await resolveAllTenantStays(user, database);
+    if (!tenant) return res.status(404).json({ error: 'No active hostel stay found' });
+
+    const now = new Date();
+    const result = await database.transaction(async (tx) => {
+      const [payment] = await tx
+        .select()
+        .from(schema.payments)
+        .where(
+          and(
+            eq(schema.payments.id, paymentId),
+            eq(schema.payments.tenantId, tenant.id),
+            eq(schema.payments.organizationId, tenant.organizationId)
+          )
+        )
+        .for('update')
+        .limit(1);
+
+      if (!payment || payment.approvalStatus !== 'APPROVED' || payment.source === 'REVERSAL') {
+        return { errorStatus: 404 as const, error: 'Approved payment record not found' };
+      }
+      if (payment.studentConfirmationStatus === 'CONFIRMED') {
+        return { payment };
+      }
+      if (payment.studentConfirmationStatus !== 'PENDING' && payment.studentConfirmationStatus !== 'AUTO_CONFIRMED') {
+        return { errorStatus: 409 as const, error: 'Payment confirmation cannot be completed in its current state.' };
+      }
+
+      const [updated] = await tx
+        .update(schema.payments)
+        .set({
+          studentConfirmationStatus: 'CONFIRMED',
+          studentConfirmedAt: now,
+          studentConfirmationMethod: 'IN_APP_TAP',
+          confirmationTokenHash: null,
+          confirmationTokenExpiresAt: null,
+          updatedAt: now,
+        })
+        .where(eq(schema.payments.id, payment.id))
+        .returning();
+
+      if (!deps.db) {
+        await recordAuditTx(tx, {
+          organizationId: tenant.organizationId,
+          propertyId: tenant.propertyId,
+          actorUserId: user.id,
+          actorName: tenant.name,
+          actorRole: 'TENANT',
+          action: 'PAYMENT_STUDENT_CONFIRMED',
+          module: 'PAYMENT',
+          eventCategory: 'FINANCIAL',
+          entityType: 'PAYMENT',
+          entityId: updated.id,
+          idempotencyKey: `tenant-pay-confirm:${updated.id}`,
+          metadata: {
+            propertyId: tenant.propertyId,
+            invoiceId: updated.invoiceId,
+            amount: updated.amount,
+            method: 'IN_APP_TAP',
+          },
+        });
+      }
+
+      return { payment: updated };
+    });
+
+    if ('errorStatus' in result && result.errorStatus) {
+      return res.status(result.errorStatus).json({ error: result.error });
+    }
+
+    return res.json({
+      payment: result.payment,
+      message: 'Payment receipt confirmed. Thank you!',
+    });
+  } catch (err) {
+    logServerError('tenant_portal.payment_confirm_failed', err, {
+      req,
+      res,
+      actorId: req.user?.id,
+      organizationId: req.user?.organizationId,
+    });
+    return res.status(500).json({ error: 'Failed to confirm payment receipt' });
+  }
+});
+
+router.post('/payments/:id/dispute', authenticate, requireRole('TENANT'), async (req: AuthRequest, res) => {
+  try {
+    const user = req.user!;
+    const paymentId = Number(req.params.id);
+    if (!Number.isSafeInteger(paymentId) || paymentId < 1) {
+      return res.status(400).json({ error: 'Invalid payment ID' });
+    }
+    const parsed = studentDisputePaymentSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Please enter a reason' });
+    }
+
+    const { activeTenant: tenant } = await resolveAllTenantStays(user, database);
+    if (!tenant) return res.status(404).json({ error: 'No active hostel stay found' });
+
+    const now = new Date();
+    const result = await database.transaction(async (tx) => {
+      const [payment] = await tx
+        .select()
+        .from(schema.payments)
+        .where(
+          and(
+            eq(schema.payments.id, paymentId),
+            eq(schema.payments.tenantId, tenant.id),
+            eq(schema.payments.organizationId, tenant.organizationId)
+          )
+        )
+        .for('update')
+        .limit(1);
+
+      if (!payment || payment.approvalStatus !== 'APPROVED' || payment.source === 'REVERSAL') {
+        return { errorStatus: 404 as const, error: 'Approved payment record not found' };
+      }
+
+      const [updated] = await tx
+        .update(schema.payments)
+        .set({
+          studentConfirmationStatus: 'DISPUTED',
+          studentDisputeReason: parsed.data.reason,
+          studentDisputedAt: now,
+          confirmationTokenHash: null,
+          confirmationTokenExpiresAt: null,
+          updatedAt: now,
+        })
+        .where(eq(schema.payments.id, payment.id))
+        .returning();
+
+      if (!deps.db) {
+        await recordAuditTx(tx, {
+          organizationId: tenant.organizationId,
+          propertyId: tenant.propertyId,
+          actorUserId: user.id,
+          actorName: tenant.name,
+          actorRole: 'TENANT',
+          action: 'PAYMENT_STUDENT_DISPUTED',
+          module: 'PAYMENT',
+          eventCategory: 'FINANCIAL',
+          entityType: 'PAYMENT',
+          entityId: updated.id,
+          idempotencyKey: `tenant-pay-dispute:${updated.id}:${now.getTime()}`,
+          metadata: {
+            propertyId: tenant.propertyId,
+            invoiceId: updated.invoiceId,
+            amount: updated.amount,
+            reason: parsed.data.reason,
+          },
+        });
+      }
+
+      return { payment: updated };
+    });
+
+    if ('errorStatus' in result && result.errorStatus) {
+      return res.status(result.errorStatus).json({ error: result.error });
+    }
+
+    if (!deps.db) {
+      const owners = await database
+        .select({ id: schema.users.id })
+        .from(schema.users)
+        .where(
+          and(
+            eq(schema.users.organizationId, tenant.organizationId),
+            eq(schema.users.role, 'OWNER'),
+            eq(schema.users.isActive, true)
+          )
+        )
+        .limit(10);
+      for (const owner of owners) {
+        await enqueueOutboxNotificationSafe({
+          organizationId: tenant.organizationId,
+          propertyId: tenant.propertyId,
+          userId: owner.id,
+          invoiceId: result.payment.invoiceId,
+          channel: 'IN_APP',
+          notificationType: 'PAYMENT_RECEIPT',
+          idempotencyKey: `tenant-pay-dispute:${result.payment.id}:owner:${owner.id}:in_app`,
+          payloadJson: {
+            noticeKind: 'DISPUTED',
+            subject: `Payment mismatch flagged by ${tenant.name}`,
+            body: `${tenant.name} reported a mismatch on ₹${result.payment.amount.toLocaleString('en-IN')}: "${parsed.data.reason}"`,
+            linkUrl: '/dashboard/billing?filter=disputed',
+          },
+        });
+      }
+    }
+
+    return res.json({
+      payment: result.payment,
+      message: 'Mismatch flagged. Your hostel owner has been notified to review and correct it.',
+    });
+  } catch (err) {
+    logServerError('tenant_portal.payment_dispute_failed', err, {
+      req,
+      res,
+      actorId: req.user?.id,
+      organizationId: req.user?.organizationId,
+    });
+    return res.status(500).json({ error: 'Failed to submit payment mismatch' });
+  }
+});
+
 router.post('/complaints', authenticate, requireRole('TENANT'), async (req: AuthRequest, res) => {
   try {
     const user = req.user!;
@@ -1567,6 +1784,30 @@ router.get('/invoices/:id/receipt.pdf', authenticate, requireRole('TENANT'), asy
       if (bed) roomBedLabel = bed.bedLabel;
     }
 
+    const latestSigned = [...invPayments].reverse().find((p) => Boolean(p.studentSignatureUrl));
+    const signatureImage =
+      latestSigned?.studentSignatureUrl && !deps.db
+        ? await loadSignatureImageBytesForReceipt(
+            database,
+            effectiveOrgId,
+            latestSigned.studentSignatureUrl
+          )
+        : null;
+    const latestConfirmed = [...invPayments]
+      .reverse()
+      .find((p) => p.studentConfirmationStatus === 'CONFIRMED' || p.studentConfirmationStatus === 'AUTO_CONFIRMED');
+    const latestDisputed = invPayments.some((p) => p.studentConfirmationStatus === 'DISPUTED');
+    const verificationSummaryLine = latestDisputed
+      ? 'Verified by Owner • Mismatch flagged by Student (under review)'
+      : latestConfirmed
+        ? `Verified by Owner • ${
+            formatStudentConfirmationLabel(
+              latestConfirmed.studentConfirmationStatus,
+              latestConfirmed.studentConfirmationMethod
+            ).label
+          }${latestConfirmed.studentConfirmedAt ? ` (${formatDateIN(latestConfirmed.studentConfirmedAt)})` : ''}`
+        : 'Verified by Owner • Pending Student Confirmation';
+
     const baseAppUrl = (process.env.APP_URL || '').replace(/\/$/, '');
     const pdfBytes = await generateReceiptPdfBytes({
       organizationName: org?.name || 'PGMantra Residence',
@@ -1593,7 +1834,13 @@ router.get('/invoices/:id/receipt.pdf', authenticate, requireRole('TENANT'), asy
         method: p.method,
         reference: p.reference,
         amount: p.amount,
+        confirmationStamp: formatStudentConfirmationLabel(
+          p.studentConfirmationStatus,
+          p.studentConfirmationMethod
+        ).label,
       })),
+      signatureImage,
+      verificationSummaryLine,
       verificationUrl: baseAppUrl ? `${baseAppUrl}/tenant` : undefined,
     });
 

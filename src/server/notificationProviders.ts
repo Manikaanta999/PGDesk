@@ -102,6 +102,26 @@ export function createNotificationProviders(
       const nType = (input.notificationType || 'RENT_REMINDER').trim().toUpperCase();
       if (nType === 'PAYMENT_RECEIPT' || nType === 'PAYMENT_CONFIRMATION') {
         const p = input.payloadJson ?? {};
+        const noticeKind = typeof p.noticeKind === 'string' ? p.noticeKind.toUpperCase() : '';
+        if (noticeKind === 'REJECTED' || noticeKind === 'REVERSED' || noticeKind === 'DISPUTED') {
+          const alertTemplateKey = process.env.WHATSAPP_TEMPLATE_PAYMENT_ALERT?.trim();
+          if (!alertTemplateKey) {
+            return {
+              kind: 'unavailable',
+              channel: 'none',
+              skipped: true,
+              reason: `WhatsApp alert template not configured for payment ${noticeKind.toLowerCase()} notices.`,
+            };
+          }
+          return sendWhatsApp({
+            type: 'COMPLAINT_STATUS',
+            ...(input.organizationId !== undefined ? { organizationId: input.organizationId } : {}),
+            recipient: input.recipient,
+            propertyName: input.propertyName,
+            complaintTitle: String(p.subject ?? `Payment ${noticeKind.toLowerCase()} (${input.invoiceNumber})`),
+            status: String(p.reason ?? noticeKind),
+          });
+        }
         const amountPaid = Number(p.amountPaid ?? input.amountDue ?? 0);
         const totalRent = typeof p.totalRent === 'number' ? p.totalRent : undefined;
         const previouslyPaid = typeof p.previouslyPaid === 'number' ? p.previouslyPaid : undefined;

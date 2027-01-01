@@ -5,6 +5,7 @@ export const MAX_UPLOAD_BYTES = MAX_FILE_BYTES;
 export const FILE_CATEGORIES = [
   'KYC_DOCUMENT',
   'PAYMENT_PROOF',
+  'PAYMENT_SIGNATURE',
   'PAYMENT_QR',
   'COMPLAINT_PHOTO',
   'PROPERTY_IMAGE',
@@ -65,6 +66,7 @@ export const EXTENSION_TO_MIME: Record<string, string> = {
 export const CATEGORY_TO_FOLDER: Record<FileCategory, UploadFolder> = {
   KYC_DOCUMENT: 'id-docs',
   PAYMENT_PROOF: 'receipts',
+  PAYMENT_SIGNATURE: 'receipts',
   PAYMENT_QR: 'receipts',
   COMPLAINT_PHOTO: 'complaints',
   PROPERTY_IMAGE: 'properties',
@@ -103,6 +105,13 @@ export const FILE_CATEGORY_POLICIES: Record<FileCategory, FileCategoryPolicy> = 
     accept: '.jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp',
     isPrivate: true,
     helperLabel: 'JPG, PNG, or WebP up to 5 MB',
+  },
+  PAYMENT_SIGNATURE: {
+    maxBytes: MAX_FILE_BYTES,
+    allowedMimeTypes: IMAGE_MIME_TYPES,
+    accept: '.png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp',
+    isPrivate: true,
+    helperLabel: 'PNG/JPG signature image up to 5 MB',
   },
   PAYMENT_QR: {
     maxBytes: MAX_FILE_BYTES,

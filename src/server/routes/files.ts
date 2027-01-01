@@ -516,7 +516,9 @@ export async function defaultFindLinkedAccessRecords(
   }
 
   const includePaymentLinks =
-    params.includeNonPrivateLinks || params.file.category === 'PAYMENT_PROOF';
+    params.includeNonPrivateLinks ||
+    params.file.category === 'PAYMENT_PROOF' ||
+    params.file.category === 'PAYMENT_SIGNATURE';
   if (!includePaymentLinks) {
     return linkedRecords;
   }
@@ -545,7 +547,7 @@ export async function defaultFindLinkedAccessRecords(
     .where(
       and(
         eq(schema.payments.organizationId, params.organizationId),
-        eq(schema.payments.screenshotUrl, fileUrl)
+        or(eq(schema.payments.screenshotUrl, fileUrl), eq(schema.payments.studentSignatureUrl, fileUrl))
       )
     );
 
@@ -656,9 +658,20 @@ export async function findReferencedFileIds(
         )
       ),
     executor
-      .select({ screenshotUrl: schema.payments.screenshotUrl })
+      .select({
+        screenshotUrl: schema.payments.screenshotUrl,
+        studentSignatureUrl: schema.payments.studentSignatureUrl,
+      })
       .from(schema.payments)
-      .where(and(eq(schema.payments.organizationId, organizationId), isNotNull(schema.payments.screenshotUrl))),
+      .where(
+        and(
+          eq(schema.payments.organizationId, organizationId),
+          or(
+            isNotNull(schema.payments.screenshotUrl),
+            isNotNull(schema.payments.studentSignatureUrl)
+          )
+        )
+      ),
     executor
       .select({ photoUrl: schema.complaints.photoUrl })
       .from(schema.complaints)
@@ -686,7 +699,10 @@ export async function findReferencedFileIds(
     recordRef(row.photoUrl);
     recordRef(row.idDocumentUrl);
   }
-  for (const row of paymentRows) recordRef(row.screenshotUrl);
+  for (const row of paymentRows) {
+    recordRef(row.screenshotUrl);
+    recordRef(row.studentSignatureUrl);
+  }
   for (const row of complaintRows) recordRef(row.photoUrl);
 
   return referenced;

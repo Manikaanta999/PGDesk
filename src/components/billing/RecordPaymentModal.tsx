@@ -2,11 +2,13 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, Copy, MessageSquare, QrCode, X } from 'lucide-react';
 import { AccessibleModal } from '../ui/AccessibleModal';
 import { AuthorizedImage } from '../ui/AuthorizedImage';
+import { FileUploadField, type FileUploadFieldHandle } from '../ui/FileUploadField';
 import { Select } from '../ui/Select';
 import { UpiQrCode } from './UpiQrCode';
 import { apiFetch } from '../../lib/api';
 import { planFifoPaymentAllocations, type FifoAllocationLine } from '../../lib/billing';
 import { formatINR, formatRoomBedText, formatTitleCase } from '../../lib/format';
+import { buildUpiShortRemark } from '../../lib/paymentConfirmation';
 import {
   buildUpiPaymentUri,
   type OrganizationPaymentMethod,
@@ -42,6 +44,7 @@ export interface RecordPaymentSubmitPayload {
   method: PaymentMethodOption;
   reference: string;
   paidAt: string;
+  screenshotUrl?: string | null;
   notes?: string;
   idempotencyKey: string;
   sendWhatsappReceipt: boolean;
@@ -135,6 +138,9 @@ export function RecordPaymentModal({
     return ist.toISOString().slice(0, 10);
   });
   const [notes, setNotes] = useState('');
+  const [screenshotUrl, setScreenshotUrl] = useState('');
+  const [uploadingScreenshot, setUploadingScreenshot] = useState(false);
+  const screenshotRef = React.useRef<FileUploadFieldHandle | null>(null);
   const [sendWhatsappReceipt, setSendWhatsappReceipt] = useState(true);
   const [formError, setFormError] = useState<string | null>(null);
   const [orgPaymentMethods, setOrgPaymentMethods] = useState<OrganizationPaymentMethod[]>(() =>
@@ -156,6 +162,7 @@ export function RecordPaymentModal({
     setMethod('UPI');
     setReference('');
     setNotes('');
+    setScreenshotUrl('');
     setSendWhatsappReceipt(true);
     setFormError(null);
     setSubmissionKey(
@@ -212,13 +219,25 @@ export function RecordPaymentModal({
   const qrAmount = previewOrSafeAmount(amount, effectiveTarget.balanceDue);
   const dynamicQrUri = useMemo(() => {
     if (!selectedQrAccount?.upiId) return null;
+    const remark = buildUpiShortRemark({
+      roomNumber: effectiveTarget.roomNumber,
+      periodLabel: effectiveTarget.periodLabel,
+      invoiceNumber: effectiveTarget.invoiceNumber,
+    });
     return buildUpiPaymentUri({
       upiId: selectedQrAccount.upiId,
       payeeName: selectedQrAccount.payeeName || selectedQrAccount.label,
       amount: qrAmount,
-      note: `${effectiveTarget.invoiceNumber} ${effectiveTarget.tenantName}`,
+      note: `${remark} ${effectiveTarget.tenantName}`,
     });
-  }, [selectedQrAccount, qrAmount, effectiveTarget.invoiceNumber, effectiveTarget.tenantName]);
+  }, [
+    selectedQrAccount,
+    qrAmount,
+    effectiveTarget.roomNumber,
+    effectiveTarget.periodLabel,
+    effectiveTarget.invoiceNumber,
+    effectiveTarget.tenantName,
+  ]);
 
   const preview = useMemo(() => computePaymentModalPreview(effectiveTarget, amount), [effectiveTarget, amount]);
 
@@ -285,10 +304,12 @@ export function RecordPaymentModal({
       method,
       reference: reference.trim(),
       paidAt,
+      screenshotUrl: screenshotUrl || null,
       notes: notes.trim() || undefined,
       idempotencyKey: submissionKey,
       sendWhatsappReceipt,
     });
+    screenshotRef.current?.markCommitted();
   }
 
   return (
@@ -542,6 +563,20 @@ export function RecordPaymentModal({
             </div>
 
             <div>
+              <FileUploadField
+                ref={screenshotRef}
+                label="Payment Proof Photo (optional)"
+                category="PAYMENT_PROOF"
+                value={screenshotUrl || null}
+                onChange={(url) => setScreenshotUrl(url || '')}
+                onBusyChange={setUploadingScreenshot}
+                disabled={busy}
+                helperText="Optional: Attach UPI/bank screenshot or receipt photo."
+                allowRemove
+              />
+            </div>
+
+            <div>
               <label htmlFor="record-payment-notes" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                 Notes (optional)
               </label>
@@ -584,9 +619,10 @@ export function RecordPaymentModal({
               </button>
               <button
                 type="submit"
-                className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-xl bg-[#065F46] px-4 py-2 text-sm font-semibold text-white hover:bg-[#064E3B] sm:flex-none"
+                disabled={uploadingScreenshot}
+                className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-xl bg-[#065F46] px-4 py-2 text-sm font-semibold text-white hover:bg-[#064E3B] disabled:opacity-50 sm:flex-none"
               >
-                Review Payment
+                {uploadingScreenshot ? 'Uploading proof…' : 'Review Payment'}
               </button>
             </div>
           </form>

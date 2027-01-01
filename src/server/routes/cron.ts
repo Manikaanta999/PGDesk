@@ -9,6 +9,7 @@ import { enqueueRentReminders, processNotificationOutbox } from '../notification
 import { expireOrganizationTrials, reconcileExpiredPastDueOrganizations, sendUpcomingSubscriptionRenewalReminders } from '../subscriptions.ts';
 import { cleanupExpiredUploads, type CleanupExpiredUploadsResult } from './files.ts';
 import { recordAuditTx } from '../audit.ts';
+import { autoConfirmExpiredPendingPayments } from '../paymentConfirmation.ts';
 import { logServerError } from '../safeLogger.ts';
 
 export interface CronRouterDeps {
@@ -21,6 +22,7 @@ export interface CronRouterDeps {
   expireTrials?: typeof expireOrganizationTrials;
   reconcileGraceExpiry?: typeof reconcileExpiredPastDueOrganizations;
   sendRenewalReminders?: () => Promise<number>;
+  autoConfirmPayments?: () => Promise<number>;
 }
 
 function getTodayISTYMD(): { asOfDate: string; year: number; month: number } {
@@ -50,6 +52,8 @@ export function createCronRouter(deps: CronRouterDeps = {}): Router {
     (deps.expireTrials || deps.reconcileGraceExpiry
       ? async () => 0
       : () => sendUpcomingSubscriptionRenewalReminders());
+  const autoConfirmPayments =
+    deps.autoConfirmPayments ?? (() => autoConfirmExpiredPendingPayments());
 
   router.post('/expire-invitations', async (req, res) => {
     try {
@@ -115,6 +119,19 @@ export function createCronRouter(deps: CronRouterDeps = {}): Router {
     } catch (err) {
       logServerError('cron.reconcile_subscriptions_failed', err, { req, res });
       return res.status(500).json({ error: 'Subscription reconciliation failed' });
+    }
+  });
+
+  router.post('/auto-confirm-payments', async (req, res) => {
+    try {
+      if (!verifySecret(req.headers.authorization)) {
+        return res.status(401).json({ error: 'Unauthorized cron invocation' });
+      }
+      const autoConfirmedCount = await autoConfirmPayments();
+      return res.json({ ok: true, autoConfirmedCount });
+    } catch (err) {
+      logServerError('cron.auto_confirm_payments_failed', err, { req, res });
+      return res.status(500).json({ error: 'Auto-confirm sweep failed' });
     }
   });
 
@@ -186,6 +203,7 @@ export function createCronRouter(deps: CronRouterDeps = {}): Router {
       const trialsExpired = await expireTrials();
       const gracePeriodsReconciled = await reconcileGraceExpiry();
       const renewalRemindersQueued = await sendRenewalReminders();
+      const autoConfirmedPayments = await autoConfirmPayments();
       const uploadCleanup = await cleanupUploads();
 
       return res.json({
@@ -200,6 +218,7 @@ export function createCronRouter(deps: CronRouterDeps = {}): Router {
         trialsExpired,
         gracePeriodsReconciled,
         renewalRemindersQueued,
+        autoConfirmedPayments,
         uploadsCleaned: uploadCleanup.cleanedCount,
         uploadCleanup: {
           cleanedCount: uploadCleanup.cleanedCount,
