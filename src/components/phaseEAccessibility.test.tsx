@@ -2143,6 +2143,149 @@ test('OverviewPage renders Header Bell + Badge, 1-line alert strip (<=2 pills), 
   }
 });
 
+test('OverviewPage renders safely without [0] or .map() crashes on empty, missing-field, and flat residentDueSplits payloads', async () => {
+  const { OverviewPage } = await import('../pages/dashboard/OverviewPage.tsx');
+  const originalFetch = globalThis.fetch;
+
+  const scenarios: Array<{ label: string; payload: Record<string, unknown>; expectedText: string }> = [
+    {
+      label: 'Empty with missing optional arrays',
+      payload: {
+        periodLabel: 'Jan 2027',
+        kpis: {
+          occupancyPct: 0,
+          totalBeds: 0,
+          occupiedBeds: 0,
+          vacantBeds: 0,
+          totalStudents: 0,
+          collectedThisMonth: 0,
+          pendingThisMonth: 0,
+          openComplaints: 0,
+          newLeads: 0,
+          pendingUpiApprovals: 0,
+        },
+        overdueTenants: [],
+      },
+      expectedText: 'Add hostel photos',
+    },
+    {
+      label: 'Flat residentDueSplits missing openInvoices and dueBreakdown',
+      payload: {
+        periodLabel: 'Jan 2027',
+        kpis: {
+          occupancyPct: 50,
+          totalBeds: 10,
+          occupiedBeds: 5,
+          vacantBeds: 5,
+          totalStudents: 5,
+          collectedThisMonth: 0,
+          pendingThisMonth: 9000,
+          currentMonthPending: 6000,
+          pastArrearsPending: 3000,
+          openComplaints: 0,
+          newLeads: 0,
+          pendingUpiApprovals: 0,
+        },
+        revenueSeries: [],
+        overdueTenants: [],
+        unpaidInvoices: [
+          {
+            invoiceId: 101,
+            invoiceNumber: 'INV-101',
+            tenantId: 44,
+            tenantName: 'Kiran Kumar',
+            propertyName: 'Sri Sai PG',
+            roomNumber: '101',
+            bedLabel: 'B1',
+            periodLabel: 'Jan 2027',
+            amount: 6000,
+            paidAmount: 0,
+            balanceDue: 6000,
+            dueDate: '2027-01-05',
+            status: 'PENDING',
+            tenantPhone: '9876543210',
+          },
+        ],
+        residentDueSplits: [
+          {
+            tenantId: 44,
+            tenantName: 'Kiran Kumar',
+            roomNumber: '101',
+            bedLabel: 'B1',
+            propertyName: 'Sri Sai PG',
+            currentMonthYm: '2027-01',
+            currentMonthLabel: 'Jan 2027',
+            currentMonthDue: 6000,
+            currentMonthStatus: 'PENDING',
+            currentMonthDueDate: '2027-01-05',
+            currentMonthInvoiceId: 101,
+            pastMonthsDue: 3000,
+            pastMonthsCount: 1,
+            pastDuesBreakdown: [],
+            totalDue: 9000,
+            // Deliberately omitting openInvoices & nested dueBreakdown
+          },
+        ],
+        upcomingMoveOuts: [],
+        properties: [{ id: 1, name: 'Sri Sai PG' }],
+      },
+      expectedText: 'Kiran Kumar',
+    },
+  ];
+
+  try {
+    for (const scenario of scenarios) {
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/dashboard')) {
+          return new Response(JSON.stringify(scenario.payload), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({ notifications: [], paymentMethods: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }) as typeof fetch;
+
+      await withMountedDom(async ({ container, createTrackedRoot, clickEl, doc }) => {
+        const root = createTrackedRoot(container);
+        await act(async () => {
+          root.render(
+            <MemoryRouter initialEntries={['/dashboard']}>
+              <ToastProvider>
+                <LanguageProvider>
+                  <AuthContext.Provider value={makeAuthValue('OWNER')}>
+                    <OverviewPage />
+                  </AuthContext.Provider>
+                </LanguageProvider>
+              </ToastProvider>
+            </MemoryRouter>
+          );
+          await new Promise((r) => setTimeout(r, 25));
+        });
+
+        assert.ok(
+          container.textContent.includes(scenario.expectedText),
+          `${scenario.label} renders cleanly without throwing`
+        );
+
+        const payBtn = container
+          .getElementsByTagName('button')
+          .find((b) => b.textContent.trim() === 'Pay');
+        if (payBtn) {
+          await clickEl(payBtn);
+          const modal = doc.body.querySelector('[aria-label="Record Payment"]');
+          assert.ok(modal, `${scenario.label}: Pay button opens RecordPaymentModal cleanly`);
+        }
+      });
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('TenantsPage Onboard New Tenant (?new=1) renders responsive mobile sheet, step progressbar, single-column inputs, and sticky footer', async () => {
   const { TenantsPage } = await import('../pages/dashboard/TenantsPage.tsx');
   const originalFetch = globalThis.fetch;

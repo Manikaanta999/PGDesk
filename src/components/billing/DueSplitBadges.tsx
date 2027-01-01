@@ -47,8 +47,9 @@ export function DueSplitBadges({
     );
   }
 
-  const shortMonth = dueBreakdown.currentMonthLabel.split(' ')[0] || dueBreakdown.currentMonthLabel;
-  const hasPast = dueBreakdown.pastMonthsDue > 0 || dueBreakdown.pastMonthsCount > 0;
+  const shortMonth = String(dueBreakdown.currentMonthLabel || '').split(' ')[0] || dueBreakdown.currentMonthLabel || 'Current';
+  const pastDuesList = Array.isArray(dueBreakdown.pastDuesBreakdown) ? dueBreakdown.pastDuesBreakdown : [];
+  const hasPast = (dueBreakdown.pastMonthsDue ?? 0) > 0 || (dueBreakdown.pastMonthsCount ?? 0) > 0 || pastDuesList.length > 0;
 
   let currentBadgeClass =
     'border-slate-200 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-300';
@@ -146,7 +147,7 @@ export function DueSplitBadges({
             </span>
           </div>
           <ul className="space-y-1.5">
-            {dueBreakdown.pastDuesBreakdown.map((item) => (
+            {pastDuesList.map((item) => (
               <li
                 key={item.invoiceId}
                 className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white/80 px-2.5 py-1.5 dark:bg-slate-900/80"

@@ -183,8 +183,18 @@ interface DashboardResponse {
     bedLabel?: string;
     propertyName?: string;
     tenantPhone?: string | null;
-    dueBreakdown: ResidentDueBreakdown;
-    openInvoices: Array<{
+    totalDue?: number;
+    currentMonthYm?: string;
+    currentMonthLabel?: string;
+    currentMonthDue?: number;
+    currentMonthStatus?: ResidentDueBreakdown['currentMonthStatus'];
+    currentMonthDueDate?: string | null;
+    currentMonthInvoiceId?: number | null;
+    pastMonthsDue?: number;
+    pastMonthsCount?: number;
+    pastDuesBreakdown?: ResidentDueBreakdown['pastDuesBreakdown'];
+    dueBreakdown?: ResidentDueBreakdown | null;
+    openInvoices?: Array<{
       invoiceId: number;
       invoiceNumber: string;
       periodLabel: string;
@@ -199,7 +209,7 @@ interface DashboardResponse {
     }>;
   }>;
   overdueTotalCount?: number;
-  upcomingMoveOuts: Array<{
+  upcomingMoveOuts?: Array<{
     id: number;
     name: string;
     phone: string | null;
@@ -211,14 +221,14 @@ interface DashboardResponse {
     securityDeposit: number;
   }>;
   needsAttention?: {
-    overdueInvoices: OverdueTenantItem[];
-    partialInvoices: OverdueTenantItem[];
+    overdueInvoices?: OverdueTenantItem[];
+    partialInvoices?: OverdueTenantItem[];
     pendingInvoices?: OverdueTenantItem[];
-    unresolvedComplaints: UnresolvedComplaintItem[];
-    newEnquiries: NewEnquiryItem[];
-    maintenanceBeds: MaintenanceBedItem[];
+    unresolvedComplaints?: UnresolvedComplaintItem[];
+    newEnquiries?: NewEnquiryItem[];
+    maintenanceBeds?: MaintenanceBedItem[];
   };
-  properties: Array<{
+  properties?: Array<{
     id: number;
     name: string;
     isPublic?: boolean;
@@ -227,6 +237,57 @@ interface DashboardResponse {
     longitude?: number | null;
     automationEnabled?: boolean;
   }>;
+}
+
+type ResidentDueSplitRow = NonNullable<DashboardResponse['residentDueSplits']>[number];
+
+function resolveResidentDueBreakdown(row: ResidentDueSplitRow): ResidentDueBreakdown | null {
+  if (row?.dueBreakdown && typeof row.dueBreakdown.totalDue === 'number') {
+    return {
+      ...row.dueBreakdown,
+      pastDuesBreakdown: Array.isArray(row.dueBreakdown.pastDuesBreakdown)
+        ? row.dueBreakdown.pastDuesBreakdown
+        : [],
+    };
+  }
+  if (typeof row?.totalDue === 'number' && typeof row.currentMonthLabel === 'string') {
+    return {
+      currentMonthYm: row.currentMonthYm || '',
+      currentMonthLabel: row.currentMonthLabel,
+      currentMonthDue: Number(row.currentMonthDue ?? 0),
+      currentMonthStatus: row.currentMonthStatus ?? 'NO_INVOICE',
+      currentMonthDueDate: row.currentMonthDueDate ?? null,
+      currentMonthInvoiceId: row.currentMonthInvoiceId ?? null,
+      pastMonthsDue: Number(row.pastMonthsDue ?? 0),
+      pastMonthsCount: Number(row.pastMonthsCount ?? 0),
+      pastDuesBreakdown: Array.isArray(row.pastDuesBreakdown) ? row.pastDuesBreakdown : [],
+      totalDue: Number(row.totalDue ?? 0),
+    };
+  }
+  return null;
+}
+
+function resolveResidentOpenInvoices(
+  row: ResidentDueSplitRow,
+  unpaidList: ReadonlyArray<OverdueTenantItem>
+) {
+  if (Array.isArray(row?.openInvoices) && row.openInvoices.length > 0) {
+    return row.openInvoices;
+  }
+  return (unpaidList ?? [])
+    .filter((u) => u.tenantId === row.tenantId && u.balanceDue > 0)
+    .map((u) => ({
+      invoiceId: u.invoiceId,
+      invoiceNumber: u.invoiceNumber,
+      periodLabel: u.periodLabel,
+      periodYear: 0,
+      periodMonth: 0,
+      totalAmount: u.amount ?? u.balanceDue,
+      paidAmount: u.paidAmount ?? Math.max(0, (u.amount ?? u.balanceDue) - u.balanceDue),
+      balanceDue: u.balanceDue,
+      dueDate: u.dueDate,
+      status: u.status,
+    }));
 }
 
 function formatOverviewPeriod(periodLabel?: string): string {
@@ -469,22 +530,26 @@ export function OverviewPage() {
 
   const allTasksClear =
     totalAttentionItems === 0 &&
-    data?.upcomingMoveOuts.length === 0 &&
-    data?.kpis.pendingUpiApprovals === 0;
+    (data?.upcomingMoveOuts?.length ?? 0) === 0 &&
+    (data?.kpis?.pendingUpiApprovals ?? 0) === 0;
 
   const overviewPeriod = formatOverviewPeriod(
     data?.financialSummary?.periodLabel || data?.periodLabel
   );
 
-  const monthlyIncome = data?.financialSummary?.monthlyIncome ?? data?.kpis.collectedThisMonth ?? 0;
+  const monthlyIncome = data?.financialSummary?.monthlyIncome ?? data?.kpis?.collectedThisMonth ?? 0;
   const monthlyExpenses = data?.financialSummary?.monthlyExpenses ?? 0;
   const netProfit = data?.financialSummary?.netProfit ?? monthlyIncome - monthlyExpenses;
-  const sixMonthCollected = data?.revenueSeries.reduce((total, month) => total + month.collected, 0) ?? 0;
+  const safeRevenueSeries = Array.isArray(data?.revenueSeries) ? data.revenueSeries : [];
+  const safeProperties = Array.isArray(data?.properties) ? data.properties : [];
+  const safeUpcomingMoveOuts = Array.isArray(data?.upcomingMoveOuts) ? data.upcomingMoveOuts : [];
+  const safeResidentDueSplits = Array.isArray(data?.residentDueSplits) ? data.residentDueSplits : [];
+  const sixMonthCollected = safeRevenueSeries.reduce((total, month) => total + (month?.collected ?? 0), 0);
   const isOwnerPilotTester = user?.role === 'OWNER' && isPilotOrganization(organization);
-  const studentsCount = data ? (data.kpis.totalStudents ?? data.kpis.occupiedBeds) : 0;
+  const studentsCount = data ? (data.kpis?.totalStudents ?? data.kpis?.occupiedBeds ?? 0) : 0;
   const hasZeroStudents = Boolean(data && studentsCount === 0);
   const primaryProperty =
-    data?.properties.find((p) => String(p.id) === selectedPropertyId) ?? data?.properties[0];
+    safeProperties.find((p) => String(p.id) === selectedPropertyId) ?? safeProperties[0];
   const listingReadiness = summarizeListingReadiness(primaryProperty);
 
   const unreadInboxAlerts = inboxAlerts.filter((row) => row.status === 'UNREAD');
@@ -492,8 +557,8 @@ export function OverviewPage() {
   const totalNotificationCount =
     unreadInboxAlerts.length +
     totalAttentionItems +
-    (data?.kpis.pendingUpiApprovals ?? 0) +
-    (data?.upcomingMoveOuts.length ?? 0);
+    (data?.kpis?.pendingUpiApprovals ?? 0) +
+    safeUpcomingMoveOuts.length;
 
   const assistantResponse =
     data && activeAssistantPrompt
@@ -529,7 +594,7 @@ export function OverviewPage() {
         unresolvedComplaints,
         newEnquiries,
         maintenanceBeds,
-        upcomingMoveOuts: data.upcomingMoveOuts ?? [],
+        upcomingMoveOuts: safeUpcomingMoveOuts,
         inboxAlerts,
         acknowledgedIds: acknowledgedAlertIds,
       })
@@ -539,7 +604,7 @@ export function OverviewPage() {
   const alertStripPills = selectAlertStripPills(notificationItems, 2);
   const dockBadges = data
     ? computeDockBadges({
-        upcomingMoveOutsCount: data.upcomingMoveOuts.length,
+        upcomingMoveOutsCount: safeUpcomingMoveOuts.length,
         unpaidInvoicesCount: actionableRentInvoices.length,
         pendingUpiApprovals: data.kpis.pendingUpiApprovals ?? 0,
         openComplaints: data.kpis.openComplaints ?? 0,
@@ -624,7 +689,7 @@ export function OverviewPage() {
       className="min-h-[40px] w-auto max-w-[220px] rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 focus:border-emerald-500 focus:outline-none sm:min-h-[38px] dark:border-slate-700/80 dark:bg-[#0B1220] dark:text-slate-100"
     >
       <option value="">All Hostels</option>
-      {data?.properties.map((p) => (
+      {safeProperties.map((p) => (
         <option key={p.id} value={p.id}>
           {p.name}
         </option>
@@ -918,10 +983,16 @@ export function OverviewPage() {
               )}
 
               {/* Resident Dual-Badge Split (when provided) or Individual Bills */}
-              {(data.residentDueSplits?.length ?? 0) > 0
-                ? data.residentDueSplits!.slice(0, 5).map((resItem) => {
-                    const firstInv = resItem.openInvoices[0];
-                    const matchingUnpaid = unpaidList.find((u) => u.invoiceId === firstInv?.invoiceId);
+              {safeResidentDueSplits.length > 0
+                ? safeResidentDueSplits.slice(0, 5).map((resItem) => {
+                    const openInvoices = resolveResidentOpenInvoices(resItem, unpaidList);
+                    const firstInv = openInvoices[0];
+                    const dueBreakdown = resolveResidentDueBreakdown(resItem);
+                    const matchingUnpaid = firstInv
+                      ? unpaidList.find((u) => u.invoiceId === firstInv.invoiceId)
+                      : unpaidList.find((u) => u.tenantId === resItem.tenantId);
+                    const displayTotalDue =
+                      dueBreakdown?.totalDue ?? resItem.totalDue ?? matchingUnpaid?.balanceDue ?? 0;
                     return (
                       <div key={`alert-res-${resItem.tenantId}`} className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
                         <div className="min-w-0 flex-1 space-y-1">
@@ -930,15 +1001,20 @@ export function OverviewPage() {
                               {formatTitleCase(resItem.tenantName)}
                             </span>
                             <span className="shrink-0 font-mono text-xs font-bold text-rose-700 dark:text-rose-300">
-                              {formatINR(resItem.dueBreakdown.totalDue)}
+                              {formatINR(displayTotalDue)}
                             </span>
                           </div>
                           <DueSplitBadges
-                            dueBreakdown={resItem.dueBreakdown}
+                            dueBreakdown={dueBreakdown}
+                            fallbackTotalDue={displayTotalDue}
                             compact
                             onRecordPayment={(invId) => {
+                              const byId = invId
+                                ? unpaidList.find((u) => u.invoiceId === invId) ??
+                                  openInvoices.find((oi) => oi.invoiceId === invId)
+                                : undefined;
                               const picked =
-                                (invId ? unpaidList.find((u) => u.invoiceId === invId) : undefined) ??
+                                (byId && 'amount' in byId ? byId : undefined) ??
                                 matchingUnpaid ??
                                 (firstInv
                                   ? {
@@ -962,27 +1038,29 @@ export function OverviewPage() {
                             }}
                           />
                         </div>
-                        {firstInv && (
+                        {(firstInv || matchingUnpaid) && (
                           <button
                             type="button"
                             onClick={() => {
-                              const picked = matchingUnpaid ?? {
-                                invoiceId: firstInv.invoiceId,
-                                tenantId: resItem.tenantId,
-                                invoiceNumber: firstInv.invoiceNumber,
-                                tenantName: resItem.tenantName,
-                                roomNumber: resItem.roomNumber,
-                                bedLabel: resItem.bedLabel,
-                                propertyName: resItem.propertyName || '',
-                                periodLabel: firstInv.periodLabel,
-                                amount: firstInv.totalAmount,
-                                paidAmount: firstInv.paidAmount,
-                                balanceDue: firstInv.balanceDue,
-                                dueDate: firstInv.dueDate,
-                                status: firstInv.status,
-                                tenantPhone: resItem.tenantPhone ?? null,
-                              };
-                              openRecordPay(picked);
+                              const picked = matchingUnpaid ?? (firstInv
+                                ? {
+                                    invoiceId: firstInv.invoiceId,
+                                    tenantId: resItem.tenantId,
+                                    invoiceNumber: firstInv.invoiceNumber,
+                                    tenantName: resItem.tenantName,
+                                    roomNumber: resItem.roomNumber,
+                                    bedLabel: resItem.bedLabel,
+                                    propertyName: resItem.propertyName || '',
+                                    periodLabel: firstInv.periodLabel,
+                                    amount: firstInv.totalAmount,
+                                    paidAmount: firstInv.paidAmount,
+                                    balanceDue: firstInv.balanceDue,
+                                    dueDate: firstInv.dueDate,
+                                    status: firstInv.status,
+                                    tenantPhone: resItem.tenantPhone ?? null,
+                                  }
+                                : undefined);
+                              if (picked) openRecordPay(picked);
                             }}
                             className="pg-btn-primary min-h-[40px] shrink-0 px-3 text-xs sm:min-h-[36px] sm:px-2.5"
                           >
@@ -1129,7 +1207,7 @@ export function OverviewPage() {
               ))}
 
               {/* Move-outs */}
-              {data.upcomingMoveOuts.slice(0, 1).map((m) => (
+              {safeUpcomingMoveOuts.slice(0, 1).map((m) => (
                 <div key={`alert-exit-${m.id}`} className="flex items-center justify-between gap-2 px-3.5 py-2.5">
                   <div className="flex min-w-0 items-center gap-2.5">
                     <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-slate-500/15 text-slate-700 dark:text-slate-300">
@@ -1276,7 +1354,7 @@ export function OverviewPage() {
             {sixMonthCollected > 0 && (
               <div className="mt-4 hidden h-56 w-full min-w-0 sm:block">
                 <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={data.revenueSeries} margin={{ top: 8, right: 12, left: 4, bottom: 8 }}>
+                  <BarChart data={safeRevenueSeries} margin={{ top: 8, right: 12, left: 4, bottom: 8 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
                     <XAxis dataKey="label" tick={{ fontSize: 12, fill: '#64748b' }} tickMargin={8} />
                     <YAxis
@@ -1847,12 +1925,19 @@ export function OverviewPage() {
         </AccessibleModal>
       )}
       {payModalOpen && payTarget && !billPickerOpen && (() => {
-        const matchingSplit = data?.residentDueSplits?.find((s) =>
-          s.openInvoices.some((oi) => oi.invoiceId === payTarget.invoiceId)
+        const matchingSplit = safeResidentDueSplits.find(
+          (s) =>
+            s.tenantId === payTarget.tenantId ||
+            (Array.isArray(s.openInvoices) && s.openInvoices.some((oi) => oi.invoiceId === payTarget.invoiceId))
         );
+        const resolvedOpen = matchingSplit
+          ? resolveResidentOpenInvoices(matchingSplit, unpaidList).filter(
+              (oi) => oi.periodYear > 0 && oi.periodMonth > 0
+            )
+          : [];
         const fifoTargets: RecordPaymentTarget[] | undefined =
-          matchingSplit && matchingSplit.openInvoices.length > 1
-            ? matchingSplit.openInvoices.map((oi) => ({
+          matchingSplit && resolvedOpen.length > 1
+            ? resolvedOpen.map((oi) => ({
                 invoiceId: oi.invoiceId,
                 tenantId: matchingSplit.tenantId,
                 invoiceNumber: oi.invoiceNumber,

@@ -306,7 +306,7 @@ export function resolvePgAssistantResponse(params: {
       };
     }
     const totalPending = unpaidItems.reduce((sum, item) => sum + item.balanceDue, 0);
-    const displayed = unpaidItems.slice(0, 5).map(
+    const displayed = (unpaidItems ?? []).slice(0, 5).map(
       (u) =>
         `${u.tenantName}${u.roomNumber ? ` (Room ${u.roomNumber})` : ''} — ₹${u.balanceDue.toLocaleString('en-IN')} (${u.periodLabel})`
     );
@@ -325,7 +325,7 @@ export function resolvePgAssistantResponse(params: {
   }
 
   if (promptId === 'whatsapp') {
-    const sample = unpaidItems[0];
+    const sample = unpaidItems?.[0];
     const hostel = primaryPropertyName || 'our hostel';
     const upiLine = upiId ? ` via UPI (${upiId})` : ' via UPI / Cash';
     const draftText = sample

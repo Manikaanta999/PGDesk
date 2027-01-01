@@ -427,6 +427,22 @@ export function createDashboardRouter(deps: DashboardRouterDeps = {}) {
         const p = t ? propMap.get(t.propertyId) : undefined;
         const bed = t?.bedId ? bedMap.get(t.bedId) : undefined;
         const room = bed ? roomMap.get(bed.roomId) : undefined;
+        const tenantOpenInvoices = list
+          .filter((inv) => inv.balanceDue > 0)
+          .sort((a, b) => a.periodYear - b.periodYear || a.periodMonth - b.periodMonth || a.id - b.id)
+          .map((inv) => ({
+            invoiceId: inv.id,
+            invoiceNumber: inv.invoiceNumber,
+            periodLabel: inv.periodLabel || formatMonthYear(inv.periodMonth, inv.periodYear),
+            periodYear: inv.periodYear,
+            periodMonth: inv.periodMonth,
+            totalAmount: inv.amount,
+            paidAmount: inv.paidAmount,
+            balanceDue: inv.balanceDue,
+            dueDate: inv.dueDate,
+            status: inv.status,
+            source: inv.source ?? 'NORMAL',
+          }));
         return {
           tenantId,
           tenantName: t?.name || 'Resident',
@@ -436,6 +452,8 @@ export function createDashboardRouter(deps: DashboardRouterDeps = {}) {
           roomNumber: room?.roomNumber || '',
           bedLabel: bed?.bedLabel || '',
           ...split,
+          dueBreakdown: split,
+          openInvoices: tenantOpenInvoices,
         };
       })
       .filter((x): x is NonNullable<typeof x> => x !== null)
