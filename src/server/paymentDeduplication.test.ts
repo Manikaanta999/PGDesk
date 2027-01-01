@@ -474,3 +474,124 @@ test('billing recordPayment and reviewPayment enforce org-wide UTR/screenshot de
     await closeServer(server);
   }
 });
+
+test('tenantPortal POST /payments rejects re-uploaded duplicate screenshot bytes (SHA-256) and formatted duplicate UTRs across students', async () => {
+  const sharedSha256 = 'a'.repeat(64);
+  const { db } = createFakeBillingDb({
+    tenants: [{ id: 12, organizationId: 1, propertyId: 1, userId: 102, status: 'ACTIVE', deletedAt: null }],
+    invoices: [{ id: 205, organizationId: 1, propertyId: 1, tenantId: 12, amount: 8000, paidAmount: 0, dueDate: '2026-12-10' }],
+    uploadedFiles: [
+      { id: 701, organizationId: 1, ownerUserId: 102, isPrivate: true, status: 'READY', tenantId: null, contentSha256: sharedSha256 },
+      { id: 702, organizationId: 1, ownerUserId: 102, isPrivate: true, status: 'READY', tenantId: null, contentSha256: 'b'.repeat(64) },
+    ],
+    payments: [
+      {
+        id: 88,
+        organizationId: 1,
+        invoiceId: 199,
+        tenantId: 99,
+        amount: 6000,
+        source: 'NORMAL',
+        method: 'UPI',
+        reference: '412388990112',
+        screenshotUrl: '/api/files/501',
+        approvalStatus: 'PENDING_APPROVAL',
+        paidAt: '2026-12-01',
+        idempotencyKey: 'student-a-1',
+        createdAt: new Date(),
+        // @ts-expect-error extra column populated on real DB rows
+        screenshotSha256: sharedSha256,
+      },
+    ],
+  });
+
+  const app = express();
+  app.use(express.json());
+  app.use(
+    '/api/tenant',
+    createTenantPortalRouter({
+      db: db as never,
+      authenticate: (req, _res, next) => {
+        (req as AuthRequest).user = {
+          id: 102,
+          organizationId: 1,
+          role: 'TENANT',
+          assignedPropertyIds: [1],
+          name: 'Student Two',
+          email: 'student2@example.com',
+          phone: null,
+          tokenVersion: 1,
+        };
+        next();
+      },
+    })
+  );
+
+  const { server, baseUrl } = await startServer(app);
+  try {
+    // 1. Different fileId (/api/files/701) with same underlying image SHA-256 -> rejected 409!
+    const dupBytesRes = await fetch(`${baseUrl}/api/tenant/payments`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        invoiceId: 205,
+        amount: 5000,
+        reference: '998877665544',
+        screenshotUrl: '/api/files/701',
+        idempotencyKey: 'dup-sha-1',
+      }),
+    });
+    assert.equal(dupBytesRes.status, 409);
+    const dupBytesBody = (await dupBytesRes.json()) as { error?: string; code?: string };
+    assert.equal(dupBytesBody.code, 'DUPLICATE_PAYMENT_SCREENSHOT');
+    assert.match(dupBytesBody.error ?? '', /screenshot/i);
+
+    // 2. Hyphen/space formatted UTR matching existing 412388990112 -> rejected 409!
+    const formattedUtrDupRes = await fetch(`${baseUrl}/api/tenant/payments`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        invoiceId: 205,
+        amount: 5000,
+        reference: '4123-8899-0112',
+        screenshotUrl: '/api/files/702',
+        idempotencyKey: 'dup-formatted-utr',
+      }),
+    });
+    assert.equal(formattedUtrDupRes.status, 409);
+    const formattedUtrBody = (await formattedUtrDupRes.json()) as { code?: string };
+    assert.equal(formattedUtrBody.code, 'DUPLICATE_PAYMENT_REFERENCE');
+
+    // 3. Bogus dummy UTR patterns -> rejected 400!
+    for (const fakeUtr of ['000000000000', '111111111111', 'AAAAAA', 'DUMMYUTR']) {
+      const fakeRes = await fetch(`${baseUrl}/api/tenant/payments`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          invoiceId: 205,
+          amount: 5000,
+          reference: fakeUtr,
+          screenshotUrl: '/api/files/702',
+          idempotencyKey: `fake-${fakeUtr}`,
+        }),
+      });
+      assert.equal(fakeRes.status, 400, `Dummy UTR ${fakeUtr} should be rejected`);
+    }
+
+    // 4. Unique valid UTR + unique screenshot hash -> accepted 201!
+    const validRes = await fetch(`${baseUrl}/api/tenant/payments`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        invoiceId: 205,
+        amount: 5000,
+        reference: '631198442019',
+        screenshotUrl: '/api/files/702',
+        idempotencyKey: 'valid-unique-1',
+      }),
+    });
+    assert.equal(validRes.status, 201);
+  } finally {
+    await closeServer(server);
+  }
+});

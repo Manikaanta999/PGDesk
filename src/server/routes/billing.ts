@@ -20,7 +20,14 @@ import {
 } from '../../middleware/auth.ts';
 import { hasConsistentPaymentRelations, resolvePropertyFilter } from './authorization.ts';
 import { logAudit, recordAuditTx } from '../audit.ts';
-import { findOrgPaymentConflict, normalizePaymentReference, normalizePaymentScreenshotRef } from '../paymentDeduplication.ts';
+import {
+  canonicalizeUtrReference,
+  findOrgPaymentConflict,
+  normalizePaymentReference,
+  normalizePaymentScreenshotRef,
+  normalizePaymentScreenshotSha256,
+  resolveUploadedScreenshotSha256,
+} from '../paymentDeduplication.ts';
 import {
   acquireAdvisoryLockIfSupported,
   buildConflictPayload,
@@ -549,7 +556,7 @@ export function createRecordPaymentHandler(deps: BillingPaymentMutationDeps = {}
           );
         }
 
-        const normRef = d.method !== 'CASH' ? normalizePaymentReference(d.reference) : '';
+        const normRef = d.method !== 'CASH' ? canonicalizeUtrReference(d.reference) || normalizePaymentReference(d.reference) : '';
         if (normRef) {
           await acquireAdvisoryLockIfSupported(tx, `payref:${user.organizationId}`, normRef);
         }
@@ -1030,7 +1037,10 @@ export function createReviewPaymentHandler(deps: BillingPaymentMutationDeps = {}
         }
 
         if (decision === 'APPROVE') {
-          const normReviewRef = payment.method !== 'CASH' ? normalizePaymentReference(payment.reference) : '';
+          const normReviewRef =
+            payment.method !== 'CASH'
+              ? canonicalizeUtrReference(payment.reference) || normalizePaymentReference(payment.reference)
+              : '';
           if (normReviewRef) {
             await acquireAdvisoryLockIfSupported(tx, `payref:${user.organizationId}`, normReviewRef);
           }
@@ -1038,11 +1048,19 @@ export function createReviewPaymentHandler(deps: BillingPaymentMutationDeps = {}
           if (normReviewShot) {
             await acquireAdvisoryLockIfSupported(tx, `payshot:${user.organizationId}`, normReviewShot);
           }
+          const reviewShotSha =
+            normalizePaymentScreenshotSha256(
+              (payment as { screenshotSha256?: string | null }).screenshotSha256
+            ) ?? (await resolveUploadedScreenshotSha256(tx, user.organizationId, payment.screenshotUrl));
+          if (reviewShotSha) {
+            await acquireAdvisoryLockIfSupported(tx, `payshot-hash:${user.organizationId}`, reviewShotSha);
+          }
           const conflict = await findOrgPaymentConflict(tx, {
             organizationId: user.organizationId,
             method: payment.method,
             reference: payment.reference,
             screenshotUrl: payment.screenshotUrl,
+            screenshotSha256: reviewShotSha,
             excludePaymentId: payment.id,
             approvalStatuses: ['APPROVED'],
           });

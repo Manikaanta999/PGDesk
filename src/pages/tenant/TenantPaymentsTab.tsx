@@ -9,6 +9,7 @@ import { UpiQrCode } from '../../components/billing/UpiQrCode';
 import { useLanguage } from '../../context/LanguageContext';
 import { useToast } from '../../context/ToastContext';
 import { apiFetch, downloadAuthorizedFile } from '../../lib/api';
+import { validateUpiTransactionReference } from '../../lib/billing';
 import { createClientIdempotencyKey, type DuplicateConflictInfo, parseDuplicateConflict } from '../../lib/duplicateProtection';
 import { formatDateIN, formatINR } from '../../lib/format';
 import {
@@ -111,6 +112,15 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
     const numericAmount = Math.round(Number(upiAmount));
     if (!Number.isFinite(numericAmount) || numericAmount < 1 || numericAmount > upiInv.balanceDue) {
       showToast(`Enter an amount between ₹1 and ${formatINR(upiInv.balanceDue)}.`, 'error');
+      return;
+    }
+    const utrCheck = validateUpiTransactionReference(utrRef);
+    if (!utrCheck.valid) {
+      showToast(utrCheck.error || 'Enter a valid 12-digit UTR / UPI reference.', 'error');
+      return;
+    }
+    if (!upiScreenshotUrl.trim()) {
+      showToast('Please upload your UPI payment screenshot before submitting.', 'error');
       return;
     }
     upiInFlightRef.current = true;
@@ -846,7 +856,7 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
                 )}
 
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  After paying, enter your 12-digit UTR below so your owner can verify &amp; issue your PDF/WhatsApp receipt.
+                  After paying <span className="font-mono font-semibold">{formatINR(effectiveQrAmount)}</span>, enter your 12-digit UTR and upload the payment screenshot below. Each UTR number and screenshot can only be used once.
                 </p>
               </div>
             </div>
@@ -877,15 +887,17 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
               <div>
                 <FileUploadField
                   ref={screenshotUploadRef}
-                  label="Payment Screenshot (Optional)"
+                  label="Payment Screenshot *"
                   category="PAYMENT_PROOF"
                   value={upiScreenshotUrl || null}
                   onChange={(url) => {
+                    setUpiConflict(null);
                     setUpiScreenshotUrl(url || '');
                     if (url) showToast('Payment screenshot uploaded');
                   }}
                   onBusyChange={setUploadingScreenshot}
                   disabled={submittingUpi}
+                  helperText="Required: Upload your UPI payment receipt screenshot. Duplicate screenshots or reused UTRs are rejected."
                   allowRemove
                 />
               </div>

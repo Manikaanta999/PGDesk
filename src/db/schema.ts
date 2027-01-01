@@ -717,6 +717,7 @@ export const payments = pgTable(
     method: paymentMethodEnum('method').notNull().default('UPI'),
     reference: text('reference').notNull().default(''),
     screenshotUrl: text('screenshot_url'),
+    screenshotSha256: text('screenshot_sha256'),
     approvalStatus: paymentApprovalEnum('approval_status').notNull().default('APPROVED'),
     paidAt: text('paid_at').notNull(), // YYYY-MM-DD
     recordedByUserId: integer('recorded_by_user_id').references(() => users.id),
@@ -740,6 +741,11 @@ export const payments = pgTable(
     uniqueIndex('payments_gateway_order_unique_idx')
       .on(table.gatewayOrderId)
       .where(sql`${table.gatewayOrderId} IS NOT NULL AND ${table.source} <> 'REVERSAL'`),
+    uniqueIndex('payments_active_org_screenshot_sha256_unique_idx')
+      .on(table.organizationId, table.screenshotSha256)
+      .where(
+        sql`${table.screenshotSha256} IS NOT NULL AND ${table.source} <> 'REVERSAL' AND ${table.approvalStatus} IN ('PENDING_APPROVAL', 'APPROVED')`
+      ),
   ]
 );
 
@@ -1216,6 +1222,7 @@ export const uploadedFiles = pgTable(
     storageLocation: text('storage_location'),
     externalUrl: text('external_url'),
     contentBase64: text('content_base64'),
+    contentSha256: text('content_sha256'),
     isPrivate: boolean('is_private').notNull().default(true),
     status: text('status').notNull().default('READY'),
     category: text('category').notNull().default('OTHER'),
@@ -1246,6 +1253,9 @@ export const uploadedFiles = pgTable(
       sql`(${table.encryptionVersion} = 0 AND ${table.encryptionKeyVersion} IS NULL) OR (${table.encryptionVersion} >= 1 AND ${table.encryptionKeyVersion} >= 1)`
     ),
     index('uploaded_files_org_idx').on(table.organizationId),
+    index('uploaded_files_org_sha256_idx')
+      .on(table.organizationId, table.contentSha256)
+      .where(sql`${table.contentSha256} IS NOT NULL`),
     index('uploaded_files_tenant_idx').on(table.tenantId),
     index('uploaded_files_status_expires_idx').on(table.status, table.expiresAt),
     index('uploaded_files_delete_pending_idx')
@@ -2919,3 +2929,28 @@ export const hostelClaimRequestsRelations = relations(hostelClaimRequests, ({ on
     references: [organizations.id],
   }),
 }));
+
+export const emailDeliveryLogs = pgTable(
+  'email_delivery_logs',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id').references(() => organizations.id),
+    actorUserId: integer('actor_user_id').references(() => users.id),
+    recipientHash: text('recipient_hash').notNull(),
+    emailType: text('email_type').notNull().default('OTHER'),
+    channel: text('channel').notNull().default('resend'),
+    status: text('status').notNull().default('RESERVED'),
+    providerMessageId: text('provider_message_id'),
+    errorCode: text('error_code'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    check(
+      'email_delivery_logs_status_check',
+      sql`${table.status} IN ('RESERVED', 'SENT', 'FAILED')`
+    ),
+    index('email_delivery_logs_created_status_idx').on(table.createdAt, table.status),
+    index('email_delivery_logs_org_created_idx').on(table.organizationId, table.createdAt),
+  ]
+);

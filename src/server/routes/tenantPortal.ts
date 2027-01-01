@@ -24,7 +24,14 @@ import {
 } from './authorization.ts';
 import { AuthRequest, requireAuth, requireRole } from '../../middleware/auth.ts';
 import { logAudit, recordAuditTx } from '../audit.ts';
-import { findOrgPaymentConflict, normalizePaymentReference, normalizePaymentScreenshotRef } from '../paymentDeduplication.ts';
+import {
+  canonicalizeUtrReference,
+  findOrgPaymentConflict,
+  normalizePaymentReference,
+  normalizePaymentScreenshotRef,
+  normalizePaymentScreenshotSha256,
+  resolveUploadedScreenshotSha256,
+} from '../paymentDeduplication.ts';
 import { enqueueOutboxNotificationSafe } from '../transactionalOutbox.ts';
 import { logServerError } from '../safeLogger.ts';
 import {
@@ -692,6 +699,7 @@ router.post('/payments', authenticate, requireRole('TENANT'), async (req: AuthRe
     }
 
     const result = await database.transaction(async (tx) => {
+      let attachedScreenshotSha256: string | null = null;
       if (screenshotFileId !== null) {
         const [screenshotFile] = await tx
           .select()
@@ -708,6 +716,9 @@ router.post('/payments', authenticate, requireRole('TENANT'), async (req: AuthRe
             error: 'You can only attach your own ready uploaded payment proof',
           };
         }
+        attachedScreenshotSha256 = normalizePaymentScreenshotSha256(
+          (screenshotFile as { contentSha256?: string | null }).contentSha256
+        );
       }
       const [dupByKey] = await tx
         .select({ id: schema.payments.id })
@@ -762,7 +773,7 @@ router.post('/payments', authenticate, requireRole('TENANT'), async (req: AuthRe
         };
       }
 
-      const normRef = normalizePaymentReference(d.reference);
+      const normRef = canonicalizeUtrReference(d.reference) || normalizePaymentReference(d.reference);
       if (normRef) {
         await acquireAdvisoryLockIfSupported(tx, `payref:${tenant.organizationId}`, normRef);
       }
@@ -770,24 +781,35 @@ router.post('/payments', authenticate, requireRole('TENANT'), async (req: AuthRe
       if (normShot) {
         await acquireAdvisoryLockIfSupported(tx, `payshot:${tenant.organizationId}`, normShot);
       }
+      const screenshotSha256 =
+        attachedScreenshotSha256 ??
+        (await resolveUploadedScreenshotSha256(tx, tenant.organizationId, d.screenshotUrl));
+      if (screenshotSha256) {
+        await acquireAdvisoryLockIfSupported(tx, `payshot-hash:${tenant.organizationId}`, screenshotSha256);
+      }
 
       const conflict = await findOrgPaymentConflict(tx, {
         organizationId: tenant.organizationId,
         method: 'UPI',
         reference: d.reference,
         screenshotUrl: d.screenshotUrl,
+        screenshotSha256,
         approvalStatuses: ['PENDING_APPROVAL', 'APPROVED'],
       });
       if (conflict?.conflict === 'reference') {
         return {
           errorStatus: 409 as const,
-          error: 'This UPI/UTR reference has already been submitted for another active payment.',
+          errorCode: 'DUPLICATE_PAYMENT_REFERENCE',
+          error:
+            'This UPI/UTR number has already been submitted by a resident in your hostel. Duplicate UTR numbers are not allowed.',
         };
       }
       if (conflict?.conflict === 'screenshot') {
         return {
           errorStatus: 409 as const,
-          error: 'This payment screenshot has already been used for another active payment.',
+          errorCode: 'DUPLICATE_PAYMENT_SCREENSHOT',
+          error:
+            'This payment screenshot has already been uploaded for another payment. Duplicate screenshots are not allowed.',
         };
       }
 
@@ -823,6 +845,7 @@ router.post('/payments', authenticate, requireRole('TENANT'), async (req: AuthRe
           method: 'UPI',
           reference: d.reference,
           screenshotUrl: d.screenshotUrl || null,
+          screenshotSha256: screenshotSha256 || null,
           approvalStatus: 'PENDING_APPROVAL',
           paidAt: new Date().toISOString().slice(0, 10),
           idempotencyKey: d.idempotencyKey,
@@ -857,6 +880,11 @@ router.post('/payments', authenticate, requireRole('TENANT'), async (req: AuthRe
     });
 
     if ('errorStatus' in result && result.errorStatus) {
+      if ('errorCode' in result && result.errorCode) {
+        return res
+          .status(result.errorStatus)
+          .json(buildConflictPayload({ error: result.error, code: result.errorCode }));
+      }
       return res.status(result.errorStatus).json({ error: result.error });
     }
 
@@ -898,7 +926,17 @@ router.post('/payments', authenticate, requireRole('TENANT'), async (req: AuthRe
     if (err?.statusCode === 409) {
       return res.status(409).json({ error: 'Payment screenshot is no longer available. Please upload again.' });
     }
-    if (err?.code === '23505' || err?.cause?.code === '23505') {
+    if (isPgUniqueViolation(err)) {
+      const constraint = String(err?.constraint ?? err?.cause?.constraint ?? '');
+      if (constraint === 'payments_active_org_screenshot_sha256_unique_idx') {
+        return res.status(409).json(
+          buildConflictPayload({
+            error:
+              'This payment screenshot has already been uploaded for another payment. Duplicate screenshots are not allowed.',
+            code: 'DUPLICATE_PAYMENT_SCREENSHOT',
+          })
+        );
+      }
       return res.status(409).json({ error: 'Duplicate payment proof submission prevented.' });
     }
     logServerError('tenant_portal.payment_submit_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });

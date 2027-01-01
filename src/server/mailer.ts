@@ -1,5 +1,13 @@
 import { isLocalAuthTestMode } from '../lib/authTestMode.ts';
-import { logServerError, logServerInfo } from './safeLogger.ts';
+import {
+  type EmailDeliveryType,
+  type EmailQuotaDbExecutor,
+  finalizePlatformEmailSlot,
+  hasQuotaDatabaseConfigured,
+  PLATFORM_EMAIL_DAILY_LIMIT,
+  reservePlatformEmailSlot,
+} from './emailQuota.ts';
+import { logServerError, logServerInfo, logServerWarn } from './safeLogger.ts';
 
 export interface TransactionalEmailInput {
   to: string;
@@ -39,6 +47,11 @@ export type OutboxEmailResult =
 
 export interface OutboxEmailOptions {
   idempotencyKey?: string;
+  emailType?: EmailDeliveryType;
+  organizationId?: number | null;
+  actorUserId?: number | null;
+  enforceQuota?: boolean;
+  quotaDatabase?: EmailQuotaDbExecutor;
 }
 
 export interface ResendDomainHealth {
@@ -359,33 +372,143 @@ export async function sendOutboxEmail(
   const resendKey = process.env.RESEND_API_KEY?.trim();
   const webhookUrl = process.env.EMAIL_WEBHOOK_URL?.trim();
   const fromEmail = resolveEmailFromAddress(process.env);
+  const initialChannel: EmailProviderChannel | null = resendKey
+    ? 'resend'
+    : webhookUrl
+      ? 'webhook'
+      : null;
+
+  if (!initialChannel) {
+    logDeliveryUnavailable();
+    return { kind: 'unavailable', channel: 'none' };
+  }
+
+  let reservationId: number | null = null;
+  if (
+    options.enforceQuota !== false &&
+    (options.quotaDatabase !== undefined || hasQuotaDatabaseConfigured())
+  ) {
+    const slot = await reservePlatformEmailSlot({
+      recipientEmail: input.to,
+      emailType: options.emailType ?? 'OTHER',
+      organizationId: options.organizationId ?? null,
+      actorUserId: options.actorUserId ?? null,
+      channel: initialChannel,
+      database: options.quotaDatabase,
+    });
+    if (!slot.allowed) {
+      logServerWarn('mailer.platform_daily_limit_reached', {
+        organizationId: options.organizationId ?? undefined,
+        actorId: options.actorUserId ?? undefined,
+        context: {
+          limit: PLATFORM_EMAIL_DAILY_LIMIT,
+          used: slot.used,
+          emailType: options.emailType ?? 'OTHER',
+        },
+      });
+      return {
+        kind: 'rejected',
+        channel: initialChannel,
+        status: 429,
+        reason: 'PLATFORM_EMAIL_DAILY_LIMIT_REACHED',
+      };
+    }
+    reservationId = slot.reservationId;
+  }
 
   if (resendKey) {
     const attempt = await sendWithResend(input, resendKey, fromEmail, options.idempotencyKey);
     if (attempt.kind === 'accepted') {
+      if (reservationId !== null) {
+        await finalizePlatformEmailSlot({
+          reservationId,
+          status: 'SENT',
+          channel: 'resend',
+          providerMessageId: attempt.messageId,
+          database: options.quotaDatabase,
+        });
+      }
       return toOutboxResult('resend', attempt);
     }
     logProviderAttemptFailure('resend', attempt);
-    if (attempt.kind === 'ambiguous') return toOutboxResult('resend', attempt);
-    if (!webhookUrl) return toOutboxResult('resend', attempt);
+    if (attempt.kind === 'ambiguous') {
+      if (reservationId !== null) {
+        await finalizePlatformEmailSlot({
+          reservationId,
+          status: 'SENT',
+          channel: 'resend',
+          errorCode: `ambiguous:${attempt.reason}`,
+          database: options.quotaDatabase,
+        });
+      }
+      return toOutboxResult('resend', attempt);
+    }
+    if (!webhookUrl) {
+      if (reservationId !== null) {
+        await finalizePlatformEmailSlot({
+          reservationId,
+          status: 'FAILED',
+          channel: 'resend',
+          errorCode: `resend_${attempt.status}`,
+          database: options.quotaDatabase,
+        });
+      }
+      return toOutboxResult('resend', attempt);
+    }
   }
 
   if (!webhookUrl) {
+    if (reservationId !== null) {
+      await finalizePlatformEmailSlot({
+        reservationId,
+        status: 'FAILED',
+        channel: 'resend',
+        errorCode: 'unavailable',
+        database: options.quotaDatabase,
+      });
+    }
     logDeliveryUnavailable();
     return { kind: 'unavailable', channel: 'none' };
   }
 
   const attempt = await sendWithWebhook(input, webhookUrl, fromEmail, options.idempotencyKey);
-  if (attempt.kind !== 'accepted') logProviderAttemptFailure('webhook', attempt);
+  if (attempt.kind === 'accepted' || attempt.kind === 'ambiguous') {
+    if (reservationId !== null) {
+      await finalizePlatformEmailSlot({
+        reservationId,
+        status: 'SENT',
+        channel: 'webhook',
+        ...(attempt.kind === 'accepted'
+          ? { providerMessageId: attempt.messageId }
+          : { errorCode: `ambiguous:${attempt.reason}` }),
+        database: options.quotaDatabase,
+      });
+    }
+  } else {
+    logProviderAttemptFailure('webhook', attempt);
+    if (reservationId !== null) {
+      await finalizePlatformEmailSlot({
+        reservationId,
+        status: 'FAILED',
+        channel: 'webhook',
+        errorCode: `webhook_${attempt.status}`,
+        database: options.quotaDatabase,
+      });
+    }
+  }
   return toOutboxResult('webhook', attempt);
 }
 
 export async function sendTransactionalEmail(
-  input: TransactionalEmailInput
-): Promise<{ sent: boolean; channel: 'resend' | 'webhook' | 'console' }> {
-  const result = await sendOutboxEmail(input);
+  input: TransactionalEmailInput,
+  options: OutboxEmailOptions = {}
+): Promise<{ sent: boolean; channel: 'resend' | 'webhook' | 'console'; quotaExceeded?: boolean }> {
+  const result = await sendOutboxEmail(input, options);
   if (result.kind === 'accepted') {
     return { sent: true, channel: result.channel };
+  }
+  if (result.kind === 'rejected' && result.reason === 'PLATFORM_EMAIL_DAILY_LIMIT_REACHED') {
+    return { sent: false, channel: 'console', quotaExceeded: true };
   }
   return { sent: false, channel: 'console' };
 }

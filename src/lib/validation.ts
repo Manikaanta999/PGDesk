@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { validateMaskedIdNumber } from './billing.ts';
+import { validateMaskedIdNumber, validateUpiTransactionReference } from './billing.ts';
 import { normalizeSocialUrl } from './socialLinks.ts';
 import {
   IFSC_CODE_REGEX,
@@ -386,7 +386,20 @@ export const reversePaymentSchema = z.object({
 export const tenantUpiSubmissionSchema = z.object({
   invoiceId: z.coerce.number().int().positive(),
   amount: z.coerce.number().int().min(1).max(1000000),
-  reference: z.string().trim().min(6, 'Enter valid UTR / UPI transaction reference').max(120),
+  reference: z
+    .string()
+    .trim()
+    .min(6, 'Enter valid UTR / UPI transaction reference')
+    .max(120)
+    .superRefine((val, ctx) => {
+      const check = validateUpiTransactionReference(val);
+      if (!check.valid) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: check.error || 'Enter a valid UTR / UPI transaction reference.',
+        });
+      }
+    }),
   screenshotUrl: z.string().trim().optional().nullable(),
   notes: z.string().trim().max(240).optional(),
   idempotencyKey: z.string().trim().min(8).max(120),

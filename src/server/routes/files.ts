@@ -47,7 +47,9 @@ import { canAccessUploadedFile, parseUploadedFileId } from './authorization.ts';
 import { logServerError, logServerWarn, sanitizeErrorForLog } from '../safeLogger.ts';
 import { normalizePaymentMethodsList, resolveOrganizationPaymentMethods } from '../../lib/upiPayment.ts';
 
-export type UploadedFileRecord = typeof schema.uploadedFiles.$inferSelect;
+export type UploadedFileRecord = Omit<typeof schema.uploadedFiles.$inferSelect, 'contentSha256'> & {
+  contentSha256?: string | null;
+};
 export type UploadedFileInsert = typeof schema.uploadedFiles.$inferInsert;
 export type UploadedFileStatus = 'PENDING_UPLOAD' | 'READY' | 'DELETE_PENDING' | 'DELETED';
 
@@ -1520,6 +1522,7 @@ export function createFilesRouter(deps: FilesRouterDeps = {}): Router {
       }
 
       const storageKey = buildStorageKey(user.organizationId, meta.category, meta.safeFileName);
+      const contentSha256 = crypto.createHash('sha256').update(buffer).digest('hex');
       const reserveExpiresAt = new Date(now().getTime() + 15 * 60 * 1000);
       const pendingInsert: UploadedFileInsert = {
         organizationId: user.organizationId,
@@ -1533,6 +1536,7 @@ export function createFilesRouter(deps: FilesRouterDeps = {}): Router {
         storageLocation,
         externalUrl: null,
         contentBase64: null,
+        contentSha256,
         isPrivate,
         status: 'PENDING_UPLOAD',
         category: meta.category,

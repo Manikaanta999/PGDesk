@@ -733,6 +733,8 @@ export async function deliverInvitation(params: {
   organizationName?: string;
   propertyName?: string;
   roomLabel?: string;
+  organizationId?: number;
+  actorUserId?: number;
   customEmail?: { subject: string; text: string; html: string };
 }): Promise<{ invitationUrl?: string }> {
   const url = getInvitationUrl(params.token);
@@ -753,7 +755,30 @@ export async function deliverInvitation(params: {
       propertyName: params.propertyName,
       roomLabel: params.roomLabel,
     });
-  const delivery = await sendTransactionalEmail({ to: params.email, ...email });
+  const emailType =
+    params.role === 'OWNER'
+      ? 'OWNER_INVITATION'
+      : params.role === 'MANAGER'
+        ? 'MANAGER_INVITATION'
+        : 'TENANT_INVITATION';
+  const delivery = await sendTransactionalEmail(
+    { to: params.email, ...email },
+    {
+      emailType,
+      organizationId: params.organizationId ?? null,
+      actorUserId: params.actorUserId ?? null,
+    }
+  );
+  if (delivery.quotaExceeded) {
+    const { EmailDailyQuotaExceededError, PLATFORM_EMAIL_DAILY_LIMIT } = await import('./emailQuota.ts');
+    throw new EmailDailyQuotaExceededError({
+      scope: 'PLATFORM',
+      limit: PLATFORM_EMAIL_DAILY_LIMIT,
+      used: PLATFORM_EMAIL_DAILY_LIMIT,
+      remaining: 0,
+      resetsAt: null,
+    });
+  }
   if (!delivery.sent) {
     throw new Error('Invitation email delivery failed.');
   }

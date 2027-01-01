@@ -749,6 +749,48 @@ export function normalizePaymentReference(reference: string | null | undefined):
   return (reference ?? '').trim().replace(/\s+/g, '').toUpperCase();
 }
 
+export function canonicalizeUtrReference(reference: string | null | undefined): string {
+  return (reference ?? '').trim().replace(/[\s_-]+/g, '').toUpperCase();
+}
+
+const KNOWN_BOGUS_UTR_PATTERNS = new Set([
+  'TESTUTR',
+  'FAKEUTR',
+  'DUMMYUTR',
+  'SAMPLEUTR',
+]);
+
+export function validateUpiTransactionReference(reference: string | null | undefined): {
+  valid: boolean;
+  normalized: string;
+  error?: string;
+} {
+  const normalized = normalizePaymentReference(reference);
+  const canonical = canonicalizeUtrReference(reference);
+  if (!canonical || canonical.length < 6) {
+    return {
+      valid: false,
+      normalized,
+      error: 'Enter a valid UTR / UPI transaction reference (at least 6 characters).',
+    };
+  }
+  if (canonical.length > 40 || !/^[A-Z0-9]+$/.test(canonical)) {
+    return {
+      valid: false,
+      normalized,
+      error: 'UTR / UPI transaction reference may only contain letters, numbers, and hyphens.',
+    };
+  }
+  if (/^(.)\1+$/.test(canonical) || KNOWN_BOGUS_UTR_PATTERNS.has(canonical)) {
+    return {
+      valid: false,
+      normalized,
+      error: 'Enter your genuine bank/UPI UTR reference number from the payment receipt.',
+    };
+  }
+  return { valid: true, normalized };
+}
+
 export function normalizePaymentScreenshotRef(screenshotUrl: string | null | undefined): string | null {
   const trimmed = (screenshotUrl ?? '').trim();
   if (!trimmed) return null;
