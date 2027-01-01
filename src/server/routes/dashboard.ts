@@ -11,6 +11,7 @@ import {
   isHistoricalTenantRecord,
 } from '../historicalLogbookPolicy.ts';
 import { resolvePropertyFilter } from './authorization.ts';
+import { ensureOrgCurrentMonthBillingIfDue } from '../autoBillingCatchup.ts';
 import { getIstTodayYmd } from '../paymentReceiptHelpers.ts';
 import { logServerError } from '../safeLogger.ts';
 import { applyEnquiryMasking } from '../../lib/leadMonetization.ts';
@@ -32,6 +33,10 @@ export function createDashboardRouter(deps: DashboardRouterDeps = {}) {
   try {
     const user = req.user!;
     const orgId = user.organizationId;
+
+    if (database === db) {
+      await ensureOrgCurrentMonthBillingIfDue(orgId);
+    }
 
     const rawOrgProperties = await database
       .select()
@@ -214,11 +219,28 @@ export function createDashboardRouter(deps: DashboardRouterDeps = {}) {
     const collectedThisMonth = currentMonthInvoices.reduce((sum, inv) => sum + inv.reconciledPaidAmount, 0);
     // Include all outstanding unpaid balances split cleanly into current month vs past arrears
     const currentCalendarYm = todayStr.slice(0, 7);
+    const tenantsWithNonOpeningCurrent = new Set(
+      reconciledInvoices
+        .filter((inv) => inv.source !== 'OPENING_BALANCE' && formatYearMonth(inv.periodYear, inv.periodMonth) === currentCalendarYm)
+        .map((inv) => inv.tenantId)
+    );
     const currentMonthPending = reconciledInvoices
-      .filter((inv) => inv.source !== 'OPENING_BALANCE' && formatYearMonth(inv.periodYear, inv.periodMonth) === currentCalendarYm)
+      .filter((inv) => {
+        const ym = formatYearMonth(inv.periodYear, inv.periodMonth);
+        if (inv.source === 'OPENING_BALANCE') {
+          return ym >= currentCalendarYm && !tenantsWithNonOpeningCurrent.has(inv.tenantId);
+        }
+        return ym === currentCalendarYm;
+      })
       .reduce((sum, inv) => sum + inv.reconciledBalanceDue, 0);
     const pastArrearsPending = reconciledInvoices
-      .filter((inv) => inv.source === 'OPENING_BALANCE' || formatYearMonth(inv.periodYear, inv.periodMonth) < currentCalendarYm)
+      .filter((inv) => {
+        const ym = formatYearMonth(inv.periodYear, inv.periodMonth);
+        if (inv.source === 'OPENING_BALANCE') {
+          return ym < currentCalendarYm || tenantsWithNonOpeningCurrent.has(inv.tenantId);
+        }
+        return ym < currentCalendarYm;
+      })
       .reduce((sum, inv) => sum + inv.reconciledBalanceDue, 0);
     const pendingThisMonth = currentMonthPending + pastArrearsPending;
 
@@ -421,10 +443,16 @@ export function createDashboardRouter(deps: DashboardRouterDeps = {}) {
 
     const residentDueSplits = Array.from(invoicesByTenantInput.entries())
       .map(([tenantId, list]) => {
-        const split = computeResidentDueBreakdown(list, currentCalendarYm);
-        if (split.totalDue <= 0) return null;
         const t = tenantMap.get(tenantId);
         const p = t ? propMap.get(t.propertyId) : undefined;
+        const split = computeResidentDueBreakdown(list, currentCalendarYm, {
+          status: t?.status,
+          joinDate: t?.joinDate,
+          billingMode: p?.billingMode,
+          billingDay: p?.billingDay,
+          asOfDate: todayStr,
+        });
+        if (split.totalDue <= 0) return null;
         const bed = t?.bedId ? bedMap.get(t.bedId) : undefined;
         const room = bed ? roomMap.get(bed.roomId) : undefined;
         const tenantOpenInvoices = list

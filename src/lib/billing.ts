@@ -898,23 +898,48 @@ export interface ResidentDueBreakdown {
   currentMonthStatus: 'PAID' | 'PENDING' | 'PARTIAL' | 'OVERDUE' | 'UNPAID' | 'NO_INVOICE';
   currentMonthDueDate: string | null;
   currentMonthInvoiceId: number | null;
+  currentMonthNote?: string | null;
+  currentMonthIsOpening?: boolean;
   pastMonthsDue: number;
   pastMonthsCount: number;
   pastDuesBreakdown: PastDueItemSummary[];
   totalDue: number;
 }
 
+export interface ResidentDueContext {
+  status?: string | null;
+  joinDate?: string | null;
+  billingMode?: string | null;
+  billingDay?: number | null;
+  asOfDate?: string | null;
+}
+
 export function computeResidentDueBreakdown(
   invoices: ReadonlyArray<ResidentInvoiceDueInput>,
-  currentYm: string
+  currentYm: string,
+  context?: ResidentDueContext
 ): ResidentDueBreakdown {
   const currentInvoices: ResidentInvoiceDueInput[] = [];
   const pastDuesBreakdown: PastDueItemSummary[] = [];
+
+  const hasNonOpeningCurrent = invoices.some((inv) => {
+    const invYm = formatYearMonth(inv.periodYear, inv.periodMonth);
+    const source = inv.source ?? 'NORMAL';
+    return source !== 'OPENING_BALANCE' && invYm === currentYm;
+  });
 
   for (const inv of invoices) {
     const invYm = formatYearMonth(inv.periodYear, inv.periodMonth);
     const source = inv.source ?? 'NORMAL';
     const isLegacyOpening = source === 'OPENING_BALANCE';
+
+    // If an OPENING_BALANCE row sits in currentYm (e.g., old logbook setup for Jan 2027)
+    // and there is no separate regular invoice for currentYm, show it under Current Month
+    // instead of contradicting billing coverage with "Jan: Not billed".
+    if (isLegacyOpening && !hasNonOpeningCurrent && compareYearMonth(invYm, currentYm) >= 0) {
+      currentInvoices.push(inv);
+      continue;
+    }
 
     if (isLegacyOpening || compareYearMonth(invYm, currentYm) < 0) {
       if (inv.balanceDue > 0) {
@@ -949,6 +974,10 @@ export function computeResidentDueBreakdown(
   const pastMonthsDue = pastDuesBreakdown.reduce((s, i) => s + Math.max(0, i.balanceDue), 0);
 
   let currentMonthStatus: ResidentDueBreakdown['currentMonthStatus'] = 'NO_INVOICE';
+  let currentMonthNote: string | null = null;
+  const currentMonthIsOpening =
+    currentInvoices.length > 0 && currentInvoices.every((i) => (i.source ?? 'NORMAL') === 'OPENING_BALANCE');
+
   if (currentInvoices.length > 0) {
     if (currentMonthDue <= 0) {
       currentMonthStatus = 'PAID';
@@ -965,6 +994,21 @@ export function computeResidentDueBreakdown(
     } else {
       currentMonthStatus = 'UNPAID';
     }
+  } else if (context?.status === 'LEFT') {
+    currentMonthNote = 'Moved out';
+  } else if (context?.billingMode === 'JOIN_DATE' && context.joinDate) {
+    const parsedCur = parseYearMonth(currentYm);
+    const parsedJoin = parseYMD(context.joinDate);
+    if (parsedCur && parsedJoin) {
+      const daysInCur = getDaysInMonth(parsedCur.year, parsedCur.month);
+      const triggerDay = Math.min(daysInCur, parsedJoin.day);
+      const asOf = context.asOfDate || formatYearMonth(parsedCur.year, parsedCur.month) + '-01';
+      const asOfDay = Number(asOf.slice(8, 10)) || 1;
+      if (asOf.slice(0, 7) === currentYm && asOfDay < triggerDay) {
+        const shortMo = MONTH_SHORT_LABELS[parsedCur.month - 1] || currentYm;
+        currentMonthNote = `Bills ${shortMo} ${triggerDay}`;
+      }
+    }
   }
 
   const primaryCurrent =
@@ -977,6 +1021,8 @@ export function computeResidentDueBreakdown(
     currentMonthStatus,
     currentMonthDueDate: primaryCurrent?.dueDate ?? null,
     currentMonthInvoiceId: primaryCurrent?.id ?? null,
+    currentMonthNote,
+    currentMonthIsOpening,
     pastMonthsDue,
     pastMonthsCount: pastDuesBreakdown.length,
     pastDuesBreakdown,

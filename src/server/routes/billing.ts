@@ -47,6 +47,7 @@ import {
 } from '../utils/duplicatePrevention.ts';
 import { logServerError } from '../safeLogger.ts';
 import { allocateNextFyInvoiceNumber, runBillingCycleForOrg } from '../billingEngine.ts';
+import { ensureOrgCurrentMonthBillingIfDue } from '../autoBillingCatchup.ts';
 import { requiresPastBillingPeriodConfirmation } from '../billingEnginePolicy.ts';
 import { isLogbookAutomationActive } from '../logbookSetupPolicy.ts';
 import {
@@ -89,6 +90,9 @@ export function createGetBillingInvoicesHandler(deps: { database?: typeof db } =
   return async (req: AuthRequest, res: Response) => {
   try {
     const user = req.user!;
+    if (database === db) {
+      await ensureOrgCurrentMonthBillingIfDue(user.organizationId);
+    }
     const page = Math.max(1, Number(req.query.page || 1));
     const pageSize = Math.min(100, Math.max(5, Number(req.query.pageSize || 25)));
     const statusFilter = String(req.query.status || 'ALL').toUpperCase();
@@ -314,15 +318,28 @@ export function createGetBillingInvoicesHandler(deps: { database?: typeof db } =
     }
 
     const currentYm = todayStr.slice(0, 7);
+    const tenantsWithNonOpeningCurrent = new Set(
+      rows
+        .filter((r) => r.source !== 'OPENING_BALANCE' && r.periodKey === currentYm)
+        .map((r) => r.tenantId)
+    );
     const summary = {
       totalBilled: rows.reduce((s, r) => s + r.amount, 0),
       totalCollected: rows.reduce((s, r) => s + r.paidAmount, 0),
       totalPending: rows.reduce((s, r) => s + r.balanceDue, 0),
       currentMonthPending: rows
-        .filter((r) => r.periodKey === currentYm && r.source !== 'OPENING_BALANCE')
+        .filter((r) =>
+          r.source === 'OPENING_BALANCE'
+            ? r.periodKey >= currentYm && !tenantsWithNonOpeningCurrent.has(r.tenantId)
+            : r.periodKey === currentYm
+        )
         .reduce((s, r) => s + r.balanceDue, 0),
       pastArrearsPending: rows
-        .filter((r) => r.periodKey < currentYm || r.source === 'OPENING_BALANCE')
+        .filter((r) =>
+          r.source === 'OPENING_BALANCE'
+            ? r.periodKey < currentYm || tenantsWithNonOpeningCurrent.has(r.tenantId)
+            : r.periodKey < currentYm
+        )
         .reduce((s, r) => s + r.balanceDue, 0),
       overdueCount: rows.filter((r) => r.status === 'OVERDUE').length,
     };
@@ -2568,7 +2585,12 @@ export function createUpdatePastDueArrearHandler(deps: { database?: typeof db; a
         if (!canAccessProperty(user, invoice.propertyId)) {
           throw new BillingHttpError(403, 'Access denied');
         }
-        if (invoice.source !== 'HISTORICAL_ARREAR' && !invoice.isHistoricalImport && invoice.source !== 'OPENING_BALANCE') {
+        const invYm = `${invoice.periodYear}-${String(invoice.periodMonth).padStart(2, '0')}`;
+        const isEditablePastArrear =
+          invoice.source === 'HISTORICAL_ARREAR' ||
+          invoice.source === 'OPENING_BALANCE' ||
+          (invoice.isHistoricalImport && invYm < getIstTodayYmd().slice(0, 7));
+        if (!isEditablePastArrear) {
           throw new BillingHttpError(400, 'Only historical past-due arrears can be edited here.');
         }
 
@@ -2678,7 +2700,12 @@ export function createDeletePastDueArrearHandler(deps: { database?: typeof db; a
         if (!canAccessProperty(user, invoice.propertyId)) {
           throw new BillingHttpError(403, 'Access denied');
         }
-        if (invoice.source !== 'HISTORICAL_ARREAR' && !invoice.isHistoricalImport && invoice.source !== 'OPENING_BALANCE') {
+        const invYm = `${invoice.periodYear}-${String(invoice.periodMonth).padStart(2, '0')}`;
+        const isRemovablePastArrear =
+          invoice.source === 'HISTORICAL_ARREAR' ||
+          invoice.source === 'OPENING_BALANCE' ||
+          (invoice.isHistoricalImport && invYm < getIstTodayYmd().slice(0, 7));
+        if (!isRemovablePastArrear) {
           throw new BillingHttpError(400, 'Only historical past-due arrears can be removed here.');
         }
 

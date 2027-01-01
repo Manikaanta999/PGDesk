@@ -53,7 +53,7 @@ export function DueSplitBadges({
 
   let currentBadgeClass =
     'border-slate-200 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-300';
-  let currentLabel = `${shortMonth}: Not billed`;
+  let currentLabel = dueBreakdown.currentMonthNote || `${shortMonth}: Not billed`;
 
   if (dueBreakdown.currentMonthStatus === 'PAID') {
     currentBadgeClass =

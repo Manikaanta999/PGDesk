@@ -45,6 +45,7 @@ import { getIstTodayYmd, loadWhatsappReceiptOutboxMap, mapOutboxRowToWhatsappRec
 import { logAudit, recordAuditTx } from '../audit.ts';
 import { allocateNextFyInvoiceNumber } from '../billingEngine.ts';
 import { isLogbookAutomationActive } from '../logbookSetupPolicy.ts';
+import { ensureOrgCurrentMonthBillingIfDue } from '../autoBillingCatchup.ts';
 import {
   buildHistoricalTenantValues,
   createHistoricalStaySchema,
@@ -232,6 +233,7 @@ export function queryTenantsList(
 tenantsRouter.get('/', requireAuth, requireRole('OWNER', 'MANAGER'), async (req: AuthRequest, res) => {
   try {
     const user = req.user!;
+    await ensureOrgCurrentMonthBillingIfDue(user.organizationId);
     const page = Math.max(1, Number(req.query.page || 1));
     const pageSize = Math.min(100, Math.max(5, Number(req.query.pageSize || 25)));
     const search = String(req.query.search || '').trim();
@@ -419,7 +421,13 @@ tenantsRouter.get('/', requireAuth, requireRole('OWNER', 'MANAGER'), async (req:
       const room = bed ? roomMap.get(bed.roomId) : undefined;
       const prop = propMap.get(t.propertyId);
       const stats = statsByTenant.get(t.id);
-      const dueSplit = computeResidentDueBreakdown(reconciledInputsByTenant.get(t.id) ?? [], currentYm);
+      const dueSplit = computeResidentDueBreakdown(reconciledInputsByTenant.get(t.id) ?? [], currentYm, {
+        status: t.status,
+        joinDate: t.joinDate,
+        billingMode: prop?.billingMode,
+        billingDay: prop?.billingDay,
+        asOfDate: todayStr,
+      });
       const balanceDue = stats?.balanceDue ?? 0;
       const paidTotal = stats?.paidTotal ?? 0;
       const invoiceCount = stats?.invoiceCount ?? 0;
@@ -940,7 +948,7 @@ export function createAdmitTenantHandler(deps: HistoricalStayHandlersDeps = {}) 
                 originalRentAmount: isPartial ? data.monthlyRent : null,
                 paidAmount: 0,
                 source: 'NORMAL',
-                isHistoricalImport: resolvedJoinMonth < currentYm,
+                isHistoricalImport: false,
                 dueDate: curDueDate,
                 status: todayStr > curDueDate ? 'OVERDUE' : 'PENDING',
                 isProRata: false,
@@ -1738,6 +1746,8 @@ tenantsRouter.get('/:id', requireAuth, requireRole('OWNER', 'MANAGER'), async (r
       return res.status(403).json({ error: 'Access denied' });
     }
 
+    await ensureOrgCurrentMonthBillingIfDue(user.organizationId);
+
     const [propRows, bedRows, tenantInvoices, tenantPayments, tenantComplaints, tenantMoveOutRequests] = await Promise.all([
       db.select().from(schema.properties).where(eq(schema.properties.id, tenant.propertyId)).limit(1),
       tenant.bedId ? db.select().from(schema.beds).where(eq(schema.beds.id, tenant.bedId)).limit(1) : Promise.resolve([]),
@@ -1849,7 +1859,14 @@ tenantsRouter.get('/:id', requireAuth, requireRole('OWNER', 'MANAGER'), async (r
         originalRentAmount: inv.originalRentAmount,
         notes: inv.notes,
       })),
-      currentYm
+      currentYm,
+      {
+        status: tenant.status,
+        joinDate: tenant.joinDate,
+        billingMode: propRows[0]?.billingMode,
+        billingDay: propRows[0]?.billingDay,
+        asOfDate: todayStr,
+      }
     );
     const unpaidBalance = reconciledInvoices.reduce((s, inv) => s + inv.balanceDue, 0);
 

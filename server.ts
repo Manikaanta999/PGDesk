@@ -27,6 +27,7 @@ import { createRequestIdMiddleware } from './src/middleware/requestId.ts';
 import { apiErrorHandler } from './src/middleware/apiErrorHandler.ts';
 import { createCsrfOriginGuard, createSecurityHeadersMiddleware } from './src/middleware/security.ts';
 import { logServerError, logServerInfo } from './src/server/safeLogger.ts';
+import { startInProcessBillingScheduler } from './src/server/autoBillingCatchup.ts';
 import { validateProductionStartupConfig } from './src/server/startupConfig.ts';
 import { accountRouter } from './src/server/routes/account.ts';
 import { adminAuthRouter } from './src/server/routes/adminAuth.ts';
@@ -238,6 +239,7 @@ app.use('/api/notification-campaigns', notificationCampaignRouter);
     logServerInfo('server.listening', {
       context: { host: bindHost, port: PORT },
     });
+    startInProcessBillingScheduler();
     void (async () => {
       try {
         await ensureSeeded();

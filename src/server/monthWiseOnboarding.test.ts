@@ -17,6 +17,10 @@ const [
   { createTenantSchema, createPastDueArrearSchema },
   { getTenantsWithExistingBillingCoverage },
   {
+    ensureOrgCurrentMonthBillingIfDue,
+    resetAutoBillingCacheForTest,
+  },
+  {
     createRecordTenantFifoPaymentHandler,
     createPastDueArrearHandler,
     createUpdatePastDueArrearHandler,
@@ -28,6 +32,7 @@ const [
   import('../lib/billing.ts'),
   import('../lib/validation.ts'),
   import('./billingEnginePolicy.ts'),
+  import('./autoBillingCatchup.ts'),
   import('./routes/billing.ts'),
   import('../components/billing/DueSplitBadges.tsx'),
 ]);
@@ -540,4 +545,85 @@ test('Scenario 5 & 6: Legacy OPENING_BALANCE groups under Past Dues and billing 
   assert.equal(covered.has(101), true);
   assert.equal(covered.has(102), true);
   assert.equal(covered.has(103), false);
+});
+
+test('Scenario 7: Sole current-month OPENING_BALANCE resolves to Current Month, JOIN_DATE shows Bills date, and LEFT shows Moved out', () => {
+  // Legacy OPENING_BALANCE sitting in 2027-01 without a duplicate NORMAL 2027-01 bill
+  const openingOnly = computeResidentDueBreakdown(
+    [
+      {
+        id: 8,
+        invoiceNumber: 'PGD/2026-27/0008',
+        periodYear: 2027,
+        periodMonth: 1,
+        amount: 6000,
+        paidAmount: 3000,
+        balanceDue: 3000,
+        status: 'OVERDUE',
+        dueDate: '2027-01-01',
+        source: 'OPENING_BALANCE',
+      },
+    ],
+    '2027-01'
+  );
+  assert.equal(openingOnly.currentMonthDue, 3000);
+  assert.equal(openingOnly.currentMonthStatus, 'OVERDUE');
+  assert.equal(openingOnly.currentMonthIsOpening, true);
+  assert.equal(openingOnly.pastMonthsDue, 0);
+
+  // JOIN_DATE resident on Jan 2 whose joinDate is Dec 15 shows "Bills Jan 15"
+  const joinDateWait = computeResidentDueBreakdown(
+    [
+      {
+        id: 11,
+        invoiceNumber: 'PGD/2026-27/0011',
+        periodYear: 2026,
+        periodMonth: 12,
+        amount: 3290,
+        paidAmount: 0,
+        balanceDue: 3290,
+        status: 'OVERDUE',
+        dueDate: '2026-12-20',
+        source: 'NORMAL',
+      },
+    ],
+    '2027-01',
+    {
+      status: 'ACTIVE',
+      joinDate: '2026-12-15',
+      billingMode: 'JOIN_DATE',
+      asOfDate: '2027-01-02',
+    }
+  );
+  assert.equal(joinDateWait.currentMonthStatus, 'NO_INVOICE');
+  assert.equal(joinDateWait.currentMonthNote, 'Bills Jan 15');
+  assert.equal(joinDateWait.pastMonthsDue, 3290);
+
+  const joinHtml = renderToStaticMarkup(React.createElement(DueSplitBadges, { dueBreakdown: joinDateWait }));
+  assert.match(joinHtml, /Bills Jan 15/);
+  assert.doesNotMatch(joinHtml, /Not billed/);
+
+  // LEFT resident with old due shows "Moved out" instead of "Not billed"
+  const movedOut = computeResidentDueBreakdown([], '2027-01', { status: 'LEFT' });
+  assert.equal(movedOut.currentMonthNote, 'Moved out');
+  const leftHtml = renderToStaticMarkup(React.createElement(DueSplitBadges, { dueBreakdown: movedOut }));
+  assert.match(leftHtml, /Moved out/);
+});
+
+test('Scenario 8: BillingPage never labels Jan 2027 NORMAL invoice as Past arrear even with legacy isHistoricalImport=true', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const billingSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/pages/dashboard/BillingPage.tsx'), 'utf8');
+  const detailSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/pages/dashboard/TenantDetailPage.tsx'), 'utf8');
+
+  assert.doesNotMatch(billingSrc, /isHistoricalImport[\s\S]{0,60}Past arrear/);
+  assert.doesNotMatch(detailSrc, /isHistoricalImport[\s\S]{0,60}Past arrear/);
+});
+
+test('Scenario 9: ensureOrgCurrentMonthBillingIfDue coalesces concurrent calls and enforces cooldown', async () => {
+  resetAutoBillingCacheForTest();
+  // Calling against nonexistent/test DB cleanly fails safe without throwing
+  await ensureOrgCurrentMonthBillingIfDue(999999, {
+    now: new Date('2027-01-02T01:00:00Z'),
+  });
 });

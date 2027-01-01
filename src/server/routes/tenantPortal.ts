@@ -24,6 +24,7 @@ import {
   parseUploadedFileId,
 } from './authorization.ts';
 import { AuthRequest, requireAuth, requireRole } from '../../middleware/auth.ts';
+import { ensureOrgCurrentMonthBillingIfDue } from '../autoBillingCatchup.ts';
 import { logAudit, recordAuditTx } from '../audit.ts';
 import {
   canonicalizeUtrReference,
@@ -234,6 +235,9 @@ router.get('/overview', authenticate, requireRole('TENANT'), async (req: AuthReq
     }
 
     const effectiveOrgId = activeTenant.organizationId;
+    if (database === db) {
+      await ensureOrgCurrentMonthBillingIfDue(effectiveOrgId);
+    }
 
     const [
       orgRows,
@@ -385,7 +389,14 @@ router.get('/overview', authenticate, requireRole('TENANT'), async (req: AuthReq
             originalRentAmount: inv.originalRentAmount,
             notes: inv.notes,
           })),
-          currentYm
+          currentYm,
+          {
+            status: activeTenant.status,
+            joinDate: activeTenant.joinDate,
+            billingMode: prop?.billingMode,
+            billingDay: prop?.billingDay,
+            asOfDate: todayStr,
+          }
         );
         return { invoices: mapped, dueBreakdown };
       })(),

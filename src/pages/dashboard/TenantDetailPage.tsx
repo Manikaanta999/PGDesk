@@ -1111,7 +1111,7 @@ export function TenantDetailPage() {
                             <p className="text-slate-500 dark:text-slate-400">
                               {formatMonthYear(inv.periodMonth, inv.periodYear)} · Due {formatDateIN(inv.dueDate)}
                             </p>
-                            {(inv.source === 'HISTORICAL_ARREAR' || inv.isHistoricalImport) && inv.source !== 'OPENING_BALANCE' && (
+                            {inv.source === 'HISTORICAL_ARREAR' && (
                               <span className="mt-1 inline-flex rounded-full bg-orange-100 px-2 py-0.5 text-[10px] font-semibold text-orange-800 dark:bg-orange-950 dark:text-orange-200">
                                 Past arrear
                               </span>
@@ -1163,7 +1163,7 @@ export function TenantDetailPage() {
                                     <span>Record Pay</span>
                                   </button>
                                 )}
-                                {(inv.source === 'HISTORICAL_ARREAR' || inv.isHistoricalImport) && inv.paidAmount === 0 && (
+                                {inv.source === 'HISTORICAL_ARREAR' && inv.paidAmount === 0 && (
                                   <>
                                     <button
                                       type="button"
@@ -1292,7 +1292,7 @@ export function TenantDetailPage() {
                                         Record Pay
                                       </button>
                                     )}
-                                    {(inv.source === 'HISTORICAL_ARREAR' || inv.isHistoricalImport) && inv.paidAmount === 0 && (
+                                    {inv.source === 'HISTORICAL_ARREAR' && inv.paidAmount === 0 && (
                                       <>
                                         <button
                                           type="button"
