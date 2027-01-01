@@ -335,7 +335,7 @@ export function LoginPage() {
                 Signed in as {user.name}
               </p>
               <p className="truncate text-[#065F46] dark:text-emerald-400">
-                {user.role} · {user.email}
+                {user.role} · {user.email || (user.phone ? `+91 ${user.phone}` : '')}
               </p>
             </div>
             <div className="flex shrink-0 items-center gap-2">

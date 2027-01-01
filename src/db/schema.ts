@@ -145,6 +145,7 @@ export const organizations = pgTable(
     bankDetails: text('bank_details').notNull().default(''),
     paymentMethods: jsonb('payment_methods').$type<OrganizationPaymentMethod[]>().notNull().default([]),
     paymentInstructions: text('payment_instructions').notNull().default(''),
+    defaultTenantInviteChannel: text('default_tenant_invite_channel').notNull().default('WHATSAPP'),
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
@@ -167,6 +168,10 @@ export const organizations = pgTable(
     check(
       'organizations_pilot_entitlement_check',
       sql`NOT ${table.pilotEntitlement} OR ${table.subscriptionStatus} = 'PILOT'`
+    ),
+    check(
+      'organizations_default_tenant_invite_channel_check',
+      sql`${table.defaultTenantInviteChannel} IN ('WHATSAPP', 'EMAIL', 'BOTH')`
     ),
   ]
 );
@@ -212,7 +217,7 @@ export const users = pgTable(
       .references(() => organizations.id)
       .notNull(),
     name: text('name').notNull(),
-    email: text('email').notNull(),
+    email: text('email'),
     phone: text('phone'),
     photoUrl: text('photo_url'),
     passwordHash: text('password_hash'),
@@ -256,9 +261,18 @@ export const users = pgTable(
   },
   (table) => [
     index('users_org_idx').on(table.organizationId),
-    uniqueIndex('users_email_idx').on(table.email),
-    uniqueIndex('users_lower_email_unique_idx').on(sql`lower(trim(${table.email}))`),
+    uniqueIndex('users_email_idx').on(table.email).where(sql`${table.email} IS NOT NULL`),
+    uniqueIndex('users_lower_email_unique_idx')
+      .on(sql`lower(trim(${table.email}))`)
+      .where(sql`${table.email} IS NOT NULL`),
     index('users_phone_idx').on(table.phone),
+    uniqueIndex('users_active_phone_unique_idx')
+      .on(table.phone)
+      .where(sql`${table.phone} IS NOT NULL AND ${table.isActive} = true`),
+    check(
+      'users_email_or_phone_check',
+      sql`${table.email} IS NOT NULL OR ${table.phone} IS NOT NULL`
+    ),
   ]
 );
 
@@ -585,8 +599,9 @@ export const invitations = pgTable(
     tenantId: integer('tenant_id'),
     createdByUserId: integer('created_by_user_id').references(() => users.id),
     name: text('name').notNull(),
-    email: text('email').notNull(),
+    email: text('email'),
     phone: text('phone'),
+    deliveryChannel: text('delivery_channel').notNull().default('EMAIL'),
     role: userRoleEnum('role').notNull(),
     assignedPropertyIds: jsonb('assigned_property_ids').$type<number[]>().notNull().default([]),
     tokenHash: text('token_hash').notNull(),
@@ -607,11 +622,19 @@ export const invitations = pgTable(
       'invitations_role_scope_check',
       sql`${table.role} IN ('OWNER', 'MANAGER', 'TENANT') AND ((${table.role} = 'TENANT') = (${table.tenantId} IS NOT NULL))`
     ),
+    check(
+      'invitations_delivery_channel_check',
+      sql`${table.deliveryChannel} IN ('WHATSAPP', 'EMAIL', 'BOTH', 'LINK_ONLY')`
+    ),
+    check(
+      'invitations_contact_required_check',
+      sql`${table.email} IS NOT NULL OR ${table.phone} IS NOT NULL`
+    ),
     uniqueIndex('invitations_token_hash_idx').on(table.tokenHash),
     uniqueIndex('invitations_org_idempotency_idx').on(table.organizationId, table.idempotencyKey),
     uniqueIndex('invitations_active_org_email_role_unique_idx')
       .on(table.organizationId, sql`lower(trim(${table.email}))`, table.role)
-      .where(sql`${table.acceptedAt} IS NULL AND ${table.revokedAt} IS NULL AND ${table.expiredAt} IS NULL`),
+      .where(sql`${table.email} IS NOT NULL AND ${table.acceptedAt} IS NULL AND ${table.revokedAt} IS NULL AND ${table.expiredAt} IS NULL`),
     uniqueIndex('invitations_active_tenant_unique_idx')
       .on(table.organizationId, table.tenantId)
       .where(
@@ -751,6 +774,9 @@ export const payments = pgTable(
     confirmationTokenHash: text('confirmation_token_hash'),
     confirmationTokenExpiresAt: timestamp('confirmation_token_expires_at'),
     rejectionReason: text('rejection_reason'),
+    ocrExtractedAmount: integer('ocr_extracted_amount'),
+    ocrConfidence: text('ocr_confidence'),
+    amountMismatchFlag: boolean('amount_mismatch_flag').notNull().default(false),
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
@@ -761,6 +787,10 @@ export const payments = pgTable(
     check(
       'payments_student_confirmation_method_check',
       sql`${table.studentConfirmationMethod} IS NULL OR ${table.studentConfirmationMethod} IN ('AUTO_STUDENT_SUBMITTED', 'DESK_SIGNATURE', 'IN_APP_TAP', 'WHATSAPP_LINK', 'AUTO_72H', 'OWNER_RESOLVED')`
+    ),
+    check(
+      'payments_ocr_confidence_check',
+      sql`${table.ocrConfidence} IS NULL OR ${table.ocrConfidence} IN ('HIGH', 'MEDIUM', 'LOW', 'NONE')`
     ),
     index('payments_org_idx').on(table.organizationId),
     index('payments_invoice_idx').on(table.invoiceId),

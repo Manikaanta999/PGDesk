@@ -76,6 +76,7 @@ export interface AuthRouterDeps {
   revokeSession?: (userId: number, sessionId: string, now: Date) => Promise<void>;
   revokeAllUserSessions?: (userId: number, now: Date, tx?: OtpGuardTransaction) => Promise<void>;
   loadOrganization?: (organizationId: number) => Promise<typeof schema.organizations.$inferSelect | null>;
+  markUserLogin?: (userId: number, now: Date) => Promise<void>;
   recordAudit?: typeof logAudit;
   validateEmail?: typeof validateEmailForAccountFlow;
   enqueueSecurityNotification?: typeof enqueueOutboxNotificationSafe;
@@ -90,7 +91,7 @@ function serializeSessionUser(u: {
   id: number;
   organizationId: number;
   name: string;
-  email: string;
+  email: string | null;
   phone: string | null;
   photoUrl?: string | null;
   role: AuthenticatedRole;
@@ -100,7 +101,7 @@ function serializeSessionUser(u: {
     id: u.id,
     organizationId: u.organizationId,
     name: u.name,
-    email: u.email,
+    email: u.email ?? null,
     phone: u.phone,
     photoUrl: u.photoUrl ?? null,
     role: u.role,
@@ -151,6 +152,14 @@ export function createAuthRouter(deps: AuthRouterDeps = {}) {
         .where(eq(schema.organizations.id, organizationId))
         .limit(1);
       return org ?? null;
+    });
+  const markUserLogin =
+    deps.markUserLogin ??
+    (async (userId: number, now: Date) => {
+      await db
+        .update(schema.users)
+        .set({ lastLoginAt: now, updatedAt: now })
+        .where(eq(schema.users.id, userId));
     });
   const recordAudit = deps.recordAudit ?? logAudit;
   const validateEmail = deps.validateEmail ?? validateEmailForAccountFlow;
@@ -403,7 +412,7 @@ export function createAuthRouter(deps: AuthRouterDeps = {}) {
           expiresMinutes: 15,
         });
         const emailPayload = {
-          to: outcome.email,
+          to: outcome.email!,
           subject: rendered.subject,
           text: rendered.text,
           html: rendered.html,
@@ -672,7 +681,13 @@ export function createAuthRouter(deps: AuthRouterDeps = {}) {
           ) {
             return { kind: 'NOOP' as const };
           }
-          if (!user.isActive || user.emailVerified === false) {
+          if (!user.isActive) {
+            return { kind: 'NOOP' as const };
+          }
+          if (!user.email) {
+            return { kind: 'PHONE_ONLY_NO_EMAIL' as const };
+          }
+          if (user.emailVerified === false) {
             return { kind: 'NOOP' as const };
           }
 
@@ -702,6 +717,14 @@ export function createAuthRouter(deps: AuthRouterDeps = {}) {
         }
       );
 
+      if (outcome.kind === 'PHONE_ONLY_NO_EMAIL') {
+        return res.status(400).json({
+          code: 'PHONE_ONLY_RESET_HELP',
+          error:
+            'This account uses a mobile number without a verified email on file. Please ask your hostel owner to reset your password from Settings.',
+        });
+      }
+
       if (outcome.kind === 'PREPARED') {
         const prepared = outcome;
         const rendered = emailTemplates.passwordResetOtp({
@@ -710,7 +733,7 @@ export function createAuthRouter(deps: AuthRouterDeps = {}) {
           expiresMinutes: 15,
         });
         const emailPayload = {
-          to: prepared.email,
+          to: prepared.email!,
           subject: rendered.subject,
           text: rendered.text,
           html: rendered.html,
@@ -964,8 +987,8 @@ export function createAuthRouter(deps: AuthRouterDeps = {}) {
 
       // Prioritize exact email match before phone matches, and active accounts before inactive ones
       const sortedCandidates = [...candidates].sort((a, b) => {
-        const aExactEmail = a.email.toLowerCase() === identifier ? 0 : 1;
-        const bExactEmail = b.email.toLowerCase() === identifier ? 0 : 1;
+        const aExactEmail = (a.email ?? '').toLowerCase() === identifier ? 0 : 1;
+        const bExactEmail = (b.email ?? '').toLowerCase() === identifier ? 0 : 1;
         if (aExactEmail !== bExactEmail) return aExactEmail - bExactEmail;
         if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
         return a.id - b.id;
@@ -1029,6 +1052,7 @@ export function createAuthRouter(deps: AuthRouterDeps = {}) {
       if (
         isEmailVerificationEnabled(getEnv()) &&
         (matchedRole === 'OWNER' || matchedRole === 'MANAGER' || matchedRole === 'TENANT') &&
+        passwordMatchedUser.email !== null &&
         passwordMatchedUser.emailVerified === false
       ) {
         return res.status(403).json({
@@ -1043,10 +1067,7 @@ export function createAuthRouter(deps: AuthRouterDeps = {}) {
       // are never misreported as invalid credentials.
       let org: typeof schema.organizations.$inferSelect | null = null;
       try {
-        await db
-          .update(schema.users)
-          .set({ lastLoginAt: getNow(), updatedAt: getNow() })
-          .where(eq(schema.users.id, passwordMatchedUser.id));
+        await markUserLogin(passwordMatchedUser.id, getNow());
 
         org = await loadOrganization(passwordMatchedUser.organizationId);
       } catch (profileErr) {

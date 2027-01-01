@@ -265,7 +265,14 @@ export function TenantsPage() {
   const [admissionConflict, setAdmissionConflict] = useState<DuplicateConflictInfo | null>(null);
   const navigate = useNavigate();
   const [inviteBusyId, setInviteBusyId] = useState<number | null>(null);
-  const [inviteModalData, setInviteModalData] = useState<{ tenantName: string; email: string; url?: string; message: string } | null>(null);
+  const [inviteModalData, setInviteModalData] = useState<{
+    tenantName: string;
+    email: string;
+    phone?: string | null;
+    url?: string;
+    whatsappShareUrl?: string;
+    message: string;
+  } | null>(null);
   const [bulkInviteOpen, setBulkInviteOpen] = useState(false);
   const [admissionIdempotencyKey, setAdmissionIdempotencyKey] = useState(() =>
     typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `adm-${Date.now()}`
@@ -1066,14 +1073,20 @@ export function TenantsPage() {
     preserveScroll();
     setInviteBusyId(tenant.id);
     try {
-      const res = await apiFetch<{ message?: string; invitationUrl?: string }>(
+      const res = await apiFetch<{
+        message?: string;
+        invitationUrl?: string;
+        whatsappShareUrl?: string;
+      }>(
         `/api/invitations/tenants/${tenant.id}`,
-        { method: 'POST' }
+        { method: 'POST', body: JSON.stringify({}) }
       );
       setInviteModalData({
         tenantName: tenant.name,
         email: tenant.email || '',
+        phone: tenant.phone,
         url: res.invitationUrl,
+        whatsappShareUrl: res.whatsappShareUrl,
         message: res.message || 'Student portal invitation issued.',
       });
       showToast(res.message || 'Invitation issued');
@@ -2937,9 +2950,11 @@ export function TenantsPage() {
               </button>
             </div>
             <p className="text-xs text-slate-600 dark:text-slate-300">{inviteModalData.message}</p>
-            {inviteModalData.email && (
+            {(inviteModalData.phone || inviteModalData.email) && (
               <p className="mt-1 font-mono text-xs text-slate-500 dark:text-slate-400">
-                Email: {inviteModalData.email}
+                {[inviteModalData.phone ? `+91 ${inviteModalData.phone}` : null, inviteModalData.email || null]
+                  .filter(Boolean)
+                  .join(' · ')}
               </p>
             )}
             {inviteModalData.url && (
@@ -2968,6 +2983,17 @@ export function TenantsPage() {
                     <span>Copy</span>
                   </button>
                 </div>
+                {inviteModalData.whatsappShareUrl && (
+                  <a
+                    href={inviteModalData.whatsappShareUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-lg border border-emerald-500/40 bg-white px-3 py-1.5 text-xs font-semibold text-[#065F46] hover:bg-emerald-50 dark:border-emerald-500/35 dark:bg-slate-900 dark:text-emerald-400"
+                  >
+                    <MessageCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Share on WhatsApp</span>
+                  </a>
+                )}
               </div>
             )}
             <div className="mt-5 flex justify-end">

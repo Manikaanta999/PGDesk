@@ -1956,6 +1956,9 @@ export function createPatchSettingsHandler(deps: SettingsPatchDeps = {}) {
           gstinUpdated: Boolean(parsed.data.gstin?.trim()),
           lateFeePerDay: parsed.data.lateFeePerDay,
           gstRatePct: parsed.data.gstRatePct,
+          ...(parsed.data.defaultTenantInviteChannel
+            ? { defaultTenantInviteChannel: parsed.data.defaultTenantInviteChannel }
+            : {}),
         },
       });
 

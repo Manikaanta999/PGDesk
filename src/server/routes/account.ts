@@ -2,6 +2,7 @@ import { type Request, type RequestHandler, type Response, Router } from 'expres
 import { and, count, desc, eq, gte, inArray, isNull, lt, lte, ne, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, schema } from '../../db/index.ts';
+import { normalizePhone10 } from '../../lib/authRoles.ts';
 import {
   getAuthTestingPolicy,
   isEmailVerificationEnabled,
@@ -27,6 +28,7 @@ import {
   changePasswordSchema,
   confirmCodeSchema,
   confirmDeleteAccountOtpSchema,
+  linkGoogleAccountSchema,
   requestDeleteAccountOtpSchema,
   requestEmailChangeSchema,
   requestPhoneChangeSchema,
@@ -35,7 +37,7 @@ import {
   updateNotificationPrefsSchema,
   updateRentReminderConsentSchema,
 } from '../../lib/validation.ts';
-import { revokeFirebaseRefreshTokens } from '../../lib/firebase-admin.ts';
+import { adminAuth, revokeFirebaseRefreshTokens } from '../../lib/firebase-admin.ts';
 import {
   AuthRequest,
   getCookieOptions,
@@ -79,6 +81,9 @@ export interface AccountRouterDeps {
   database?: typeof db;
   validateEmail?: typeof validateEmailForAccountFlow;
   enqueueSecurityNotification?: typeof enqueueOutboxNotificationSafe;
+  verifyFirebaseToken?: (
+    idToken: string
+  ) => Promise<{ uid: string; email?: string; email_verified?: boolean }>;
 }
 
 const SECURITY_LOG_ACTIONS = [
@@ -88,6 +93,7 @@ const SECURITY_LOG_ACTIONS = [
   'ADMIN_PASSWORD_RESET',
   'EMAIL_CHANGED',
   'PHONE_CHANGED',
+  'GOOGLE_ACCOUNT_LINKED',
   'OTHER_SESSIONS_REVOKED',
   'ALL_SESSIONS_REVOKED',
   'ACCOUNT_PROFILE_UPDATED',
@@ -99,12 +105,6 @@ const SECURITY_LOG_ACTIONS = [
   'ACCOUNT_DELETE_OTP_REQUESTED',
   'ACCOUNT_DELETED',
 ];
-
-function normalizePhone10(raw: string): string {
-  const digits = raw.replace(/\D/g, '');
-  if (digits.length === 12 && digits.startsWith('91')) return digits.slice(2);
-  return digits.slice(-10);
-}
 
 export function createAccountRouter(deps: AccountRouterDeps = {}) {
   const router = Router();
@@ -243,6 +243,7 @@ export function createAccountRouter(deps: AccountRouterDeps = {}) {
           photoUrl: dbUser.photoUrl || null,
           role: dbUser.role,
           emailVerified: dbUser.emailVerified,
+          phoneVerified: Boolean(dbUser.phoneVerified),
           lastLoginAt: dbUser.lastLoginAt,
           notificationPrefs: sanitizeNotificationPrefs(dbUser.notificationPrefs),
           rentReminderConsent:
@@ -581,7 +582,7 @@ export function createAccountRouter(deps: AccountRouterDeps = {}) {
         if (dbUser.passwordHash && !verifyPassword(parsed.data.currentPassword || '', dbUser.passwordHash)) {
           return { kind: 'BAD_PASSWORD' as const };
         }
-        if (nextEmail === dbUser.email.toLowerCase()) {
+        if (nextEmail === (dbUser.email ?? '').toLowerCase()) {
           return { kind: 'SAME_EMAIL' as const };
         }
         if (conflictExists) {
@@ -894,6 +895,28 @@ export function createAccountRouter(deps: AccountRouterDeps = {}) {
       }
 
       const nextPhone = normalizePhone10(parsed.data.newPhone);
+      if (nextPhone.length !== 10) {
+        return res.status(400).json({ error: 'Enter a valid 10-digit Indian mobile number' });
+      }
+      if (!deps.otpGuard) {
+        const [phoneConflict] = await database
+          .select({ id: schema.users.id })
+          .from(schema.users)
+          .where(
+            and(
+              eq(schema.users.phone, nextPhone),
+              eq(schema.users.isActive, true),
+              ne(schema.users.id, authUser.id)
+            )
+          )
+          .limit(1);
+        if (phoneConflict) {
+          return res.status(409).json({
+            code: 'MOBILE_ALREADY_IN_USE',
+            error: 'That mobile number is already registered to another active account.',
+          });
+        }
+      }
       const env = getEnv();
       const smsOtpEnabled = isSmsOtpEnabled(env);
       let otpKeyring: ResetOtpHmacKeyring | undefined;
@@ -1906,6 +1929,7 @@ export function createAccountRouter(deps: AccountRouterDeps = {}) {
       const currentNow = getNow();
       const outcome = await otpGuard.withLockedUser({ kind: 'id', userId: authUser.id }, async (dbUser, updateUser) => {
         if (!dbUser || !dbUser.isActive) return { kind: 'NOT_FOUND' as const };
+        if (!dbUser.email) return { kind: 'NO_EMAIL' as const };
         if (dbUser.passwordHash && !verifyPassword(parsed.data.currentPassword || '', dbUser.passwordHash)) {
           return { kind: 'BAD_PASSWORD' as const };
         }
@@ -1941,6 +1965,11 @@ export function createAccountRouter(deps: AccountRouterDeps = {}) {
       });
 
       if (outcome.kind === 'NOT_FOUND') return res.status(404).json({ error: 'Account not found' });
+      if (outcome.kind === 'NO_EMAIL') {
+        return res.status(400).json({
+          error: 'Add an email address in Personal Profile first before requesting an account deletion code.',
+        });
+      }
       if (outcome.kind === 'BAD_PASSWORD') return res.status(400).json({ error: 'Current password is incorrect' });
       if (outcome.kind === 'LOCKED') {
         return formatLockoutResponse(
@@ -2224,6 +2253,161 @@ export function createAccountRouter(deps: AccountRouterDeps = {}) {
         organizationId: req.user?.organizationId,
       });
       return res.status(500).json({ error: 'Could not delete account right now.' });
+    }
+  });
+
+  router.post('/link-google', authMiddleware, async (req: AuthRequest, res) => {
+    try {
+      const authUser = req.user!;
+      if (authUser.role === 'ADMIN') {
+        return res.status(403).json({ error: 'Google linking is not supported for administrator accounts.' });
+      }
+      if (!(await otpGuard.checkRateLimit(`link-google:${authUser.id}`, 10, 15 * 60 * 1000))) {
+        return res.status(429).json({ error: 'Too many Google linking attempts. Please wait a few minutes.' });
+      }
+
+      const parsed = linkGoogleAccountSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: 'Valid Firebase Google token is required.' });
+      }
+
+      let decoded: { uid: string; email?: string; email_verified?: boolean };
+      try {
+        if (deps.verifyFirebaseToken) {
+          decoded = await deps.verifyFirebaseToken(parsed.data.firebaseIdToken);
+        } else {
+          if (!adminAuth) {
+            return res.status(503).json({
+              code: 'GOOGLE_AUTH_UNAVAILABLE',
+              error: 'Google Sign-In is not configured on this server.',
+            });
+          }
+          decoded = await adminAuth.verifyIdToken(parsed.data.firebaseIdToken, true);
+        }
+      } catch {
+        return res.status(401).json({
+          code: 'GOOGLE_TOKEN_INVALID',
+          error: 'Google verification failed or expired. Please try again.',
+        });
+      }
+
+      const googleEmail = String(decoded.email || '').trim().toLowerCase();
+      if (decoded.email_verified !== true || !decoded.uid || !googleEmail) {
+        return res.status(400).json({
+          error: 'Your Google account must have a verified email address.',
+        });
+      }
+
+      const now = getNow();
+      const txOutcome = await database.transaction(async (tx) => {
+        const [dbUser] = await tx
+          .select()
+          .from(schema.users)
+          .where(eq(schema.users.id, authUser.id))
+          .for('update')
+          .limit(1);
+        if (!dbUser || !dbUser.isActive) {
+          return { kind: 'NOT_FOUND' as const };
+        }
+        if (dbUser.uid && dbUser.uid !== decoded.uid) {
+          return { kind: 'ALREADY_LINKED_OTHER' as const };
+        }
+
+        const [uidConflict] = await tx
+          .select({ id: schema.users.id })
+          .from(schema.users)
+          .where(and(eq(schema.users.uid, decoded.uid), ne(schema.users.id, dbUser.id)))
+          .limit(1);
+        if (uidConflict) {
+          return { kind: 'GOOGLE_TAKEN' as const };
+        }
+
+        let nextEmail = dbUser.email;
+        let emailUpdated = false;
+        if (!nextEmail) {
+          const [emailConflict] = await tx
+            .select({ id: schema.users.id })
+            .from(schema.users)
+            .where(and(sql`lower(${schema.users.email}) = ${googleEmail}`, ne(schema.users.id, dbUser.id)))
+            .limit(1);
+          if (emailConflict) {
+            return { kind: 'EMAIL_TAKEN' as const };
+          }
+          nextEmail = googleEmail;
+          emailUpdated = true;
+        }
+
+        const [updatedUser] = await tx
+          .update(schema.users)
+          .set({
+            uid: decoded.uid,
+            email: nextEmail,
+            emailVerified: emailUpdated ? true : dbUser.emailVerified,
+            updatedAt: now,
+          })
+          .where(eq(schema.users.id, dbUser.id))
+          .returning();
+
+        if (emailUpdated && dbUser.role === 'TENANT') {
+          await tx
+            .update(schema.tenants)
+            .set({ email: googleEmail, updatedAt: now })
+            .where(
+              and(
+                eq(schema.tenants.userId, dbUser.id),
+                isNull(schema.tenants.deletedAt),
+                or(isNull(schema.tenants.email), eq(schema.tenants.email, ''))
+              )
+            );
+        }
+
+        return {
+          kind: 'LINKED' as const,
+          user: updatedUser,
+          googleEmail,
+          emailUpdated,
+        };
+      });
+
+      if (txOutcome.kind === 'NOT_FOUND') return res.status(404).json({ error: 'Account not found.' });
+      if (txOutcome.kind === 'ALREADY_LINKED_OTHER') {
+        return res.status(409).json({
+          error: 'A different Google account is already linked to this user.',
+        });
+      }
+      if (txOutcome.kind === 'GOOGLE_TAKEN') {
+        return res.status(409).json({
+          error: 'This Google account is already linked to another PGMantra user.',
+        });
+      }
+      if (txOutcome.kind === 'EMAIL_TAKEN') {
+        return res.status(409).json({
+          error: 'This Google email already belongs to another PGMantra account.',
+        });
+      }
+
+      await recordAudit({
+        user: authUser,
+        action: 'GOOGLE_ACCOUNT_LINKED',
+        entityType: 'USER',
+        entityId: authUser.id,
+        metadata: { emailUpdated: txOutcome.emailUpdated },
+      });
+
+      return res.json({
+        ok: true,
+        hasGoogleAuth: true,
+        email: txOutcome.user.email,
+        message: 'Google account linked! You can now sign in with Continue with Google anytime.',
+      });
+    } catch (err) {
+      logServerError('account.link_google_failed', err, {
+        req,
+        res,
+        actorId: req.user?.id,
+        organizationId: req.user?.organizationId,
+      });
+      return res.status(500).json({ error: 'Could not link Google account right now.' });
     }
   });
 

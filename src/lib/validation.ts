@@ -658,6 +658,8 @@ export const tenantUpiSubmissionSchema = z.object({
       }
     }),
   screenshotUrl: z.string().trim().optional().nullable(),
+  ocrExtractedAmount: z.coerce.number().int().min(1).max(500000).nullable().optional(),
+  ocrConfidence: z.enum(['HIGH', 'MEDIUM', 'LOW', 'NONE']).nullable().optional(),
   notes: z.string().trim().max(240).optional(),
   idempotencyKey: z.string().trim().min(8).max(120),
 });
@@ -811,6 +813,7 @@ export const updateSettingsSchema = z.object({
     .default(''),
   bankDetails: z.string().trim().max(400).optional().default(''),
   paymentInstructions: z.string().trim().max(500).optional().default(''),
+  defaultTenantInviteChannel: z.enum(['WHATSAPP', 'EMAIL', 'BOTH']).optional(),
 });
 
 export const inviteStaffSchema = z.object({
@@ -823,6 +826,16 @@ export const inviteStaffSchema = z.object({
 export const invitationAcceptSchema = z.object({
   token: z.string().trim().min(32).max(128),
   password: newPasswordZodField('Password'),
+  email: z.string().trim().email('Enter a valid email address').optional().or(z.literal('')),
+}).strict();
+
+export const invitationAcceptGoogleSchema = z.object({
+  token: z.string().trim().min(32).max(128),
+  firebaseIdToken: z.string().trim().min(20).max(8192),
+}).strict();
+
+export const linkGoogleAccountSchema = z.object({
+  firebaseIdToken: z.string().trim().min(20).max(8192),
 }).strict();
 
 export const platformOrganizationInvitationSchema = z.object({

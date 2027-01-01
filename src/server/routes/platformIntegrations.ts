@@ -456,10 +456,10 @@ export function createPlatformIntegrationsHandlers(deps: PlatformIntegrationsDep
         const rendered = emailTemplates.supportNotification({
           subject: 'PGMantra Admin Email Health Test',
           heading: 'Admin Integration Diagnostic Email',
-          intro: `Hello ${actor.name || 'Platform Admin'}, this diagnostic email was triggered at ${formatIstTimestamp()} IST by ${actor.email}.`,
+          intro: `Hello ${actor.name || 'Platform Admin'}, this diagnostic email was triggered at ${formatIstTimestamp()} IST by ${actor.email || 'Platform Admin'}.`,
           details: [
             { label: 'Channel', value: 'Resend Transactional API' },
-            { label: 'Triggered By', value: actor.email },
+            { label: 'Triggered By', value: actor.email || actor.name || 'Platform Admin' },
             ...(parsed.data.note ? [{ label: 'Note', value: parsed.data.note }] : []),
           ],
         });

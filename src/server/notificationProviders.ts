@@ -152,6 +152,26 @@ export function createNotificationProviders(
           joinDate: String(input.payloadJson?.joinDate ?? input.dueDate ?? ''),
         });
       }
+      if (nType === 'TENANT_INVITATION') {
+        const invitationUrl = String(input.payloadJson?.invitationUrl ?? '').trim();
+        if (!invitationUrl) {
+          return {
+            kind: 'unavailable',
+            channel: 'none',
+            skipped: true,
+            reason: 'Missing invitation URL for WhatsApp tenant invitation.',
+          };
+        }
+        return sendWhatsApp({
+          type: 'TENANT_INVITATION',
+          ...(input.organizationId !== undefined ? { organizationId: input.organizationId } : {}),
+          recipient: input.recipient,
+          propertyName: String(input.payloadJson?.propertyName ?? input.propertyName ?? 'Your Hostel'),
+          tenantName: String(input.payloadJson?.tenantName ?? 'Resident'),
+          roomLabel: String(input.payloadJson?.roomLabel ?? input.propertyName ?? 'Student Portal'),
+          invitationUrl,
+        });
+      }
       if (nType === 'COMPLAINT_UPDATE' || nType === 'COMPLAINT_STATUS') {
         return sendWhatsApp({
           type: 'COMPLAINT_STATUS',

@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { NextFunction, Request, Response } from 'express';
-import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 import { db, schema } from '../db/index.ts';
 import { isEmailVerificationEnabled } from '../lib/authPolicy.ts';
 import {
@@ -27,7 +27,7 @@ export interface AuthUser {
   id: number;
   organizationId: number;
   name: string;
-  email: string;
+  email: string | null;
   phone: string | null;
   photoUrl?: string | null;
   role: AuthenticatedRole;
@@ -47,10 +47,15 @@ export const GOOGLE_DEMO_ACCESS_REQUIRED_CODE = 'GOOGLE_DEMO_ACCESS_REQUIRED';
 export const GOOGLE_DEMO_ACCESS_REQUIRED_MESSAGE =
   'PGMantra is not yet publicly released. Please contact the administrator to request demo access.';
 
+export type AuthResolutionErrorCode =
+  | typeof GOOGLE_DEMO_ACCESS_REQUIRED_CODE
+  | 'INVITATION_PENDING'
+  | 'ACCOUNT_NOT_FOUND';
+
 interface AuthResolutionError {
   authError: {
-    code: typeof GOOGLE_DEMO_ACCESS_REQUIRED_CODE;
-    message: typeof GOOGLE_DEMO_ACCESS_REQUIRED_MESSAGE;
+    code: AuthResolutionErrorCode;
+    message: string;
   };
 }
 
@@ -169,6 +174,7 @@ async function loadUserById(
     !options.skipEmailVerificationCheck &&
     isEmailVerificationEnabled() &&
     (u.role === 'OWNER' || u.role === 'MANAGER' || u.role === 'TENANT') &&
+    u.email !== null &&
     u.emailVerified === false
   ) {
     return null;
@@ -318,7 +324,49 @@ export async function resolveFirebaseSessionUser(
       }
     );
 
-    if (firebaseAccount.kind === 'REJECTED') return googleDemoAccessRequired();
+    if (firebaseAccount.kind === 'REJECTED') {
+      const normalizedEmail = decoded.email?.trim().toLowerCase();
+      if (decoded.email_verified === true && normalizedEmail) {
+        const [pendingInvite] = await db
+          .select({ id: schema.invitations.id })
+          .from(schema.invitations)
+          .where(
+            and(
+              sql`lower(trim(${schema.invitations.email})) = ${normalizedEmail}`,
+              isNull(schema.invitations.acceptedAt),
+              isNull(schema.invitations.revokedAt),
+              isNull(schema.invitations.expiredAt),
+              gt(schema.invitations.expiresAt, new Date())
+            )
+          )
+          .limit(1);
+        if (pendingInvite) {
+          return {
+            authError: {
+              code: 'INVITATION_PENDING',
+              message:
+                'You have a pending invite — please open your invite link from WhatsApp or Email to activate your account with Google.',
+            },
+          };
+        }
+
+        const [existingByEmail] = await db
+          .select({ id: schema.users.id })
+          .from(schema.users)
+          .where(sql`lower(trim(${schema.users.email})) = ${normalizedEmail}`)
+          .limit(1);
+        if (!existingByEmail) {
+          return {
+            authError: {
+              code: 'ACCOUNT_NOT_FOUND',
+              message:
+                'No PGMantra account is linked to this Google email yet. Sign in with your phone/email and password first, then link Google in Account Settings.',
+            },
+          };
+        }
+      }
+      return googleDemoAccessRequired();
+    }
 
     const user = await loadUserById(
       firebaseAccount.account.id,

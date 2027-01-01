@@ -99,6 +99,9 @@ interface PendingApproval {
   reference: string;
   paidAt: string;
   screenshotUrl?: string | null;
+  ocrExtractedAmount?: number | null;
+  ocrConfidence?: string | null;
+  amountMismatchFlag?: boolean;
   notes: string | null;
 }
 
@@ -855,6 +858,15 @@ export function BillingPage() {
                             {matchQuality === 'LAST4_AND_AMOUNT' && (
                               <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-900 dark:text-emerald-200">
                                 Last 4 + Amount Match
+                              </span>
+                            )}
+                            {(pa.amountMismatchFlag ||
+                              (pa.ocrExtractedAmount != null && Math.abs(pa.ocrExtractedAmount - pa.amount) >= 1)) && (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-bold text-white">
+                                <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+                                Amount Mismatch: Screenshot{' '}
+                                {pa.ocrExtractedAmount != null ? formatINR(pa.ocrExtractedAmount) : '?'} vs Entered{' '}
+                                {formatINR(pa.amount)}
                               </span>
                             )}
                           </div>

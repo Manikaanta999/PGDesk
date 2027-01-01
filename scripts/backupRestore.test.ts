@@ -90,8 +90,8 @@ test('backup-pgdesk creates deterministic manifest, inventories PGDENC blobs, an
     const manifest = result.manifest;
     assert.equal(manifest.manifestVersion, 1);
     assert.equal(manifest.backupId, 'pgdesk-2026-12-07T14-00-00-000Z-nightly');
-    assert.equal(manifest.schemaBaseline.latestMigrationTag, '0040_spooky_namorita');
-    assert.equal(manifest.schemaBaseline.migrationCount, 41);
+    assert.equal(manifest.schemaBaseline.latestMigrationTag, '0041_odd_rachel_grey');
+    assert.equal(manifest.schemaBaseline.migrationCount, 42);
     assert.equal(manifest.database.included, true);
     assert.equal(manifest.database.sourceEnvVar, 'BACKUP_TEST_DB_URL');
     assert.deepEqual(manifest.database.target, {

@@ -5,7 +5,7 @@ export interface FirebaseAuthAccount {
   uid: string | null;
   organizationId: number;
   name: string;
-  email: string;
+  email: string | null;
   phone: string | null;
   photoUrl: string | null;
   role: string;
@@ -61,7 +61,7 @@ export async function resolveFirebaseAccount(
   const emailAccount = await repository.findByEmail(email);
   if (
     !isPermittedActiveAccount(emailAccount) ||
-    emailAccount.email.trim().toLowerCase() !== email
+    (emailAccount.email ?? '').trim().toLowerCase() !== email
   ) {
     return { kind: 'REJECTED' };
   }
@@ -75,7 +75,7 @@ export async function resolveFirebaseAccount(
   if (
     linkedAccount?.uid === identity.uid &&
     isPermittedActiveAccount(linkedAccount) &&
-    linkedAccount.email.trim().toLowerCase() === email
+    (linkedAccount.email ?? '').trim().toLowerCase() === email
   ) {
     return { kind: 'AUTHORIZED', account: linkedAccount };
   }
@@ -84,7 +84,7 @@ export async function resolveFirebaseAccount(
   if (
     concurrentlyLinkedAccount?.id === emailAccount.id &&
     isPermittedActiveAccount(concurrentlyLinkedAccount) &&
-    concurrentlyLinkedAccount.email.trim().toLowerCase() === email
+    (concurrentlyLinkedAccount.email ?? '').trim().toLowerCase() === email
   ) {
     return { kind: 'AUTHORIZED', account: concurrentlyLinkedAccount };
   }

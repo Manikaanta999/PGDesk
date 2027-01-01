@@ -63,7 +63,7 @@ export function selectOtpGuardUser(
   }
 
   const identifierLower = lookup.identifier.trim().toLowerCase();
-  const exactEmailMatch = sorted.find((u) => u.email.toLowerCase() === identifierLower);
+  const exactEmailMatch = sorted.find((u) => (u.email ?? '').toLowerCase() === identifierLower);
   if (exactEmailMatch) {
     return exactEmailMatch;
   }
@@ -169,9 +169,9 @@ export function createMemoryOtpGuardStore(
 
   function matchesLookup(u: OtpGuardUserRecord, lookup: OtpGuardUserLookup): boolean {
     if (lookup.kind === 'id') return u.id === lookup.userId;
-    if (lookup.kind === 'email') return u.email.toLowerCase() === lookup.email.trim().toLowerCase();
+    if (lookup.kind === 'email') return (u.email ?? '').toLowerCase() === lookup.email.trim().toLowerCase();
     const idLower = lookup.identifier.trim().toLowerCase();
-    if (u.email.toLowerCase() === idLower) return true;
+    if ((u.email ?? '').toLowerCase() === idLower) return true;
     if (!idLower.includes('@') && lookup.normalizedPhone.length === 10 && u.phone === lookup.normalizedPhone) return true;
     return false;
   }

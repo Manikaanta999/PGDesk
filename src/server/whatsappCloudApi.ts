@@ -35,6 +35,15 @@ export type WhatsAppNotificationInput =
       joinDate: string;
     }
   | {
+      type: 'TENANT_INVITATION';
+      organizationId?: number;
+      recipient: string;
+      propertyName: string;
+      tenantName: string;
+      roomLabel: string;
+      invitationUrl: string;
+    }
+  | {
       type: 'COMPLAINT_STATUS';
       organizationId?: number;
       recipient: string;
@@ -371,6 +380,7 @@ const TEMPLATE_ENVIRONMENT_KEYS = {
   RENT_REMINDER: 'WHATSAPP_TEMPLATE_RENT_REMINDER',
   PAYMENT_CONFIRMATION: 'WHATSAPP_TEMPLATE_PAYMENT_CONFIRMATION',
   TENANT_ADMISSION: 'WHATSAPP_TEMPLATE_TENANT_ADMISSION',
+  TENANT_INVITATION: 'WHATSAPP_TEMPLATE_TENANT_INVITATION',
   COMPLAINT_STATUS: 'WHATSAPP_TEMPLATE_COMPLAINT_STATUS',
   SUBSCRIPTION_ALERT: 'WHATSAPP_TEMPLATE_SUBSCRIPTION_ALERT',
 } as const;
@@ -420,6 +430,8 @@ function templateValues(
       return [input.propertyName, String(input.amountPaid), input.paidDate, input.receiptNumber];
     case 'TENANT_ADMISSION':
       return [input.propertyName, input.tenantName, input.roomLabel, input.joinDate];
+    case 'TENANT_INVITATION':
+      return [input.propertyName, input.tenantName, input.roomLabel, input.invitationUrl];
     case 'COMPLAINT_STATUS':
       return [input.propertyName, input.complaintTitle, input.status];
     case 'SUBSCRIPTION_ALERT':

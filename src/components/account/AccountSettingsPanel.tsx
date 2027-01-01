@@ -35,11 +35,12 @@ interface AccountDataResponse {
   profile: {
     id: number;
     name: string;
-    email: string;
+    email: string | null;
     phone: string;
     photoUrl: string | null;
     role: 'OWNER' | 'MANAGER' | 'TENANT';
     emailVerified: boolean;
+    phoneVerified?: boolean;
     lastLoginAt: string | null;
     notificationPrefs: NotificationPrefsShape;
     rentReminderConsent?: { email: boolean; whatsapp: boolean };
@@ -159,11 +160,12 @@ function formatSecurityActionLabel(action: string): string {
 }
 
 export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSettingsPanelProps) {
-  const { authPolicy: contextPolicy, refreshSession, applySessionToken, logoutAll } = useAuth();
+  const { authPolicy: contextPolicy, googleAuthEnabled, linkGoogleAccount, refreshSession, applySessionToken, logoutAll } = useAuth();
   const { language } = useLanguage();
   const isTe = language === 'te';
   const { showToast } = useToast();
   const [expandedSessionIds, setExpandedSessionIds] = useState<Record<number, boolean>>({});
+  const [linkingGoogle, setLinkingGoogle] = useState(false);
 
   const [section, setSection] = useState<'profile' | 'security' | 'notifications'>(initialSection);
   const [data, setData] = useState<AccountDataResponse | null>(null);
@@ -701,14 +703,16 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
                     <h3 className="font-display text-sm font-semibold">Login Email Address</h3>
                   </div>
                   <p className="mt-1.5 font-mono text-sm font-medium text-slate-900 dark:text-white">
-                    {profile.email}
+                    {profile.email || 'Not added yet'}
                   </p>
                   <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                    {emailVerificationEnabled
-                      ? profile.emailVerified
-                        ? 'Verified for sign-in and password reset'
-                        : 'Verification pending'
-                      : 'Email verification is disabled during testing'}
+                    {!profile.email
+                      ? 'Add an email to enable Google Sign-In and email password resets'
+                      : emailVerificationEnabled
+                        ? profile.emailVerified
+                          ? 'Verified for sign-in and password reset'
+                          : 'Verification pending'
+                        : 'Email verification is disabled during testing'}
                   </p>
                 </div>
                 <button
@@ -716,7 +720,7 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
                   onClick={() => setEmailChangeOpen((v) => !v)}
                   className="shrink-0 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
                 >
-                  {emailChangeOpen ? 'Cancel' : 'Change Email'}
+                  {emailChangeOpen ? 'Cancel' : profile.email ? 'Change Email' : 'Add Email'}
                 </button>
               </div>
 
@@ -922,6 +926,49 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
                     </form>
                   )}
                 </div>
+              )}
+            </div>
+          </div>
+
+          {/* Google Account Linking Card */}
+          <div className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+              <div>
+                <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-white">
+                  Google Sign-In Account
+                </h3>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  {profile.hasGoogleAuth
+                    ? 'Your Google account is linked. You can sign in using Continue with Google or your mobile/email password.'
+                    : 'Link your Google account so you can log in with 1 tap via Continue with Google.'}
+                </p>
+              </div>
+              {profile.hasGoogleAuth ? (
+                <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-emerald-500/15 px-3 py-1 text-xs font-semibold text-[#065F46] dark:text-emerald-300">
+                  <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Google Linked</span>
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  disabled={!googleAuthEnabled || !linkGoogleAccount || linkingGoogle}
+                  onClick={() => {
+                    if (!linkGoogleAccount || linkingGoogle) return;
+                    setLinkingGoogle(true);
+                    void linkGoogleAccount()
+                      .then((res) => {
+                        showToast(res.message);
+                        return loadAccount();
+                      })
+                      .catch((err: any) => {
+                        showToast(err?.message || 'Could not link Google account', 'error');
+                      })
+                      .finally(() => setLinkingGoogle(false));
+                  }}
+                  className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
+                >
+                  <span>{linkingGoogle ? 'Linking Google...' : 'Link Google Account'}</span>
+                </button>
               )}
             </div>
           </div>

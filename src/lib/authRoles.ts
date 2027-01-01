@@ -28,6 +28,20 @@ export function isRoleAllowedOnPath(role: AppUserRole, pathname: string): boolea
   return true;
 }
 
+export function normalizePhone10(raw: string | null | undefined): string {
+  const digitsOnly = String(raw || '').replace(/\D/g, '');
+  if (digitsOnly.length === 12 && digitsOnly.startsWith('91')) {
+    return digitsOnly.slice(2);
+  }
+  if (digitsOnly.length === 11 && digitsOnly.startsWith('0')) {
+    return digitsOnly.slice(1);
+  }
+  if (digitsOnly.length > 10) {
+    return digitsOnly.slice(-10);
+  }
+  return digitsOnly;
+}
+
 export function normalizeLoginIdentifier(raw: string): {
   identifier: string;
   normalizedPhone: string;
@@ -36,13 +50,7 @@ export function normalizeLoginIdentifier(raw: string): {
   if (identifier.includes('@')) {
     return { identifier, normalizedPhone: '' };
   }
-  const digitsOnly = identifier.replace(/\D/g, '');
-  const normalizedPhone =
-    digitsOnly.length === 12 && digitsOnly.startsWith('91')
-      ? digitsOnly.slice(2)
-      : digitsOnly.length === 11 && digitsOnly.startsWith('0')
-        ? digitsOnly.slice(1)
-        : digitsOnly;
+  const normalizedPhone = normalizePhone10(identifier);
   return { identifier, normalizedPhone };
 }
 
@@ -144,6 +152,28 @@ export function classifyGoogleSessionExchangeError(error: unknown): ClassifiedAu
     };
   }
   if (status === 403) {
+    if (code === 'INVITATION_PENDING') {
+      return {
+        code: 'INVITATION_PENDING',
+        message:
+          anyErr?.message ||
+          'You have a pending invite — please open your invite link from WhatsApp or Email to activate your account with Google.',
+        isNetwork: false,
+        isProfileError: false,
+        requiresVerification: false,
+      };
+    }
+    if (code === 'ACCOUNT_NOT_FOUND') {
+      return {
+        code: 'ACCOUNT_NOT_FOUND',
+        message:
+          anyErr?.message ||
+          'No PGMantra account is linked to this Google email yet. Sign in with your phone/email and password first, then link Google in Account Settings.',
+        isNetwork: false,
+        isProfileError: false,
+        requiresVerification: false,
+      };
+    }
     return {
       code: code === 'GOOGLE_DEMO_ACCESS_REQUIRED'
         ? 'GOOGLE_DEMO_ACCESS_REQUIRED'

@@ -2120,7 +2120,7 @@ test('login blocks unverified OWNER, MANAGER, and TENANT accounts; forgot-passwo
         return { sent: true, channel: 'resend' as const };
       },
       findLoginCandidates: async (identifier) => {
-        const user = store.getUsers().find((u) => u.email.toLowerCase() === identifier.toLowerCase());
+        const user = store.getUsers().find((u) => (u.email ?? '').toLowerCase() === identifier.toLowerCase());
         if (!user) return [];
         return [
           {

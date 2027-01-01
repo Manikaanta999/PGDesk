@@ -14,7 +14,7 @@ export interface SessionUser {
   id: number;
   organizationId: number;
   name: string;
-  email: string;
+  email: string | null;
   phone: string | null;
   photoUrl?: string | null;
   role: AuthenticatedRole;
@@ -47,6 +47,7 @@ export interface SessionOrg {
   address: string;
   bankDetails?: string;
   paymentInstructions?: string;
+  defaultTenantInviteChannel?: 'WHATSAPP' | 'EMAIL' | 'BOTH';
 }
 
 const DEFAULT_AUTH_POLICY: AuthTestingPolicy = {
@@ -70,7 +71,9 @@ export interface AuthContextValue {
   refreshSession: () => Promise<SessionUser | null>;
   applySessionToken: (token?: string, cookieOnly?: boolean) => void;
   loginWithCredentials: (identifier: string, password: string) => Promise<SessionUser>;
-  acceptInvitation: (token: string, password: string) => Promise<SessionUser>;
+  acceptInvitation: (token: string, password: string, email?: string) => Promise<SessionUser>;
+  acceptInvitationWithGoogle?: (token: string) => Promise<SessionUser>;
+  linkGoogleAccount?: () => Promise<{ email: string | null; message: string }>;
   requestAccountOtp?: (email: string) => Promise<{ ok: boolean; message: string }>;
   verifyTenantOtp: (email: string, otp: string) => Promise<SessionUser>;
   forgotPassword: (identifier: string) => Promise<{ ok: boolean; message: string }>;
@@ -258,7 +261,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   const acceptInvitation = useCallback(
-    async (token: string, password: string): Promise<SessionUser> => {
+    async (token: string, password: string, email?: string): Promise<SessionUser> => {
       if (auth?.currentUser) {
         await firebaseSignOut(auth).catch(() => {});
       }
@@ -269,7 +272,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         cookieOnly?: boolean;
       }>('/api/invitations/accept', {
         method: 'POST',
-        body: JSON.stringify({ token, password }),
+        body: JSON.stringify({
+          token,
+          password,
+          ...(email && email.trim() ? { email: email.trim() } : {}),
+        }),
       });
       if (!res.user || !res.organization) {
         throw new ApiError('Invitation could not be accepted.', 400);
@@ -278,6 +285,103 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     },
     [applyAuthResult]
   );
+
+  const acceptInvitationWithGoogle = useCallback(
+    async (token: string): Promise<SessionUser> => {
+      if (!auth || !googleAuthProvider) {
+        throw new Error('Google Sign-In is not configured for this deployment.');
+      }
+      const firebaseAuth = auth;
+      manualAuthBusyRef.current = true;
+      try {
+        if (firebaseAuth.currentUser) {
+          await firebaseSignOut(firebaseAuth).catch(() => {});
+        }
+        let fbToken = '';
+        try {
+          const credential = await signInWithPopup(firebaseAuth, googleAuthProvider);
+          fbToken = await credential.user.getIdToken();
+        } catch (fbErr: any) {
+          const fbCode = String(fbErr?.code || '');
+          if (fbCode === 'auth/unauthorized-domain') {
+            throw new ApiError(
+              'Google Sign-In is not authorized for this domain yet.',
+              403,
+              { code: 'AUTH_UNAUTHORIZED_DOMAIN' }
+            );
+          }
+          if (fbCode === 'auth/popup-blocked' || fbCode === 'auth/popup-closed-by-user') {
+            throw new ApiError(
+              'Google Sign-In popup was blocked or closed. Please allow popups or set a password below.',
+              400,
+              { code: 'AUTH_POPUP_BLOCKED' }
+            );
+          }
+          throw fbErr;
+        }
+        if (!fbToken) {
+          throw new ApiError('Could not retrieve Google sign-in token. Please try again.', 401);
+        }
+        try {
+          const res = await apiFetch<{
+            user: SessionUser;
+            organization?: SessionOrg | null;
+            token?: string;
+            cookieOnly?: boolean;
+          }>('/api/invitations/accept-google', {
+            method: 'POST',
+            body: JSON.stringify({ token, firebaseIdToken: fbToken }),
+          });
+          if (!res.user || !res.organization) {
+            throw new ApiError('Invitation could not be accepted.', 400);
+          }
+          return applyAuthResult(res);
+        } catch (err) {
+          await firebaseSignOut(firebaseAuth).catch(() => {});
+          throw err;
+        }
+      } finally {
+        manualAuthBusyRef.current = false;
+      }
+    },
+    [applyAuthResult]
+  );
+
+  const linkGoogleAccount = useCallback(async (): Promise<{ email: string | null; message: string }> => {
+    if (!auth || !googleAuthProvider) {
+      throw new Error('Google Sign-In is not configured for this deployment.');
+    }
+    const firebaseAuth = auth;
+    manualAuthBusyRef.current = true;
+    try {
+      if (firebaseAuth.currentUser) {
+        await firebaseSignOut(firebaseAuth).catch(() => {});
+      }
+      let fbToken = '';
+      try {
+        const credential = await signInWithPopup(firebaseAuth, googleAuthProvider);
+        fbToken = await credential.user.getIdToken();
+      } catch (fbErr: any) {
+        const fbCode = String(fbErr?.code || '');
+        if (fbCode === 'auth/popup-blocked' || fbCode === 'auth/popup-closed-by-user') {
+          throw new ApiError('Google popup was blocked or closed. Please allow popups and try again.', 400);
+        }
+        throw fbErr;
+      }
+      if (!fbToken) {
+        throw new ApiError('Google token verification failed. Please try again.', 401);
+      }
+      const res = await apiFetch<{ ok: boolean; email: string | null; message: string }>('/api/account/link-google', {
+        method: 'POST',
+        body: JSON.stringify({ firebaseIdToken: fbToken }),
+      });
+      await firebaseSignOut(firebaseAuth).catch(() => {});
+      await refreshSession();
+      return { email: res.email ?? null, message: res.message };
+    } finally {
+      manualAuthBusyRef.current = false;
+    }
+  }, [refreshSession]);
 
   const requestAccountOtp = useCallback(async (email: string) => {
     return apiFetch<{ ok: boolean; message: string }>('/api/auth/request-otp', {
@@ -479,6 +583,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         applySessionToken,
         loginWithCredentials,
         acceptInvitation,
+        acceptInvitationWithGoogle,
+        linkGoogleAccount,
         requestAccountOtp,
         verifyTenantOtp,
         forgotPassword,

@@ -732,6 +732,21 @@ router.post('/payments', authenticate, requireRole('TENANT'), async (req: AuthRe
     }
 
     const d = parsed.data;
+    const ocrExtractedAmount = d.ocrExtractedAmount ?? null;
+    const ocrConfidence = d.ocrConfidence ?? null;
+    const hasAmountDelta =
+      ocrExtractedAmount !== null && Math.abs(ocrExtractedAmount - d.amount) >= 1;
+    if (ocrConfidence === 'HIGH' && hasAmountDelta) {
+      return res.status(400).json({
+        code: 'AMOUNT_MISMATCH',
+        error: `Amount mismatch: Screenshot shows ₹${ocrExtractedAmount}, but you entered ₹${d.amount}. Please enter the exact paid amount or upload the correct screenshot.`,
+        ocrExtractedAmount,
+        enteredAmount: d.amount,
+      });
+    }
+    const amountMismatchFlag = Boolean(
+      hasAmountDelta && (ocrConfidence === 'MEDIUM' || ocrConfidence === 'LOW')
+    );
     let screenshotFileId: number | null = null;
     if (isUploadedFileReference(d.screenshotUrl)) {
       screenshotFileId = parseUploadedFileId(d.screenshotUrl);
@@ -888,6 +903,9 @@ router.post('/payments', authenticate, requireRole('TENANT'), async (req: AuthRe
           reference: d.reference,
           screenshotUrl: d.screenshotUrl || null,
           screenshotSha256: screenshotSha256 || null,
+          ocrExtractedAmount,
+          ocrConfidence,
+          amountMismatchFlag,
           approvalStatus: 'PENDING_APPROVAL',
           paidAt: new Date().toISOString().slice(0, 10),
           idempotencyKey: d.idempotencyKey,

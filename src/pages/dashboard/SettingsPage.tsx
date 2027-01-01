@@ -81,6 +81,7 @@ export function SettingsPage() {
     bankDetails: '',
     paymentMethods: [] as OrganizationPaymentMethod[],
     paymentInstructions: '',
+    defaultTenantInviteChannel: 'WHATSAPP' as 'WHATSAPP' | 'EMAIL' | 'BOTH',
   });
   const [quota, setQuota] = useState<{
     propertiesCount: number;
@@ -178,6 +179,11 @@ export function SettingsPage() {
           bankDetails: res.organization.bankDetails || '',
           paymentMethods: resolvedMethods,
           paymentInstructions: res.organization.paymentInstructions || '',
+          defaultTenantInviteChannel:
+            res.organization.defaultTenantInviteChannel === 'EMAIL' ||
+            res.organization.defaultTenantInviteChannel === 'BOTH'
+              ? res.organization.defaultTenantInviteChannel
+              : 'WHATSAPP',
         });
       }
       if (res.quota) {
@@ -830,6 +836,47 @@ export function SettingsPage() {
                       placeholder="e.g., Pay rent before the 5th via UPI or at the hostel office between 9 AM and 7 PM."
                       className={inputClass}
                     />
+                  </div>
+                </div>
+                <div className="sm:col-span-2 lg:col-span-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-[#050A14]">
+                  <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+                    <div>
+                      <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-white">
+                        Tenant Portal Invite Delivery
+                      </h3>
+                      <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                        Choose how student portal activation links are sent by default. WhatsApp works even when a student has no email.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(
+                        [
+                          { id: 'WHATSAPP', label: 'WhatsApp (Recommended)' },
+                          { id: 'EMAIL', label: 'Email' },
+                          { id: 'BOTH', label: 'Both' },
+                        ] as const
+                      ).map((opt) => {
+                        const selected = orgForm.defaultTenantInviteChannel === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            disabled={!isOwner}
+                            onClick={() =>
+                              setOrgForm((prev) => ({ ...prev, defaultTenantInviteChannel: opt.id }))
+                            }
+                            aria-pressed={selected}
+                            className={`min-h-[38px] rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-60 ${
+                              selected
+                                ? 'bg-[#065F46] text-white'
+                                : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 </div>
               </div>

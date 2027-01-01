@@ -50,9 +50,12 @@ interface BulkResultItem {
   tenantId: number;
   name: string;
   email: string | null;
+  phone?: string | null;
+  deliveryChannel?: 'WHATSAPP' | 'EMAIL' | 'BOTH';
   status: 'SENT' | 'SKIPPED' | 'FAILED';
   reason?: string;
   invitationUrl?: string;
+  whatsappShareUrl?: string;
 }
 
 interface BulkInviteResponse {
@@ -63,6 +66,8 @@ interface BulkInviteResponse {
   results: BulkResultItem[];
   quota: InvitationQuotaSummary;
 }
+
+type InviteChannel = 'WHATSAPP' | 'EMAIL' | 'BOTH';
 
 interface BulkInviteModalProps {
   propertyId?: number | null;
@@ -91,24 +96,31 @@ export function BulkInviteModal({
   const [emailConfigured, setEmailConfigured] = useState(true);
   const [search, setSearch] = useState('');
   const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set(initialSelectedIds));
-  const [sendWhatsapp, setSendWhatsapp] = useState(false);
+  const [channel, setChannel] = useState<InviteChannel | null>(null);
   const [deliveryReport, setDeliveryReport] = useState<BulkInviteResponse | null>(null);
 
-  const loadEligible = useCallback(async () => {
+  const loadEligible = useCallback(async (overrideChannel?: InviteChannel | null) => {
     setLoading(true);
     setLoadError(null);
     try {
       const params = new URLSearchParams();
       if (propertyId) params.set('propertyId', String(propertyId));
+      const targetChannel = overrideChannel !== undefined ? overrideChannel : channel;
+      if (targetChannel) params.set('channel', targetChannel);
       const qs = params.toString();
       const res = await apiFetch<{
         tenants: EligibleInviteTenant[];
         quota: InvitationQuotaSummary;
         emailConfigured: boolean;
+        defaultChannel?: InviteChannel;
+        effectiveChannel?: InviteChannel;
       }>(`/api/invitations/tenants/eligible${qs ? `?${qs}` : ''}`);
       setTenants(res.tenants);
       setQuota(res.quota);
       setEmailConfigured(res.emailConfigured);
+      if (res.effectiveChannel && channel === null) {
+        setChannel(res.effectiveChannel);
+      }
 
       const eligibleIdSet = new Set(res.tenants.filter((t) => t.canInvite).map((t) => t.id));
       setSelectedIds((prev) => {
@@ -126,7 +138,7 @@ export function BulkInviteModal({
     } finally {
       setLoading(false);
     }
-  }, [propertyId]);
+  }, [propertyId, channel]);
 
   useEffect(() => {
     void loadEligible();
@@ -151,7 +163,13 @@ export function BulkInviteModal({
     [tenants]
   );
 
-  const maxAllowed = quota ? Math.max(0, quota.effectiveRemaining) : 100;
+  const effectiveChannel: InviteChannel = channel ?? 'WHATSAPP';
+  const maxAllowed =
+    effectiveChannel === 'WHATSAPP'
+      ? 100
+      : quota
+        ? Math.max(0, quota.effectiveRemaining)
+        : 100;
 
   const toggleStudent = (id: number) => {
     setSelectedIds((prev) => {
@@ -214,7 +232,7 @@ export function BulkInviteModal({
         method: 'POST',
         body: JSON.stringify({
           tenantIds: Array.from(selectedIds),
-          sendWhatsapp,
+          channel: effectiveChannel,
         }),
       });
       setDeliveryReport(res);
@@ -372,11 +390,21 @@ export function BulkInviteModal({
                         {formatTitleCase(r.name)}
                       </p>
                       <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
-                        {r.email || 'No email'}
+                        {r.email || (r.phone ? `+91 ${r.phone}` : 'No contact')}
                         {r.reason ? ` · ${r.reason}` : ''}
                       </p>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {r.whatsappShareUrl && (
+                        <a
+                          href={r.whatsappShareUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="pg-btn-secondary min-h-[34px] px-2.5 text-[11px] text-[#065F46] dark:text-emerald-400"
+                        >
+                          <span>Share on WhatsApp</span>
+                        </a>
+                      )}
                       {r.invitationUrl && (
                         <button
                           type="button"
@@ -424,6 +452,33 @@ export function BulkInviteModal({
             <>
               {/* Search + Bulk Select Controls */}
               <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs dark:border-white/10 dark:bg-[#050A14]">
+                  <span className="font-semibold text-slate-700 dark:text-slate-300">Send via:</span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(
+                      [
+                        { id: 'WHATSAPP', label: 'WhatsApp' },
+                        { id: 'EMAIL', label: 'Email' },
+                        { id: 'BOTH', label: 'Both' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          setChannel(opt.id);
+                        }}
+                        className={`min-h-[32px] rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                          effectiveChannel === opt.id
+                            ? 'bg-[#065F46] text-white'
+                            : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
                 <div className="relative">
                   <Search
                     className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
@@ -506,7 +561,8 @@ export function BulkInviteModal({
                           </span>
                         </div>
                         <p className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">
-                          {t.email || 'No email added'} · {t.propertyName}
+                          {t.phone ? `+91 ${t.phone}` : 'No mobile'}
+                          {t.email ? ` · ${t.email}` : ''} · {t.propertyName}
                         </p>
                       </div>
                       <div className="shrink-0">
@@ -528,16 +584,6 @@ export function BulkInviteModal({
                   );
                 })}
               </div>
-
-              <label className="flex min-h-[44px] cursor-pointer items-center gap-2.5 rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-700 dark:border-white/10 dark:text-slate-300">
-                <input
-                  type="checkbox"
-                  checked={sendWhatsapp}
-                  onChange={(e) => setSendWhatsapp(e.target.checked)}
-                  className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
-                />
-                <span>Also queue WhatsApp invite alert for opted-in students (uses WhatsApp quota)</span>
-              </label>
             </>
           )}
         </div>

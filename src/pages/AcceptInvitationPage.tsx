@@ -15,7 +15,9 @@ type InvitationPreview =
       status: 'PENDING';
       role: 'OWNER' | 'MANAGER' | 'TENANT';
       name: string;
-      email: string;
+      email: string | null;
+      phone?: string | null;
+      deliveryChannel?: 'WHATSAPP' | 'EMAIL' | 'BOTH' | 'LINK_ONLY';
       organizationName: string;
       expiresAt: string;
     }
@@ -25,22 +27,29 @@ type InvitationPreview =
       error: string;
     };
 
-export function AcceptInvitationPage() {
+export function AcceptInvitationPage({
+  initialPreview = null,
+}: {
+  initialPreview?: InvitationPreview | null;
+}) {
   const location = useLocation();
   const navigate = useNavigate();
-  const { acceptInvitation } = useAuth();
+  const { acceptInvitation, acceptInvitationWithGoogle, googleAuthEnabled } = useAuth();
   const { showToast } = useToast();
   const token = new URLSearchParams(location.hash.slice(1)).get('token') || '';
-  const [preview, setPreview] = useState<InvitationPreview | null>(null);
-  const [validating, setValidating] = useState(Boolean(token));
+  const [preview, setPreview] = useState<InvitationPreview | null>(initialPreview);
+  const [validating, setValidating] = useState(Boolean(token) && initialPreview === null);
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [optionalEmail, setOptionalEmail] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [googleBusy, setGoogleBusy] = useState(false);
 
   useEffect(() => {
+    if (initialPreview !== null) return;
     if (!token) {
       setPreview(null);
       setValidating(false);
@@ -83,7 +92,11 @@ export function AcceptInvitationPage() {
 
     setSubmitting(true);
     try {
-      const user = await acceptInvitation(token, password);
+      const user = await acceptInvitation(
+        token,
+        password,
+        optionalEmail.trim() || undefined
+      );
       showToast(`Welcome to PGMantra, ${user.name}`);
       navigate(getDashboardRouteForRole(user.role), { replace: true });
     } catch (err) {
@@ -92,6 +105,23 @@ export function AcceptInvitationPage() {
       showToast(message, 'error');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleAcceptWithGoogle = async () => {
+    if (!acceptInvitationWithGoogle || googleBusy || submitting) return;
+    setError(null);
+    setGoogleBusy(true);
+    try {
+      const user = await acceptInvitationWithGoogle(token);
+      showToast(`Welcome to PGMantra, ${user.name}`);
+      navigate(getDashboardRouteForRole(user.role), { replace: true });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Could not activate with Google.';
+      setError(message);
+      showToast(message, 'error');
+    } finally {
+      setGoogleBusy(false);
     }
   };
 
@@ -139,7 +169,7 @@ export function AcceptInvitationPage() {
                     <span>{preview.organizationName} · {preview.role === 'TENANT' ? 'Resident Portal' : preview.role === 'MANAGER' ? 'Manager Access' : 'Owner Account'}</span>
                   </div>
                   <p className="mt-1">
-                    {preview.name} ({preview.email})
+                    {preview.name} ({[preview.phone ? `+91 ${preview.phone}` : null, preview.email].filter(Boolean).join(' · ')})
                   </p>
                   <p className="mt-0.5 text-[11px] opacity-80">Expires: {formatDateTimeIST(preview.expiresAt)}</p>
                 </div>
@@ -148,6 +178,45 @@ export function AcceptInvitationPage() {
                 <div role="alert" className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
                   <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
                   <span>{error}</span>
+                </div>
+              )}
+              {googleAuthEnabled && acceptInvitationWithGoogle && (
+                <>
+                  <button
+                    type="button"
+                    disabled={googleBusy || submitting}
+                    onClick={() => void handleAcceptWithGoogle()}
+                    className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-100 dark:hover:bg-slate-800"
+                  >
+                    <svg aria-hidden="true" className="h-5 w-5" viewBox="0 0 48 48">
+                      <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.91 2.38 30.47 0 24 0 14.62 0 6.51 5.38 3.44 13.22l7.98 6.19C13.34 13.72 18.21 9.5 24 9.5z" />
+                      <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.27 5.48-4.78 7.18l7.73 6C44.4 37.97 46.98 31.7 46.98 24.55z" />
+                      <path fill="#FBBC05" d="M11.42 28.59A14.4 14.4 0 0 1 10.65 24c0-1.59.28-3.12.77-4.59l-7.98-6.19A23.9 23.9 0 0 0 0 24c0 3.87.93 7.53 2.58 10.78l8.84-6.19z" />
+                      <path fill="#34A853" d="M24 48c6.47 0 11.91-2.13 15.89-5.8l-7.73-6c-2.14 1.44-4.88 2.3-8.16 2.3-5.79 0-10.66-4.22-12.58-9.91l-8.84 6.19C6.51 42.62 14.62 48 24 48z" />
+                    </svg>
+                    <span>{googleBusy ? 'Connecting Google...' : 'Continue with Google'}</span>
+                  </button>
+                  <div className="flex items-center gap-3">
+                    <div className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
+                    <span className="text-xs text-slate-400">or set a password</span>
+                    <div className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
+                  </div>
+                </>
+              )}
+              {preview && preview.valid && !preview.email && (
+                <div>
+                  <label htmlFor="invitation-optional-email" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Email Address (Optional — for password reset &amp; Google login)
+                  </label>
+                  <input
+                    id="invitation-optional-email"
+                    type="email"
+                    autoComplete="email"
+                    placeholder="name@example.com"
+                    value={optionalEmail}
+                    onChange={(event) => setOptionalEmail(event.target.value)}
+                    className="pg-input mt-1 min-h-[44px] w-full text-sm"
+                  />
                 </div>
               )}
               <div>

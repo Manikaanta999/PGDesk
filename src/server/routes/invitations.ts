@@ -2,7 +2,8 @@ import { and, desc, eq, gt, inArray, isNull } from 'drizzle-orm';
 import { Router } from 'express';
 import { db, schema } from '../../db/index.ts';
 import { checkRateLimit, hashToken } from '../../lib/security.ts';
-import { invitationAcceptSchema } from '../../lib/validation.ts';
+import { normalizePhone10 } from '../../lib/authRoles.ts';
+import { invitationAcceptGoogleSchema, invitationAcceptSchema } from '../../lib/validation.ts';
 import { AuthRequest, issueUserSession, requireAuth, requireRole } from '../../middleware/auth.ts';
 import { canAccessProperty, getAllowedPropertyIds } from '../../middleware/propertyAccess.ts';
 import { validateEmailForAccountFlow } from '../emailValidation.ts';
@@ -10,9 +11,11 @@ import { enqueueOutboxNotificationSafe } from '../transactionalOutbox.ts';
 import { z } from 'zod';
 import {
   acceptInvitation,
+  acceptInvitationWithGoogle,
   createInvitation,
   createInvitationTx,
   deliverInvitation,
+  getInvitationUrl,
   inspectInvitationToken,
   InvitationConflictError,
   revokeInvitation,
@@ -41,9 +44,27 @@ async function markInvitationDeliveryFailed(invitationId: number, organizationId
     );
 }
 
+const inviteChannelSchema = z.enum(['WHATSAPP', 'EMAIL', 'BOTH']);
+type InviteChannel = z.infer<typeof inviteChannelSchema>;
+
+function buildWhatsappShareUrl(phone: string | null | undefined, message: string): string | undefined {
+  const p10 = normalizePhone10(phone);
+  if (p10.length !== 10) return undefined;
+  return `https://wa.me/91${p10}?text=${encodeURIComponent(message)}`;
+}
+
+function buildTenantWhatsappInviteMessage(params: {
+  tenantName: string;
+  propertyName: string;
+  invitationUrl: string;
+}): string {
+  return `Hi ${params.tenantName}, your ${params.propertyName} Student Portal account is ready! Activate your login using this secure link (valid 24 hours): ${params.invitationUrl}`;
+}
+
 const bulkTenantInviteSchema = z.object({
   tenantIds: z.array(z.coerce.number().int().positive()).min(1, 'Select at least one student').max(100, 'Select at most 100 students per batch'),
-  sendWhatsapp: z.boolean().optional().default(false),
+  channel: inviteChannelSchema.optional(),
+  sendWhatsapp: z.boolean().optional(),
 });
 
 export const invitationsRouter = Router();
@@ -104,7 +125,11 @@ invitationsRouter.post(
         return res.status(429).json({ error: 'Too many invitation attempts. Please try again later.' });
       }
 
-      const accepted = await acceptInvitation(parsed.data.token, parsed.data.password);
+      const accepted = await acceptInvitation(
+        parsed.data.token,
+        parsed.data.password,
+        parsed.data.email || null
+      );
       if (!accepted) {
         return res.status(400).json({ error: 'Invitation is invalid or expired.' });
       }
@@ -132,11 +157,72 @@ invitationsRouter.post(
         organization: accepted.organization,
       });
     } catch (err) {
+      if (err instanceof InvitationConflictError) {
+        return res.status(err.status).json({ error: err.message });
+      }
       logServerError('invitations.accept_failed', err, { req, res });
       return res.status(500).json({ error: 'Invitation could not be accepted. Please try again.' });
     }
   }
 );
+
+invitationsRouter.post('/accept-google', async (req, res) => {
+  const parsed = invitationAcceptGoogleSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Invalid Google invitation activation request.' });
+  }
+
+  const ip = req.ip || 'unknown';
+  const tokenKey = hashToken(parsed.data.token);
+  try {
+    if (
+      !(await checkRateLimit(`invitation-accept-ip:${ip}`, 20, 15 * 60 * 1000)) ||
+      !(await checkRateLimit(`invitation-accept-token:${tokenKey}`, 8, 15 * 60 * 1000))
+    ) {
+      return res.status(429).json({ error: 'Too many invitation attempts. Please try again later.' });
+    }
+
+    const result = await acceptInvitationWithGoogle({
+      token: parsed.data.token,
+      firebaseIdToken: parsed.data.firebaseIdToken,
+    });
+    if (result.kind === 'ERROR') {
+      return res.status(result.status).json({ code: result.code, error: result.error });
+    }
+
+    const { token, cookieOnly } = await issueUserSession(
+      req,
+      res,
+      {
+        id: result.user.id,
+        organizationId: result.user.organizationId,
+        role: result.user.role,
+        tokenVersion: result.user.tokenVersion ?? 1,
+      },
+      undefined,
+      'GOOGLE'
+    );
+
+    return res.json({
+      token: cookieOnly ? undefined : token,
+      cookieOnly,
+      user: {
+        id: result.user.id,
+        organizationId: result.user.organizationId,
+        name: result.user.name,
+        email: result.user.email,
+        phone: result.user.phone,
+        photoUrl: result.user.photoUrl,
+        role: result.user.role,
+        assignedPropertyIds: result.user.assignedPropertyIds,
+      },
+      organization: result.organization,
+    });
+  } catch (err) {
+    logServerError('invitations.accept_google_failed', err, { req, res });
+    return res.status(500).json({ error: 'Google invitation activation failed. Please try again.' });
+  }
+});
 
 invitationsRouter.get(
   '/tenants/quota',
@@ -171,16 +257,31 @@ invitationsRouter.get(
     const actor = req.user!;
     try {
       const propertyIdParam = req.query.propertyId ? Number(req.query.propertyId) : null;
-      const orgProps = await db
-        .select({
-          id: schema.properties.id,
-          name: schema.properties.name,
-          automationEnabled: schema.properties.automationEnabled,
-          logbookActivatedAt: schema.properties.logbookActivatedAt,
-          logbookActivatedByUserId: schema.properties.logbookActivatedByUserId,
-        })
-        .from(schema.properties)
-        .where(and(eq(schema.properties.organizationId, actor.organizationId), isNull(schema.properties.deletedAt)));
+      const requestedChannelRaw = typeof req.query.channel === 'string' ? req.query.channel.toUpperCase() : null;
+      const [orgRow, orgProps] = await Promise.all([
+        db
+          .select({ defaultTenantInviteChannel: schema.organizations.defaultTenantInviteChannel })
+          .from(schema.organizations)
+          .where(eq(schema.organizations.id, actor.organizationId))
+          .limit(1)
+          .then((r) => r[0]),
+        db
+          .select({
+            id: schema.properties.id,
+            name: schema.properties.name,
+            automationEnabled: schema.properties.automationEnabled,
+            logbookActivatedAt: schema.properties.logbookActivatedAt,
+            logbookActivatedByUserId: schema.properties.logbookActivatedByUserId,
+          })
+          .from(schema.properties)
+          .where(and(eq(schema.properties.organizationId, actor.organizationId), isNull(schema.properties.deletedAt))),
+      ]);
+      const defaultChannel: InviteChannel =
+        orgRow?.defaultTenantInviteChannel === 'EMAIL' || orgRow?.defaultTenantInviteChannel === 'BOTH'
+          ? orgRow.defaultTenantInviteChannel
+          : 'WHATSAPP';
+      const parsedChannel = inviteChannelSchema.safeParse(requestedChannelRaw);
+      const effectiveChannel: InviteChannel = parsedChannel.success ? parsedChannel.data : defaultChannel;
 
       const allowedIds = getAllowedPropertyIds(actor, orgProps.map((p) => p.id));
       if (propertyIdParam !== null) {
@@ -196,7 +297,7 @@ invitationsRouter.get(
       });
 
       if (targetPropIds.length === 0) {
-        return res.json({ tenants: [], quota, emailConfigured });
+        return res.json({ tenants: [], quota, emailConfigured, defaultChannel, effectiveChannel });
       }
 
       const now = new Date();
@@ -279,14 +380,21 @@ invitationsRouter.get(
           const room = bed ? roomMap.get(bed.roomId) : undefined;
           const logbookActive = prop ? isLogbookAutomationActive(prop) : false;
           const hasEmail = Boolean(t.email?.trim());
+          const hasPhone = normalizePhone10(t.phone).length === 10;
           let canInvite = true;
           let skipReason: string | null = null;
           if (!logbookActive) {
             canInvite = false;
             skipReason = 'Logbook setup required for this hostel';
-          } else if (!hasEmail) {
+          } else if (effectiveChannel === 'WHATSAPP' && !hasPhone) {
+            canInvite = false;
+            skipReason = 'Missing 10-digit mobile number';
+          } else if (effectiveChannel === 'EMAIL' && !hasEmail) {
             canInvite = false;
             skipReason = 'Missing email address';
+          } else if (effectiveChannel === 'BOTH' && !hasPhone && !hasEmail) {
+            canInvite = false;
+            skipReason = 'Add mobile number or email';
           }
           return {
             id: t.id,
@@ -306,7 +414,7 @@ invitationsRouter.get(
           };
         });
 
-      return res.json({ tenants: items, quota, emailConfigured });
+      return res.json({ tenants: items, quota, emailConfigured, defaultChannel, effectiveChannel });
     } catch (err) {
       logServerError('invitations.eligible_fetch_failed', err, {
         req,
@@ -339,7 +447,10 @@ invitationsRouter.post(
     try {
       const [orgRow, orgProps, selectedTenants] = await Promise.all([
         db
-          .select({ name: schema.organizations.name })
+          .select({
+            name: schema.organizations.name,
+            defaultTenantInviteChannel: schema.organizations.defaultTenantInviteChannel,
+          })
           .from(schema.organizations)
           .where(eq(schema.organizations.id, actor.organizationId))
           .limit(1)
@@ -366,6 +477,15 @@ invitationsRouter.post(
           ),
       ]);
 
+      const orgDefaultChannel: InviteChannel =
+        orgRow?.defaultTenantInviteChannel === 'EMAIL' || orgRow?.defaultTenantInviteChannel === 'BOTH'
+          ? orgRow.defaultTenantInviteChannel
+          : 'WHATSAPP';
+      let effectiveChannel: InviteChannel = parsed.data.channel ?? orgDefaultChannel;
+      if (parsed.data.sendWhatsapp === true && effectiveChannel === 'EMAIL') {
+        effectiveChannel = 'BOTH';
+      }
+
       const propMap = new Map(orgProps.map((p) => [p.id, p]));
       const tenantMap = new Map(selectedTenants.map((t) => [t.id, t]));
       const bedIds = selectedTenants.map((t) => t.bedId).filter((id): id is number => Boolean(id));
@@ -387,16 +507,23 @@ invitationsRouter.post(
         tenantId: number;
         name: string;
         email: string | null;
+        phone?: string | null;
+        deliveryChannel?: InviteChannel;
         status: 'SENT' | 'SKIPPED' | 'FAILED';
         reason?: string;
         invitationUrl?: string;
+        whatsappShareUrl?: string;
       };
 
       const skippedResults: BulkItemResult[] = [];
       const eligibleQueue: Array<{
         tenant: typeof schema.tenants.$inferSelect;
         propertyName: string;
-        normalizedEmail: string;
+        normalizedEmail: string | null;
+        normalizedPhone: string | null;
+        willSendEmail: boolean;
+        willSendWhatsapp: boolean;
+        deliveryChannel: InviteChannel;
         roomLabel?: string;
       }> = [];
 
@@ -453,32 +580,75 @@ invitationsRouter.post(
           });
           continue;
         }
-        if (!tenant.email?.trim()) {
+
+        const p10 = normalizePhone10(tenant.phone);
+        const normalizedPhone = p10.length === 10 ? p10 : null;
+        let normalizedEmail: string | null = null;
+        if (tenant.email?.trim()) {
+          const emailCheck = await validateEmailForAccountFlow(tenant.email);
+          if (emailCheck.ok) {
+            normalizedEmail = emailCheck.normalizedEmail;
+          } else if (effectiveChannel === 'EMAIL') {
+            skippedResults.push({
+              tenantId: tenant.id,
+              name: tenant.name,
+              email: tenant.email,
+              status: 'SKIPPED',
+              reason: emailCheck.error,
+            });
+            continue;
+          }
+        }
+
+        const willSendEmail =
+          (effectiveChannel === 'EMAIL' || effectiveChannel === 'BOTH') && Boolean(normalizedEmail);
+        const willSendWhatsapp =
+          (effectiveChannel === 'WHATSAPP' || effectiveChannel === 'BOTH') && Boolean(normalizedPhone);
+
+        if (effectiveChannel === 'EMAIL' && !normalizedEmail) {
           skippedResults.push({
             tenantId: tenant.id,
             name: tenant.name,
             email: null,
+            phone: normalizedPhone,
             status: 'SKIPPED',
             reason: 'Missing email address on student profile.',
           });
           continue;
         }
-        const emailCheck = await validateEmailForAccountFlow(tenant.email);
-        if (!emailCheck.ok) {
+        if (effectiveChannel === 'WHATSAPP' && !normalizedPhone) {
+          skippedResults.push({
+            tenantId: tenant.id,
+            name: tenant.name,
+            email: normalizedEmail,
+            phone: null,
+            status: 'SKIPPED',
+            reason: 'Missing 10-digit mobile number on student profile.',
+          });
+          continue;
+        }
+        if (effectiveChannel === 'BOTH' && !willSendEmail && !willSendWhatsapp) {
           skippedResults.push({
             tenantId: tenant.id,
             name: tenant.name,
             email: tenant.email,
+            phone: tenant.phone,
             status: 'SKIPPED',
-            reason: emailCheck.error,
+            reason: 'Add a valid email or 10-digit mobile number on student profile.',
           });
           continue;
         }
+
         const bedInfo = tenant.bedId ? bedRoomMap.get(tenant.bedId) : undefined;
         eligibleQueue.push({
           tenant,
           propertyName: prop.name,
-          normalizedEmail: emailCheck.normalizedEmail,
+          normalizedEmail,
+          normalizedPhone,
+          willSendEmail,
+          willSendWhatsapp,
+          deliveryChannel:
+            willSendEmail && willSendWhatsapp ? 'BOTH' : willSendEmail ? 'EMAIL' : 'WHATSAPP',
           roomLabel: bedInfo ? `Room ${bedInfo.roomNumber} · ${bedInfo.bedLabel}` : undefined,
         });
       }
@@ -499,25 +669,29 @@ invitationsRouter.post(
         });
       }
 
-      await runWithOrgInviteQuotaLock(actor.organizationId, async (tx) => {
-        await assertOrgAndPlatformInviteCapacity({
-          organizationId: actor.organizationId,
-          requestedCount: eligibleQueue.length,
-          emailDeliveryActive: emailConfigured,
-          database: tx,
+      const requestedEmailCount = eligibleQueue.filter((item) => item.willSendEmail).length;
+      if (requestedEmailCount > 0) {
+        await runWithOrgInviteQuotaLock(actor.organizationId, async (tx) => {
+          await assertOrgAndPlatformInviteCapacity({
+            organizationId: actor.organizationId,
+            requestedCount: requestedEmailCount,
+            emailDeliveryActive: emailConfigured,
+            database: tx,
+          });
         });
-      });
+      }
 
       const deliveredResults: BulkItemResult[] = [];
       let quotaInterrupted = false;
       let quotaInterruptMessage: string | undefined;
 
       for (const item of eligibleQueue) {
-        if (quotaInterrupted) {
+        if (item.willSendEmail && quotaInterrupted) {
           deliveredResults.push({
             tenantId: item.tenant.id,
             name: item.tenant.name,
             email: item.normalizedEmail,
+            phone: item.normalizedPhone,
             status: 'SKIPPED',
             reason: quotaInterruptMessage || 'Daily 24-hour email limit reached.',
           });
@@ -527,12 +701,14 @@ invitationsRouter.post(
         let createdInvitationId: number | null = null;
         try {
           const created = await runWithOrgInviteQuotaLock(actor.organizationId, async (tx) => {
-            await assertOrgAndPlatformInviteCapacity({
-              organizationId: actor.organizationId,
-              requestedCount: 1,
-              emailDeliveryActive: isEmailDeliveryConfigured(),
-              database: tx,
-            });
+            if (item.willSendEmail) {
+              await assertOrgAndPlatformInviteCapacity({
+                organizationId: actor.organizationId,
+                requestedCount: 1,
+                emailDeliveryActive: isEmailDeliveryConfigured(),
+                database: tx,
+              });
+            }
             return createInvitationTx(
               tx as Parameters<typeof createInvitationTx>[0],
               {
@@ -542,7 +718,8 @@ invitationsRouter.post(
                 actorRole: actor.role,
                 name: item.tenant.name,
                 email: item.normalizedEmail,
-                phone: item.tenant.phone,
+                phone: item.normalizedPhone,
+                deliveryChannel: item.deliveryChannel,
                 role: 'TENANT',
                 tenantId: item.tenant.id,
                 assignedPropertyIds: [item.tenant.propertyId],
@@ -551,23 +728,26 @@ invitationsRouter.post(
           });
           createdInvitationId = created.invitation.id;
 
-          const delivery = await deliverInvitation({
-            name: item.tenant.name,
-            email: item.normalizedEmail,
-            role: 'TENANT',
-            token: created.token,
-            organizationName: orgRow?.name,
-            propertyName: item.propertyName,
-            roomLabel: item.roomLabel,
-            organizationId: actor.organizationId,
-            actorUserId: actor.id,
-          });
+          const invitationUrl = getInvitationUrl(created.token);
+          if (item.willSendEmail && item.normalizedEmail) {
+            await deliverInvitation({
+              name: item.tenant.name,
+              email: item.normalizedEmail,
+              role: 'TENANT',
+              token: created.token,
+              organizationName: orgRow?.name,
+              propertyName: item.propertyName,
+              roomLabel: item.roomLabel,
+              organizationId: actor.organizationId,
+              actorUserId: actor.id,
+            });
+          }
 
           if (
-            parsed.data.sendWhatsapp &&
+            item.willSendWhatsapp &&
+            item.normalizedPhone &&
             item.tenant.whatsappNotificationConsent &&
-            !item.tenant.whatsappNotificationOptOutAt &&
-            item.tenant.phone?.trim()
+            !item.tenant.whatsappNotificationOptOutAt
           ) {
             await enqueueOutboxNotificationSafe({
               organizationId: actor.organizationId,
@@ -577,19 +757,35 @@ invitationsRouter.post(
               notificationType: 'TENANT_INVITATION',
               idempotencyKey: `tenant-invite-wa:${created.invitation.id}`,
               payloadJson: {
-                recipient: item.tenant.phone.trim(),
+                recipient: item.normalizedPhone,
+                propertyName: item.propertyName,
                 tenantName: item.tenant.name,
                 roomLabel: item.roomLabel ?? item.propertyName,
+                invitationUrl,
               },
             });
           }
+
+          const whatsappShareUrl = item.normalizedPhone
+            ? buildWhatsappShareUrl(
+                item.normalizedPhone,
+                buildTenantWhatsappInviteMessage({
+                  tenantName: item.tenant.name,
+                  propertyName: item.propertyName,
+                  invitationUrl,
+                })
+              )
+            : undefined;
 
           deliveredResults.push({
             tenantId: item.tenant.id,
             name: item.tenant.name,
             email: item.normalizedEmail,
+            phone: item.normalizedPhone,
+            deliveryChannel: item.deliveryChannel,
             status: 'SENT',
-            ...(delivery.invitationUrl ? { invitationUrl: delivery.invitationUrl } : {}),
+            invitationUrl,
+            ...(whatsappShareUrl ? { whatsappShareUrl } : {}),
           });
         } catch (err) {
           if (createdInvitationId !== null) {
@@ -609,6 +805,7 @@ invitationsRouter.post(
               tenantId: item.tenant.id,
               name: item.tenant.name,
               email: item.normalizedEmail,
+              phone: item.normalizedPhone,
               status: 'FAILED',
               reason: err.message,
             });
@@ -617,6 +814,7 @@ invitationsRouter.post(
               tenantId: item.tenant.id,
               name: item.tenant.name,
               email: item.normalizedEmail,
+              phone: item.normalizedPhone,
               status: 'SKIPPED',
               reason: err.message,
             });
@@ -625,8 +823,9 @@ invitationsRouter.post(
               tenantId: item.tenant.id,
               name: item.tenant.name,
               email: item.normalizedEmail,
+              phone: item.normalizedPhone,
               status: 'FAILED',
-              reason: 'Email delivery failed temporarily.',
+              reason: item.willSendEmail ? 'Email delivery failed temporarily.' : 'Invitation link could not be prepared.',
             });
           }
         }
@@ -757,18 +956,13 @@ invitationsRouter.post(
       if (tenant.status !== 'ACTIVE' && tenant.status !== 'NOTICE') {
         return res.status(409).json({ error: 'Only active or notice-period students can receive a portal invitation.' });
       }
-      if (!tenant.email?.trim()) {
-        return res.status(400).json({ error: 'Add a valid email address to this student profile before generating an invite link.' });
-      }
-
-      const emailValidation = await validateEmailForAccountFlow(tenant.email);
-      if (!emailValidation.ok) {
-        return res.status(400).json({ code: emailValidation.code, error: emailValidation.error });
-      }
 
       const [[orgRow], [bedRow]] = await Promise.all([
         db
-          .select({ name: schema.organizations.name })
+          .select({
+            name: schema.organizations.name,
+            defaultTenantInviteChannel: schema.organizations.defaultTenantInviteChannel,
+          })
           .from(schema.organizations)
           .where(eq(schema.organizations.id, actor.organizationId))
           .limit(1),
@@ -788,13 +982,59 @@ invitationsRouter.post(
         ? `Room ${bedRow.roomNumber} · ${bedRow.bedLabel}`
         : undefined;
 
-      const created = await runWithOrgInviteQuotaLock(actor.organizationId, async (tx) => {
-        await assertOrgAndPlatformInviteCapacity({
-          organizationId: actor.organizationId,
-          requestedCount: 1,
-          emailDeliveryActive: isEmailDeliveryConfigured(),
-          database: tx,
+      const requestedChannelRaw =
+        typeof req.body?.channel === 'string' ? req.body.channel.toUpperCase() : null;
+      const orgDefaultChannel: InviteChannel =
+        orgRow?.defaultTenantInviteChannel === 'EMAIL' || orgRow?.defaultTenantInviteChannel === 'BOTH'
+          ? orgRow.defaultTenantInviteChannel
+          : 'WHATSAPP';
+      const parsedChannel = inviteChannelSchema.safeParse(requestedChannelRaw);
+      const effectiveChannel: InviteChannel = parsedChannel.success ? parsedChannel.data : orgDefaultChannel;
+
+      const p10 = normalizePhone10(tenant.phone);
+      const normalizedPhone = p10.length === 10 ? p10 : null;
+      let normalizedEmail: string | null = null;
+      if (tenant.email?.trim()) {
+        const emailValidation = await validateEmailForAccountFlow(tenant.email);
+        if (emailValidation.ok) {
+          normalizedEmail = emailValidation.normalizedEmail;
+        } else if (effectiveChannel === 'EMAIL') {
+          return res.status(400).json({ code: emailValidation.code, error: emailValidation.error });
+        }
+      }
+
+      if (effectiveChannel === 'WHATSAPP' && !normalizedPhone) {
+        return res.status(400).json({
+          error: 'Add a valid 10-digit mobile number to this student profile to send a WhatsApp invite.',
         });
+      }
+      if (effectiveChannel === 'EMAIL' && !normalizedEmail) {
+        return res.status(400).json({
+          error: 'Add a valid email address to this student profile before sending an email invite.',
+        });
+      }
+      if (effectiveChannel === 'BOTH' && !normalizedPhone && !normalizedEmail) {
+        return res.status(400).json({
+          error: 'Add a valid mobile number or email address to this student profile first.',
+        });
+      }
+
+      const willSendEmail =
+        (effectiveChannel === 'EMAIL' || effectiveChannel === 'BOTH') && Boolean(normalizedEmail);
+      const willSendWhatsapp =
+        (effectiveChannel === 'WHATSAPP' || effectiveChannel === 'BOTH') && Boolean(normalizedPhone);
+      const deliveryChannel: InviteChannel =
+        willSendEmail && willSendWhatsapp ? 'BOTH' : willSendEmail ? 'EMAIL' : 'WHATSAPP';
+
+      const created = await runWithOrgInviteQuotaLock(actor.organizationId, async (tx) => {
+        if (willSendEmail) {
+          await assertOrgAndPlatformInviteCapacity({
+            organizationId: actor.organizationId,
+            requestedCount: 1,
+            emailDeliveryActive: isEmailDeliveryConfigured(),
+            database: tx,
+          });
+        }
         return createInvitationTx(
           tx as Parameters<typeof createInvitationTx>[0],
           {
@@ -803,8 +1043,9 @@ invitationsRouter.post(
             actorName: actor.name,
             actorRole: actor.role,
             name: tenant.name,
-            email: emailValidation.normalizedEmail,
-            phone: tenant.phone,
+            email: normalizedEmail,
+            phone: normalizedPhone,
+            deliveryChannel,
             role: 'TENANT',
             tenantId: tenant.id,
             assignedPropertyIds: [tenant.propertyId],
@@ -813,22 +1054,27 @@ invitationsRouter.post(
       });
 
       try {
-        const delivery = await deliverInvitation({
-          name: tenant.name,
-          email: emailValidation.normalizedEmail,
-          role: 'TENANT',
-          token: created.token,
-          organizationName: orgRow?.name,
-          propertyName: property.name,
-          roomLabel,
-          organizationId: actor.organizationId,
-          actorUserId: actor.id,
-        });
+        const invitationUrl = getInvitationUrl(created.token);
+        if (willSendEmail && normalizedEmail) {
+          await deliverInvitation({
+            name: tenant.name,
+            email: normalizedEmail,
+            role: 'TENANT',
+            token: created.token,
+            organizationName: orgRow?.name,
+            propertyName: property.name,
+            roomLabel,
+            organizationId: actor.organizationId,
+            actorUserId: actor.id,
+          });
+        }
 
+        let whatsappQueued = false;
         if (
+          willSendWhatsapp &&
+          normalizedPhone &&
           tenant.whatsappNotificationConsent &&
-          !tenant.whatsappNotificationOptOutAt &&
-          tenant.phone?.trim()
+          !tenant.whatsappNotificationOptOutAt
         ) {
           await enqueueOutboxNotificationSafe({
             organizationId: actor.organizationId,
@@ -838,19 +1084,42 @@ invitationsRouter.post(
             notificationType: 'TENANT_INVITATION',
             idempotencyKey: `tenant-invite-wa:${created.invitation.id}`,
             payloadJson: {
-              recipient: tenant.phone.trim(),
+              recipient: normalizedPhone,
+              propertyName: property.name,
               tenantName: tenant.name,
               roomLabel: roomLabel ?? property.name,
+              invitationUrl,
             },
           });
+          whatsappQueued = true;
         }
+
+        const whatsappShareUrl = normalizedPhone
+          ? buildWhatsappShareUrl(
+              normalizedPhone,
+              buildTenantWhatsappInviteMessage({
+                tenantName: tenant.name,
+                propertyName: property.name,
+                invitationUrl,
+              })
+            )
+          : undefined;
+
+        const message =
+          deliveryChannel === 'BOTH'
+            ? `Student portal invitation prepared for WhatsApp & email (${normalizedEmail}).`
+            : deliveryChannel === 'WHATSAPP'
+              ? whatsappQueued
+                ? `WhatsApp invite queued & link ready for ${tenant.name}.`
+                : `Portal invite link ready — share on WhatsApp or copy link for ${tenant.name}.`
+              : `Student portal invitation email sent to ${normalizedEmail}.`;
 
         return res.status(202).json({
           invitationId: created.invitation.id,
-          message: delivery.invitationUrl
-            ? 'Student portal invitation link generated. Copy and share it with the student.'
-            : `Student portal invitation email sent to ${emailValidation.normalizedEmail}.`,
-          ...(delivery.invitationUrl ? { invitationUrl: delivery.invitationUrl } : {}),
+          deliveryChannel,
+          message,
+          invitationUrl,
+          ...(whatsappShareUrl ? { whatsappShareUrl } : {}),
         });
       } catch (deliveryError) {
         await revokeInvitation({
@@ -999,8 +1268,17 @@ invitationsRouter.post(
         }
       }
 
+      const resendChannel: InviteChannel =
+        existing.deliveryChannel === 'WHATSAPP' || existing.deliveryChannel === 'EMAIL' || existing.deliveryChannel === 'BOTH'
+          ? existing.deliveryChannel
+          : existing.email
+            ? 'EMAIL'
+            : 'WHATSAPP';
+      const willResendEmail =
+        role !== 'TENANT' || ((resendChannel === 'EMAIL' || resendChannel === 'BOTH') && Boolean(existing.email));
+
       const created = await runWithOrgInviteQuotaLock(actor.organizationId, async (tx) => {
-        if (role === 'TENANT') {
+        if (role === 'TENANT' && willResendEmail) {
           await assertOrgAndPlatformInviteCapacity({
             organizationId: actor.organizationId,
             requestedCount: 1,
@@ -1018,6 +1296,7 @@ invitationsRouter.post(
             name: existing.name,
             email: existing.email,
             phone: existing.phone,
+            deliveryChannel: role === 'TENANT' ? resendChannel : 'EMAIL',
             role,
             tenantId: existing.tenantId,
             assignedPropertyIds: existing.assignedPropertyIds,
@@ -1026,23 +1305,41 @@ invitationsRouter.post(
       });
 
       try {
-        const delivery = await deliverInvitation({
-          name: existing.name,
-          email: existing.email,
-          role,
-          token: created.token,
-          organizationName: created.organization.name,
-          propertyName,
-          roomLabel,
-          organizationId: actor.organizationId,
-          actorUserId: actor.id,
-        });
+        const delivery = willResendEmail
+          ? await deliverInvitation({
+              name: existing.name,
+              email: existing.email,
+              role,
+              token: created.token,
+              organizationName: created.organization.name,
+              propertyName,
+              roomLabel,
+              organizationId: actor.organizationId,
+              actorUserId: actor.id,
+            })
+          : { invitationUrl: getInvitationUrl(created.token) };
+        const invitationUrl =
+          role === 'TENANT' ? delivery.invitationUrl || getInvitationUrl(created.token) : delivery.invitationUrl;
+        const whatsappShareUrl =
+          role === 'TENANT' && existing.phone
+            ? buildWhatsappShareUrl(
+                existing.phone,
+                buildTenantWhatsappInviteMessage({
+                  tenantName: existing.name,
+                  propertyName: propertyName || created.organization.name,
+                  invitationUrl: invitationUrl || '',
+                })
+              )
+            : undefined;
         return res.status(202).json({
           invitationId: created.invitation.id,
-          message: delivery.invitationUrl
-            ? 'Fresh 24-hour invitation link generated.'
-            : `Fresh invitation sent to ${existing.email}.`,
-          ...(delivery.invitationUrl ? { invitationUrl: delivery.invitationUrl } : {}),
+          message: !willResendEmail
+            ? 'Fresh 24-hour WhatsApp/shareable invitation link generated.'
+            : delivery.invitationUrl
+              ? 'Fresh 24-hour invitation link generated.'
+              : `Fresh invitation sent to ${existing.email}.`,
+          ...(invitationUrl ? { invitationUrl } : {}),
+          ...(whatsappShareUrl ? { whatsappShareUrl } : {}),
         });
       } catch (deliveryError) {
         await revokeInvitation({

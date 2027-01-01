@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { extractUtrFromOcrText } from './upiOcr.ts';
+import { extractAmountFromOcrText, extractUtrFromOcrText } from './upiOcr.ts';
 
 test('extractUtrFromOcrText extracts 12-digit UTR from Google Pay multi-line receipt', () => {
   const gpayOcr = `
@@ -55,4 +55,62 @@ test('extractUtrFromOcrText returns NONE when no valid 12-digit UTR exists', () 
   const res = extractUtrFromOcrText('Paid ₹5,000 via UPI Ref 919876543210 and 111111111111');
   assert.equal(res.utr, null);
   assert.equal(res.source, 'NONE');
+});
+
+test('extractAmountFromOcrText reads ₹80 and ₹3,000.00 cleanly across GPay, PhonePe, and Paytm while ignoring phone/UTR/cashback', () => {
+  const gpaySmall = `
+    Paid to Sri Sai Hostel
+    ₹80
+    Completed
+    02 Jan 2027, 09:30 AM
+    UPI transaction ID
+    631198442019
+    Phone: +91 9876543210
+  `;
+  assert.deepEqual(extractAmountFromOcrText(gpaySmall), {
+    amount: 80,
+    confidence: 'HIGH',
+    rawCandidates: [80],
+  });
+
+  const phonePeComma = `
+    Payment Successful
+    Rs. 3,000.00
+    Paid to Hostel PG
+    Cashback ₹10
+    UTR: 5012 8844 9021
+  `;
+  assert.equal(extractAmountFromOcrText(phonePeComma).amount, 3000);
+  assert.equal(extractAmountFromOcrText(phonePeComma).confidence, 'HIGH');
+
+  const paytmInr = `
+    Sent Successfully
+    INR 6500
+    UPI Ref. No: 412377889900
+  `;
+  assert.equal(extractAmountFromOcrText(paytmInr).amount, 6500);
+  assert.equal(extractAmountFromOcrText(paytmInr).confidence, 'HIGH');
+});
+
+test('extractAmountFromOcrText falls back to MEDIUM/LOW confidence when currency symbol is missed by OCR', () => {
+  const blurryMedium = `
+    Paid to Hostel Owner
+    ? 80.00
+    Completed
+    02/01/2027 10:15
+    UTR 402918273645
+  `;
+  const mediumRes = extractAmountFromOcrText(blurryMedium);
+  assert.equal(mediumRes.amount, 80);
+  assert.equal(mediumRes.confidence, 'MEDIUM');
+
+  const blurryLow = `
+    Completed
+    3000
+    UPI Ref 402918273645
+    02/01/2027
+  `;
+  const lowRes = extractAmountFromOcrText(blurryLow);
+  assert.equal(lowRes.amount, 3000);
+  assert.equal(lowRes.confidence, 'LOW');
 });

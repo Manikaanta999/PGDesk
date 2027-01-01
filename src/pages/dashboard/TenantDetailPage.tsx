@@ -176,6 +176,8 @@ export function TenantDetailPage() {
   const [decidingLink, setDecidingLink] = useState(false);
   const [invitingTenant, setInvitingTenant] = useState(false);
   const [invitationUrl, setInvitationUrl] = useState<string | null>(null);
+  const [whatsappShareUrl, setWhatsappShareUrl] = useState<string | null>(null);
+  const [inviteChannel, setInviteChannel] = useState<'WHATSAPP' | 'EMAIL' | 'BOTH'>('WHATSAPP');
 
   const [payInvoiceTarget, setPayInvoiceTarget] = useState<{
     id: number;
@@ -479,14 +481,20 @@ export function TenantDetailPage() {
   const handleInviteTenant = async () => {
     setInvitingTenant(true);
     try {
-      const res = await apiFetch<{ message?: string; invitationUrl?: string }>(
+      const res = await apiFetch<{
+        message?: string;
+        invitationUrl?: string;
+        whatsappShareUrl?: string;
+      }>(
         `/api/invitations/tenants/${tenant.id}`,
         {
-        method: 'POST',
+          method: 'POST',
+          body: JSON.stringify({ channel: inviteChannel }),
         }
       );
       showToast(res.message || 'Invitation issued');
       setInvitationUrl(res.invitationUrl ?? null);
+      setWhatsappShareUrl(res.whatsappShareUrl ?? null);
     } catch (err: any) {
       showToast(err.message || 'Could not issue portal invitation', 'error');
     } finally {
@@ -940,9 +948,15 @@ export function TenantDetailPage() {
               <p className="text-slate-600 dark:text-slate-400">
                 {tenant.userId
                   ? `Linked to a student portal account${tenant.linkedAt ? ` on ${formatDateIN(tenant.linkedAt)}` : ''}.`
-                  : tenant.email
-                    ? `An invitation will be sent to ${tenant.email}. The email link verifies the address and can only activate this resident record.`
-                    : 'Add an email address to this resident record before sending a portal invitation.'}
+                  : tenant.phone || tenant.email
+                    ? `Send a 24-hour portal activation link via ${
+                        inviteChannel === 'WHATSAPP'
+                          ? `WhatsApp (${tenant.phone || 'add mobile'})`
+                          : inviteChannel === 'EMAIL'
+                            ? `Email (${tenant.email || 'add email'})`
+                            : 'WhatsApp & Email'
+                      }. Students can activate with a password or Continue with Google.`
+                    : 'Add a mobile number or email address to this resident record before sending a portal invitation.'}
               </p>
               {!isOwner && tenant.userId ? (
                 <p className="text-slate-500 dark:text-slate-400">
@@ -959,38 +973,80 @@ export function TenantDetailPage() {
                   <span>{decidingLink ? 'Unlinking...' : 'Unlink Student Account'}</span>
                 </button>
               ) : (
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={invitingTenant || !tenant.email || tenant.status === 'LEFT'}
-                    onClick={handleInviteTenant}
-                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#065F46] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
-                  >
-                    {invitingTenant ? 'Sending...' : 'Create / Send Invite Link'}
-                  </button>
-                  {!tenant.email && (
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap gap-1.5">
+                    {(
+                      [
+                        { id: 'WHATSAPP', label: 'WhatsApp' },
+                        { id: 'EMAIL', label: 'Email' },
+                        { id: 'BOTH', label: 'Both' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setInviteChannel(opt.id)}
+                        className={`min-h-[30px] rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                          inviteChannel === opt.id
+                            ? 'bg-[#065F46] text-white'
+                            : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      onClick={openEditModal}
-                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                      disabled={
+                        invitingTenant ||
+                        tenant.status === 'LEFT' ||
+                        (inviteChannel === 'WHATSAPP' && !tenant.phone) ||
+                        (inviteChannel === 'EMAIL' && !tenant.email) ||
+                        (inviteChannel === 'BOTH' && !tenant.phone && !tenant.email)
+                      }
+                      onClick={handleInviteTenant}
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#065F46] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-60"
                     >
-                      <Pencil className="h-3.5 w-3.5" />
-                      <span>Add Email First</span>
+                      {invitingTenant ? 'Sending...' : 'Create / Send Invite Link'}
                     </button>
-                  )}
+                    {inviteChannel === 'EMAIL' && !tenant.email && (
+                      <button
+                        type="button"
+                        onClick={openEditModal}
+                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                        <span>Add Email</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
               {invitationUrl && (
-                <div className="flex gap-2 rounded-lg border border-teal-200 bg-emerald-50 p-3 dark:border-teal-900/60 dark:bg-teal-950/30">
-                  <input readOnly value={invitationUrl} aria-label="Invitation link" className="min-w-0 flex-1 rounded border border-slate-200 bg-white px-2 py-1 text-[11px] dark:border-slate-700 dark:bg-slate-950" />
-                  <button
-                    type="button"
-                    aria-label="Copy invitation link"
-                    onClick={handleCopyInvitationUrl}
-                    className="rounded border border-slate-200 px-2 dark:border-slate-700"
-                  >
-                    <Copy className="h-3.5 w-3.5" />
-                  </button>
+                <div className="space-y-2 rounded-lg border border-teal-200 bg-emerald-50 p-3 dark:border-teal-900/60 dark:bg-teal-950/30">
+                  <div className="flex gap-2">
+                    <input readOnly value={invitationUrl} aria-label="Invitation link" className="min-w-0 flex-1 rounded border border-slate-200 bg-white px-2 py-1 text-[11px] dark:border-slate-700 dark:bg-slate-950" />
+                    <button
+                      type="button"
+                      aria-label="Copy invitation link"
+                      onClick={handleCopyInvitationUrl}
+                      className="rounded border border-slate-200 px-2 dark:border-slate-700"
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  {whatsappShareUrl && (
+                    <a
+                      href={whatsappShareUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex min-h-[34px] w-full items-center justify-center gap-1.5 rounded-lg border border-emerald-500/40 bg-white px-3 py-1 text-[11px] font-semibold text-[#065F46] hover:bg-emerald-50 dark:border-emerald-500/30 dark:bg-slate-900 dark:text-emerald-300"
+                    >
+                      <span>Share on WhatsApp</span>
+                    </a>
+                  )}
                 </div>
               )}
             </div>

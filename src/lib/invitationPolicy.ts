@@ -1,9 +1,10 @@
-import type { AppUserRole } from './authRoles.ts';
+import { normalizePhone10, type AppUserRole } from './authRoles.ts';
 
 export type InvitationRole = AppUserRole;
+export type TenantInviteDeliveryChannel = 'WHATSAPP' | 'EMAIL' | 'BOTH' | 'LINK_ONLY';
 
-export function normalizeInvitationEmail(email: string): string {
-  return email.trim().toLowerCase();
+export function normalizeInvitationEmail(email: string | null | undefined): string {
+  return String(email || '').trim().toLowerCase();
 }
 
 export function isInvitationActive(
@@ -49,16 +50,38 @@ export function canLinkTenantAccount(params: {
   tenantOrganizationId: number;
   tenantId: number;
   tenantEmail: string | null;
-  invitationEmail: string;
+  invitationEmail: string | null;
+  tenantPhone?: string | null;
+  invitationPhone?: string | null;
   emailOwnershipVerified: boolean;
-  proofMethod: 'INVITATION_EMAIL' | 'EMAIL_MATCH' | 'PHONE_MATCH';
+  proofMethod: 'INVITATION_EMAIL' | 'INVITATION_WHATSAPP' | 'INVITATION_GOOGLE' | 'EMAIL_MATCH' | 'PHONE_MATCH';
 }): boolean {
-  return (
-    params.invitationRole === 'TENANT' &&
-    params.invitationOrganizationId === params.tenantOrganizationId &&
-    params.invitationTenantId === params.tenantId &&
-    normalizeInvitationEmail(params.tenantEmail || '') === normalizeInvitationEmail(params.invitationEmail) &&
-    params.emailOwnershipVerified &&
-    params.proofMethod === 'INVITATION_EMAIL'
-  );
+  if (
+    params.invitationRole !== 'TENANT' ||
+    params.invitationOrganizationId !== params.tenantOrganizationId ||
+    params.invitationTenantId !== params.tenantId ||
+    !params.emailOwnershipVerified
+  ) {
+    return false;
+  }
+  if (params.proofMethod === 'INVITATION_EMAIL') {
+    const tEmail = normalizeInvitationEmail(params.tenantEmail);
+    const iEmail = normalizeInvitationEmail(params.invitationEmail);
+    return Boolean(tEmail && iEmail && tEmail === iEmail);
+  }
+  if (params.proofMethod === 'INVITATION_WHATSAPP') {
+    const tPhone = normalizePhone10(params.tenantPhone);
+    const iPhone = normalizePhone10(params.invitationPhone);
+    const tEmail = normalizeInvitationEmail(params.tenantEmail);
+    const iEmail = normalizeInvitationEmail(params.invitationEmail);
+    const phoneOk = tPhone.length === 10 && iPhone.length === 10 && tPhone === iPhone;
+    const emailOk = !iEmail || !tEmail || tEmail === iEmail;
+    return phoneOk && emailOk;
+  }
+  if (params.proofMethod === 'INVITATION_GOOGLE') {
+    const tEmail = normalizeInvitationEmail(params.tenantEmail);
+    const iEmail = normalizeInvitationEmail(params.invitationEmail);
+    return !iEmail || !tEmail || tEmail === iEmail;
+  }
+  return false;
 }
