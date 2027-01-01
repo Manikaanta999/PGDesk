@@ -197,7 +197,6 @@ test('migration 0034 and Drizzle schema define scoped unique constraints without
     'tenants_active_user_unique_idx',
     'invitations_active_org_email_role_unique_idx',
     'invitations_active_tenant_unique_idx',
-    'invoices_tenant_opening_balance_unique_idx',
     'payments_gateway_order_unique_idx',
     'expenses_org_ref_idx',
     'move_out_requests_active_tenant_unique_idx',
@@ -210,6 +209,9 @@ test('migration 0034 and Drizzle schema define scoped unique constraints without
     assert.ok(migrationSql.includes(idx), `Expected migration 0034 to contain index ${idx}`);
     assert.ok(schemaTs.includes(idx), `Expected schema.ts to declare index ${idx}`);
   }
+  // 0038 replaced single-row opening balance uniqueness with per-(tenant, year, month) monthly uniqueness
+  assert.ok(migrationSql.includes('invoices_tenant_opening_balance_unique_idx'));
+  assert.ok(schemaTs.includes('invoices_tenant_period_monthly_idx'));
 
   // Explicitly ensure no global uniqueness on student name or expense amount/date
   assert.doesNotMatch(migrationSql, /CREATE UNIQUE INDEX.*"tenants".*\("name"\)/i);

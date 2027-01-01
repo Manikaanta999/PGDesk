@@ -326,7 +326,6 @@ export function VisualBedMapSection({
     canManageHostel &&
     liveCounts.occupied === 0 &&
     liveCounts.totalBeds > 0 &&
-    activeProperty.automationEnabled !== true &&
     !dismissedShortcutPropIds.includes(activeProperty.id);
 
   return (
@@ -499,7 +498,7 @@ export function VisualBedMapSection({
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
             <Link
-              to={`/dashboard/properties/${activeProperty.id}/logbook`}
+              to={`/dashboard/tenants?new=1&propertyId=${activeProperty.id}`}
               className="pg-btn-primary min-h-[44px] w-full gap-1.5 px-3.5 py-2 text-xs sm:min-h-[40px] sm:w-auto"
             >
               <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />

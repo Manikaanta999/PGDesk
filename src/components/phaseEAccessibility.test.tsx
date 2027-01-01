@@ -22,7 +22,6 @@ import { BillingPage } from '../pages/dashboard/BillingPage.tsx';
 import { ComplaintsPage } from '../pages/dashboard/ComplaintsPage.tsx';
 import { ExpensesPage } from '../pages/dashboard/ExpensesPage.tsx';
 import { LeadsPage } from '../pages/dashboard/LeadsPage.tsx';
-import { LogbookSetupPage } from '../pages/dashboard/LogbookSetupPage.tsx';
 import { NoticesPage } from '../pages/dashboard/NoticesPage.tsx';
 import { OverviewPage } from '../pages/dashboard/OverviewPage.tsx';
 import { PricingCalculatorSection } from './public/PricingCalculatorSection.tsx';
@@ -847,7 +846,6 @@ test('ErrorRetryCard renders alert and triggers onRetry across all 9 dashboard p
       { name: 'LeadsPage', element: <LeadsPage />, route: '/dashboard/leads', path: '/dashboard/leads' },
       { name: 'NoticesPage', element: <NoticesPage />, route: '/dashboard/notices', path: '/dashboard/notices' },
       { name: 'SettingsPage', element: <SettingsPage />, route: '/dashboard/settings', path: '/dashboard/settings' },
-      { name: 'LogbookSetupPage', element: <LogbookSetupPage />, route: '/dashboard/properties/1/logbook', path: '/dashboard/properties/:id/logbook' },
     ];
 
     for (const page of pages) {
@@ -2237,16 +2235,7 @@ test('TenantsPage Onboard New Tenant (?new=1) renders responsive mobile sheet, s
       assert.ok(scrollBody, 'Scrollable body prevents scroll chaining');
       assert.ok(scrollBody.getAttribute('class')?.includes('flex-1'));
       assert.equal(scrollBody.getAttribute('class')?.includes('pb-24'), false);
-
-      // Starter mode toggle: New Joining (default) vs Already Staying (From Book)
-      const modeGroup = scrollBody.querySelector('[aria-label="Student admission mode"]');
-      assert.ok(modeGroup, 'Admission mode selector renders inside Add Student flow');
-      const modeBtns = modeGroup.getElementsByTagName('button');
-      assert.equal(modeBtns.length, 2);
-      assert.ok(modeBtns[0].textContent.includes('New Joining'));
-      assert.ok(modeBtns[1].textContent.includes('Already Staying (From Book)'));
-      assert.equal(modeBtns[0].getAttribute('aria-pressed'), 'true');
-      assert.equal(modeBtns[1].getAttribute('aria-pressed'), 'false');
+      assert.equal(dialog.textContent.includes('Open Existing Hostel Setup'), false, 'Legacy logbook setup shortcut is removed');
 
       const step1Grid = scrollBody
         .getElementsByTagName('div')
@@ -2264,12 +2253,6 @@ test('TenantsPage Onboard New Tenant (?new=1) renders responsive mobile sheet, s
       }
       assert.equal(inputs[1].getAttribute('type'), 'tel');
       assert.equal(inputs[2].getAttribute('type'), 'email');
-
-      // Switch to Book Migration mode -> shows Existing Hostel Setup shortcut & updated title
-      await clickEl(modeBtns[1]);
-      assert.equal(modeBtns[1].getAttribute('aria-pressed'), 'true');
-      assert.ok(dialog.textContent.includes('Add Staying Student (Book Migration)'));
-      assert.ok(dialog.textContent.includes('Open Existing Hostel Setup'));
 
       const stickyFooter = sheet
         .getElementsByTagName('div')

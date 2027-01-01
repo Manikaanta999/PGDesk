@@ -7,7 +7,6 @@ import {
   createFloorSchema,
   createPropertySchema,
   createRoomSchema,
-  logbookSetupSchema,
   updateRoomCapacitySchema,
   updateRoomSchema,
   updateBedStatusSchema,
@@ -19,7 +18,6 @@ import {
   requireAuth,
   requireRole,
 } from '../../middleware/auth.ts';
-import { requireActiveSubscription, requirePlanFeature } from '../../middleware/subscription.ts';
 import {
   floorBelongsToProperty,
   isUploadedFileReference,
@@ -28,7 +26,6 @@ import {
   type UploadedFileReferenceRecord,
 } from './authorization.ts';
 import { logAudit, recordAuditTx } from '../audit.ts';
-import { getIstTodayYmd } from '../paymentReceiptHelpers.ts';
 import { geocodeIndianPlace } from '../geocoding.ts';
 import {
   extractPlusCode,
@@ -59,15 +56,6 @@ import {
 } from '../../lib/propertyMedia.ts';
 import { loadUploadedMediaMetaMap, splitPropertyMedia } from '../propertyMediaDb.ts';
 import { addRoomBeds, bedLabelForNumber, RoomCapacityError, setRoomCapacity } from '../roomCapacity.ts';
-import {
-  activateLogbookSetup,
-  LogbookSetupError,
-} from '../logbookSetup.ts';
-import {
-  isLogbookAutomationActive,
-  requiresExistingRecordReview,
-  reviewLogbookSetup,
-} from '../logbookSetupPolicy.ts';
 import {
   canPropertyBeArchived,
   createArchivedPropertySchema,
@@ -134,76 +122,6 @@ async function validatePropertyPhotos(
   }
 
   return validatePropertyPhotoReferences(user, photos, fileMap, existingPhotos);
-}
-
-async function getExistingLogbookData(organizationId: number, propertyId: number) {
-  const [tenantCountRows, activeTenantCountRows, invoiceGroups, paymentGroups] = await Promise.all([
-    db
-      .select({ recordCount: count() })
-      .from(schema.tenants)
-      .where(and(eq(schema.tenants.organizationId, organizationId), eq(schema.tenants.propertyId, propertyId))),
-    db
-      .select({ recordCount: count() })
-      .from(schema.tenants)
-      .where(
-        and(
-          eq(schema.tenants.organizationId, organizationId),
-          eq(schema.tenants.propertyId, propertyId),
-          isNull(schema.tenants.deletedAt),
-          inArray(schema.tenants.status, ['ACTIVE', 'NOTICE'])
-        )
-      ),
-    db
-      .select({
-        source: schema.invoices.source,
-        recordCount: count(),
-        billedAmount: sql<string>`coalesce(sum(${schema.invoices.amount}), 0)::text`,
-        recordedPaidAmount: sql<string>`coalesce(sum(${schema.invoices.paidAmount}), 0)::text`,
-      })
-      .from(schema.invoices)
-      .where(and(eq(schema.invoices.organizationId, organizationId), eq(schema.invoices.propertyId, propertyId)))
-      .groupBy(schema.invoices.source),
-    db
-      .select({
-        source: schema.payments.source,
-        recordCount: count(),
-        paidAmount: sql<string>`coalesce(sum(${schema.payments.amount}), 0)::text`,
-      })
-      .from(schema.payments)
-      .innerJoin(schema.invoices, eq(schema.payments.invoiceId, schema.invoices.id))
-      .where(
-        and(
-          eq(schema.payments.organizationId, organizationId),
-          eq(schema.invoices.organizationId, organizationId),
-          eq(schema.invoices.propertyId, propertyId)
-        )
-      )
-      .groupBy(schema.payments.source),
-  ]);
-  const countBySource = <T extends { source: string; recordCount: number }>(rows: T[], source: string) =>
-    rows.find((row) => row.source === source)?.recordCount ?? 0;
-  const invoiceCount = invoiceGroups.reduce((total, row) => total + row.recordCount, 0);
-  const paymentCount = paymentGroups.reduce((total, row) => total + row.recordCount, 0);
-  const tenantCount = tenantCountRows[0]?.recordCount ?? 0;
-  const invoiceAmountTotal = invoiceGroups.reduce((total, row) => total + Number(row.billedAmount), 0);
-  const invoicePaidAmountTotal = invoiceGroups.reduce((total, row) => total + Number(row.recordedPaidAmount), 0);
-  const paymentAmountForSource = (source: string) =>
-    Number(paymentGroups.find((row) => row.source === source)?.paidAmount ?? 0);
-  return {
-    tenantCount,
-    activeTenantCount: activeTenantCountRows[0]?.recordCount ?? 0,
-    invoiceCount,
-    normalInvoiceCount: countBySource(invoiceGroups, 'NORMAL'),
-    openingBalanceInvoiceCount: countBySource(invoiceGroups, 'OPENING_BALANCE'),
-    invoiceAmountTotal,
-    invoicePaidAmountTotal,
-    paymentCount,
-    normalPaymentCount: countBySource(paymentGroups, 'NORMAL'),
-    historicalPaymentCount: countBySource(paymentGroups, 'HISTORICAL_IMPORT'),
-    paymentAmountTotal: paymentGroups.reduce((total, row) => total + Number(row.paidAmount), 0),
-    historicalPaymentAmount: paymentAmountForSource('HISTORICAL_IMPORT'),
-    totalRecords: tenantCount + invoiceCount + paymentCount,
-  };
 }
 
 propertiesRouter.get('/', requireAuth, requireRole('OWNER', 'MANAGER'), async (req: AuthRequest, res) => {
@@ -506,7 +424,9 @@ export function createPropertyWriteHandlers(deps: PropertyAttachmentDeps = {}) {
             isPublic: parsed.data.isPublic,
             billingMode: parsed.data.billingMode,
             billingDay: parsed.data.billingDay,
-            automationEnabled: false,
+            automationEnabled: true,
+            logbookActivatedAt: new Date(),
+            logbookActivatedByUserId: user.id,
             idempotencyKey,
           })
           .returning();
@@ -965,224 +885,6 @@ propertiesRouter.delete('/:id', requireAuth, requireRole('OWNER'),  async (req: 
   } catch (err) {
     logServerError('properties.delete_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
     return res.status(500).json({ error: 'Failed to delete property' });
-  }
-});
-
-propertiesRouter.get('/:id/logbook', requireAuth, requireRole('OWNER'), async (req: AuthRequest, res) => {
-  try {
-    const user = req.user!;
-    const propId = Number(req.params.id);
-    if (!Number.isSafeInteger(propId) || propId < 1) {
-      return res.status(404).json({ error: 'Property not found.' });
-    }
-
-    const [property] = await db
-      .select({
-        id: schema.properties.id,
-        name: schema.properties.name,
-        automationEnabled: schema.properties.automationEnabled,
-        logbookActivatedAt: schema.properties.logbookActivatedAt,
-        logbookActivatedByUserId: schema.properties.logbookActivatedByUserId,
-      })
-      .from(schema.properties)
-      .where(
-        and(
-          eq(schema.properties.id, propId),
-          eq(schema.properties.organizationId, user.organizationId),
-          isNull(schema.properties.deletedAt)
-        )
-      )
-      .limit(1);
-    if (!property) return res.status(404).json({ error: 'Property not found.' });
-
-    const beds = await db
-      .select({
-        id: schema.beds.id,
-        floorNumber: schema.floors.floorNumber,
-        floorName: schema.floors.name,
-        roomNumber: schema.rooms.roomNumber,
-        roomType: schema.rooms.roomType,
-        isAc: schema.rooms.isAc,
-        rentPerBed: schema.rooms.rentPerBed,
-        monthlyRentOverride: schema.beds.monthlyRentOverride,
-        bedLabel: schema.beds.bedLabel,
-        status: schema.beds.status,
-      })
-      .from(schema.beds)
-      .innerJoin(schema.rooms, eq(schema.beds.roomId, schema.rooms.id))
-      .innerJoin(schema.floors, eq(schema.rooms.floorId, schema.floors.id))
-      .where(
-        and(
-          eq(schema.beds.organizationId, user.organizationId),
-          eq(schema.beds.propertyId, propId)
-        )
-      )
-      .orderBy(asc(schema.rooms.roomNumber), asc(schema.beds.bedLabel));
-    const existingData = await getExistingLogbookData(user.organizationId, propId);
-
-    return res.json({ property, beds, existingData });
-  } catch (err) {
-    logServerError('properties.logbook_get_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
-    return res.status(500).json({ error: 'Could not load logbook setup.' });
-  }
-});
-
-propertiesRouter.post('/:id/logbook/preview', requireAuth, requireRole('OWNER'), requireActiveSubscription, requirePlanFeature('logbook'), async (req: AuthRequest, res) => {
-  try {
-    const user = req.user!;
-    const propId = Number(req.params.id);
-    if (!Number.isSafeInteger(propId) || propId < 1) {
-      return res.status(404).json({ error: 'Property not found.' });
-    }
-    const parsed = logbookSetupSchema.safeParse(req.body);
-    if (!parsed.success) {
-      return res.status(400).json({
-        error: 'Some logbook fields are invalid.',
-        issues: parsed.error.issues.map((issue) => ({
-          field: issue.path.join('.'),
-          message: issue.message,
-        })),
-      });
-    }
-
-    const [property] = await db
-      .select({
-        automationEnabled: schema.properties.automationEnabled,
-        logbookActivatedAt: schema.properties.logbookActivatedAt,
-        logbookActivatedByUserId: schema.properties.logbookActivatedByUserId,
-      })
-      .from(schema.properties)
-      .where(
-        and(
-          eq(schema.properties.id, propId),
-          eq(schema.properties.organizationId, user.organizationId),
-          isNull(schema.properties.deletedAt)
-        )
-      )
-      .limit(1);
-    if (!property) return res.status(404).json({ error: 'Property not found.' });
-    if (isLogbookAutomationActive(property)) {
-      return res.status(409).json({ error: 'Logbook setup has already been activated.' });
-    }
-
-    const existingData = await getExistingLogbookData(user.organizationId, propId);
-    if (parsed.data.mode === 'ADOPT_EXISTING') {
-      if (!requiresExistingRecordReview(existingData)) {
-        return res.status(409).json({ error: 'No existing records were found. Use resident import setup instead.' });
-      }
-      return res.json({
-        issues: [],
-        summary: { tenants: 0, occupiedBeds: 0, outstandingRent: 0, historicalPayments: 0 },
-        existingData,
-      });
-    }
-    if (requiresExistingRecordReview(existingData)) {
-      return res.status(409).json({
-        error: 'Existing records were found. Review and adopt them instead of importing them again.',
-      });
-    }
-    if (parsed.data.mode === 'START_EMPTY') {
-      return res.json({
-        issues: [],
-        summary: { tenants: 0, occupiedBeds: 0, outstandingRent: 0, historicalPayments: 0 },
-      });
-    }
-
-    const [beds, existingTenants] = await Promise.all([
-      db
-        .select({
-          id: schema.beds.id,
-          floorNumber: schema.floors.floorNumber,
-          roomNumber: schema.rooms.roomNumber,
-          bedLabel: schema.beds.bedLabel,
-          status: schema.beds.status,
-        })
-        .from(schema.beds)
-        .innerJoin(schema.rooms, eq(schema.beds.roomId, schema.rooms.id))
-        .innerJoin(schema.floors, eq(schema.rooms.floorId, schema.floors.id))
-        .where(
-          and(
-            eq(schema.beds.organizationId, user.organizationId),
-            eq(schema.beds.propertyId, propId)
-          )
-        ),
-      db
-        .select({
-          id: schema.tenants.id,
-          name: schema.tenants.name,
-          phone: schema.tenants.phone,
-          email: schema.tenants.email,
-          bedId: schema.tenants.bedId,
-          status: schema.tenants.status,
-        })
-        .from(schema.tenants)
-        .where(
-          and(
-            eq(schema.tenants.organizationId, user.organizationId),
-            eq(schema.tenants.propertyId, propId),
-            isNull(schema.tenants.deletedAt)
-          )
-        ),
-    ]);
-
-    const review = reviewLogbookSetup(
-      parsed.data,
-      beds.map((bed) => ({
-        ...bed,
-        hasActiveTenant: existingTenants.some(
-          (tenant) => tenant.bedId === bed.id && (tenant.status === 'ACTIVE' || tenant.status === 'NOTICE')
-        ),
-      })),
-      existingTenants.map(({ id, name, phone, email }) => ({ id, name, phone, email })),
-      getIstTodayYmd()
-    );
-    return res.json({ ...review, existingData });
-  } catch (err) {
-    logServerError('properties.logbook_preview_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
-    return res.status(500).json({ error: 'Could not validate logbook setup.' });
-  }
-});
-
-propertiesRouter.post('/:id/logbook/activate', requireAuth, requireRole('OWNER'), requireActiveSubscription, requirePlanFeature('logbook'), async (req: AuthRequest, res) => {
-  const user = req.user!;
-  const propId = Number(req.params.id);
-  if (!Number.isSafeInteger(propId) || propId < 1) {
-    return res.status(404).json({ error: 'Property not found.' });
-  }
-  const parsed = logbookSetupSchema.safeParse(req.body);
-  if (!parsed.success) {
-    return res.status(400).json({
-      error: 'Some logbook fields are invalid.',
-      issues: parsed.error.issues.map((issue) => ({
-        field: issue.path.join('.'),
-        message: issue.message,
-      })),
-    });
-  }
-  if (!parsed.data.confirmation) {
-    return res.status(400).json({ error: 'Confirm that the imported setup has been reviewed before activation.' });
-  }
-
-  try {
-    const result = await activateLogbookSetup({
-      organizationId: user.organizationId,
-      propertyId: propId,
-      userId: user.id,
-      actorName: user.name,
-      actorRole: user.role,
-      input: parsed.data,
-      asOfDate: getIstTodayYmd(),
-    });
-    return res.json(result);
-  } catch (err) {
-    if (err instanceof LogbookSetupError) {
-      return res.status(err.statusCode).json({
-        error: err.message,
-        ...(err.issues.length ? { issues: err.issues } : {}),
-      });
-    }
-    logServerError('properties.logbook_activate_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
-    return res.status(500).json({ error: 'Logbook setup could not be activated.' });
   }
 });
 

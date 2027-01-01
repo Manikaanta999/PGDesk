@@ -3,14 +3,25 @@ import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
 import { db, schema } from '../../db/index.ts';
 import {
   canDownloadInvoiceReceipt,
+  compareYearMonth,
   computeApprovedPaidAmount,
   deriveInvoiceStatus,
+  getMonthDueDateYmd,
+  parseYearMonth,
+  planFifoPaymentAllocations,
   reconcileInvoiceWithPayments,
 } from '../../lib/billing.ts';
 import { formatDateIN, formatMonthYear } from '../../lib/format.ts';
 import { resolveOrganizationPaymentMethods } from '../../lib/upiPayment.ts';
 import { generateReceiptPdfBytes } from '../../lib/pdfReceipt.ts';
-import { generateInvoicesSchema, recordPaymentSchema, reversePaymentSchema } from '../../lib/validation.ts';
+import {
+  createPastDueArrearSchema,
+  generateInvoicesSchema,
+  recordPaymentSchema,
+  recordTenantFifoPaymentSchema,
+  reversePaymentSchema,
+  updatePastDueArrearSchema,
+} from '../../lib/validation.ts';
 import {
   AuthRequest,
   canAccessProperty,
@@ -35,7 +46,7 @@ import {
   type DuplicateConflictRecord,
 } from '../utils/duplicatePrevention.ts';
 import { logServerError } from '../safeLogger.ts';
-import { runBillingCycleForOrg } from '../billingEngine.ts';
+import { allocateNextFyInvoiceNumber, runBillingCycleForOrg } from '../billingEngine.ts';
 import { requiresPastBillingPeriodConfirmation } from '../billingEnginePolicy.ts';
 import { isLogbookAutomationActive } from '../logbookSetupPolicy.ts';
 import {
@@ -302,10 +313,17 @@ export function createGetBillingInvoicesHandler(deps: { database?: typeof db } =
       );
     }
 
+    const currentYm = todayStr.slice(0, 7);
     const summary = {
       totalBilled: rows.reduce((s, r) => s + r.amount, 0),
       totalCollected: rows.reduce((s, r) => s + r.paidAmount, 0),
       totalPending: rows.reduce((s, r) => s + r.balanceDue, 0),
+      currentMonthPending: rows
+        .filter((r) => r.periodKey === currentYm && r.source !== 'OPENING_BALANCE')
+        .reduce((s, r) => s + r.balanceDue, 0),
+      pastArrearsPending: rows
+        .filter((r) => r.periodKey < currentYm || r.source === 'OPENING_BALANCE')
+        .reduce((s, r) => s + r.balanceDue, 0),
       overdueCount: rows.filter((r) => r.status === 'OVERDUE').length,
     };
 
@@ -433,7 +451,7 @@ billingRouter.post('/generate', requireAuth, requireRole('OWNER', 'MANAGER'),  a
         ? orgProps.find((property) => property.id === propertyFilter.propertyId)
         : undefined;
     if (propertyFilter.kind === 'selected' && (!selectedProperty || !isLogbookAutomationActive(selectedProperty))) {
-      return res.status(409).json({ error: 'Complete and activate the property logbook before generating invoices.' });
+      return res.status(409).json({ error: 'Archived or closed hostels cannot generate invoices.' });
     }
     if (allowedIds.length === 0 || !org) {
       return res.status(400).json({ error: 'No accessible properties found' });
@@ -445,7 +463,7 @@ billingRouter.post('/generate', requireAuth, requireRole('OWNER', 'MANAGER'),  a
             .filter((property) => isLogbookAutomationActive(property) && allowedIds.includes(property.id))
             .map((property) => property.id);
     if (targetPropIds.length === 0) {
-      return res.status(409).json({ error: 'Complete and activate a property logbook before generating invoices.' });
+      return res.status(409).json({ error: 'No active hostels found to generate invoices.' });
     }
 
     const { createdCount, updatedOverdueCount } = await runBillingCycleForOrg({
@@ -1894,3 +1912,838 @@ export function createGetInvoiceReceiptPdfHandler(deps: { database?: typeof db }
 }
 
 billingRouter.get('/invoices/:id/receipt.pdf', requireAuth, requireRole('OWNER', 'MANAGER'), createGetInvoiceReceiptPdfHandler());
+
+export function createRecordTenantFifoPaymentHandler(deps: BillingPaymentMutationDeps = {}) {
+  const database = deps.database ?? db;
+  const auditWriter = deps.auditWriter ?? recordAuditTx;
+  const enqueueOutbox = deps.enqueueOutbox ?? enqueueOutboxNotificationSafe;
+  const processOutboxFn = deps.processOutbox ?? processNotificationOutbox;
+
+  return async (req: AuthRequest, res: Response) => {
+    try {
+      const user = req.user!;
+      const tenantId = Number(req.params.tenantId);
+      if (!Number.isInteger(tenantId) || tenantId <= 0) {
+        return res.status(400).json({ error: 'Invalid resident ID' });
+      }
+
+      const parsed = recordTenantFifoPaymentSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid payment payload' });
+      }
+
+      const d = parsed.data;
+      const todayStr = getIstTodayYmd();
+
+      const result = await database.transaction(async (tx) => {
+        const [dupByKey] = await tx
+          .select()
+          .from(schema.payments)
+          .where(
+            and(
+              eq(schema.payments.organizationId, user.organizationId),
+              eq(schema.payments.idempotencyKey, d.idempotencyKey)
+            )
+          )
+          .limit(1);
+        if (dupByKey) {
+          throw new BillingHttpError(
+            409,
+            'Duplicate payment submission prevented. This payment was already recorded.',
+            'DUPLICATE_PAYMENT_KEY',
+            {
+              entityType: 'PAYMENT',
+              id: dupByKey.id,
+              label: `Payment #${dupByKey.id} (₹${dupByKey.amount})`,
+              viewUrl: '/dashboard/billing',
+            }
+          );
+        }
+
+        const normRef = d.method !== 'CASH' ? canonicalizeUtrReference(d.reference) || normalizePaymentReference(d.reference) : '';
+        if (normRef) {
+          await acquireAdvisoryLockIfSupported(tx, `payref:${user.organizationId}`, normRef);
+        }
+
+        const [tenant] = await tx
+          .select()
+          .from(schema.tenants)
+          .where(and(eq(schema.tenants.id, tenantId), eq(schema.tenants.organizationId, user.organizationId)))
+          .limit(1);
+        if (!tenant) {
+          throw new BillingHttpError(404, 'Resident not found');
+        }
+        if (!canAccessProperty(user, tenant.propertyId)) {
+          throw new BillingHttpError(403, 'Access denied');
+        }
+        if (tenant.recordSource === 'HISTORICAL_IMPORT') {
+          throw new BillingHttpError(409, 'Live billing payments cannot be recorded against archived logbook imports.');
+        }
+
+        const conflict = await findOrgPaymentConflict(tx, {
+          organizationId: user.organizationId,
+          method: d.method,
+          reference: d.reference,
+          approvalStatuses: ['PENDING_APPROVAL', 'APPROVED'],
+        });
+        if (conflict?.conflict === 'reference') {
+          throw new BillingHttpError(
+            409,
+            'This payment reference / UTR is already used by an active payment in your organization.',
+            'DUPLICATE_PAYMENT_REFERENCE'
+          );
+        }
+
+        const tenantInvoices = await tx
+          .select()
+          .from(schema.invoices)
+          .where(
+            and(
+              eq(schema.invoices.organizationId, user.organizationId),
+              eq(schema.invoices.tenantId, tenant.id)
+            )
+          )
+          .for('update');
+
+        if (tenantInvoices.length === 0) {
+          throw new BillingHttpError(400, 'This resident has no unpaid invoices.');
+        }
+
+        const invIds = tenantInvoices.map((i) => i.id);
+        const existingPayments = await tx
+          .select()
+          .from(schema.payments)
+          .where(
+            and(
+              eq(schema.payments.organizationId, user.organizationId),
+              inArray(schema.payments.invoiceId, invIds)
+            )
+          );
+
+        const paymentsByInv = new Map<number, typeof existingPayments>();
+        for (const p of existingPayments) {
+          const list = paymentsByInv.get(p.invoiceId) ?? [];
+          list.push(p);
+          paymentsByInv.set(p.invoiceId, list);
+        }
+
+        const reconciledInvoices = tenantInvoices
+          .map((inv) => {
+            const invPayments = paymentsByInv.get(inv.id) ?? [];
+            const reconciled = reconcileInvoiceWithPayments(inv, invPayments, todayStr);
+            return {
+              invoice: inv,
+              paidAmount: reconciled.paidAmount,
+              balanceDue: reconciled.balanceDue,
+            };
+          })
+          .filter((row) => row.balanceDue > 0);
+
+        if (reconciledInvoices.length === 0) {
+          throw new BillingHttpError(400, 'All invoices for this resident are already paid in full.');
+        }
+
+        let allocations: Array<{
+          invoiceId: number;
+          periodYear: number;
+          periodMonth: number;
+          source: string;
+          previousPaid: number;
+          balanceBefore: number;
+          amountAllocated: number;
+          remainingAfter: number;
+        }>;
+
+        if (d.invoiceId) {
+          const target = reconciledInvoices.find((row) => row.invoice.id === d.invoiceId);
+          if (!target) {
+            throw new BillingHttpError(400, 'Selected invoice is not unpaid or does not belong to this resident.');
+          }
+          if (d.amount > target.balanceDue) {
+            throw new BillingHttpError(
+              400,
+              `Payment amount exceeds remaining balance of ₹${target.balanceDue.toLocaleString('en-IN')} on ${target.invoice.invoiceNumber}.`
+            );
+          }
+          allocations = [
+            {
+              invoiceId: target.invoice.id,
+              periodYear: target.invoice.periodYear,
+              periodMonth: target.invoice.periodMonth,
+              source: target.invoice.source,
+              previousPaid: target.paidAmount,
+              balanceBefore: target.balanceDue,
+              amountAllocated: d.amount,
+              remainingAfter: target.balanceDue - d.amount,
+            },
+          ];
+        } else {
+          const totalOpenBalance = reconciledInvoices.reduce((s, r) => s + r.balanceDue, 0);
+          if (d.amount > totalOpenBalance) {
+            throw new BillingHttpError(
+              400,
+              `Payment amount exceeds total pending balance of ₹${totalOpenBalance.toLocaleString('en-IN')}.`
+            );
+          }
+          const plan = planFifoPaymentAllocations(
+            reconciledInvoices.map((r) => ({
+              id: r.invoice.id,
+              invoiceNumber: r.invoice.invoiceNumber,
+              periodYear: r.invoice.periodYear,
+              periodMonth: r.invoice.periodMonth,
+              balanceDue: r.balanceDue,
+            })),
+            d.amount
+          );
+          const recMap = new Map(reconciledInvoices.map((r) => [r.invoice.id, r]));
+          allocations = plan.allocations.map((line) => {
+            const rec = recMap.get(line.invoiceId)!;
+            return {
+              invoiceId: line.invoiceId,
+              periodYear: rec.invoice.periodYear,
+              periodMonth: rec.invoice.periodMonth,
+              source: rec.invoice.source,
+              previousPaid: rec.paidAmount,
+              balanceBefore: line.previousBalance,
+              amountAllocated: line.appliedAmount,
+              remainingAfter: line.remainingAfter,
+            };
+          });
+        }
+
+        const invMap = new Map(reconciledInvoices.map((r) => [r.invoice.id, r.invoice]));
+        const createdPayments: (typeof schema.payments.$inferSelect)[] = [];
+        const updatedInvoices: (typeof schema.invoices.$inferSelect)[] = [];
+
+        for (let idx = 0; idx < allocations.length; idx++) {
+          const alloc = allocations[idx]!;
+          const invoice = invMap.get(alloc.invoiceId)!;
+          const rowIdempotencyKey = idx === 0 ? d.idempotencyKey : `${d.idempotencyKey}:${invoice.id}`;
+
+          const [payment] = await tx
+            .insert(schema.payments)
+            .values({
+              organizationId: user.organizationId,
+              invoiceId: invoice.id,
+              tenantId: tenant.id,
+              amount: alloc.amountAllocated,
+              method: d.method,
+              reference: d.reference,
+              approvalStatus: 'APPROVED',
+              paidAt: d.paidAt,
+              recordedByUserId: user.id,
+              idempotencyKey: rowIdempotencyKey,
+              notes: d.notes || null,
+            })
+            .returning();
+
+          const newPaid = alloc.previousPaid + alloc.amountAllocated;
+          const nextStatus = deriveInvoiceStatus({
+            amount: invoice.amount,
+            paidAmount: newPaid,
+            dueDate: invoice.dueDate,
+            asOfDate: todayStr,
+          });
+
+          const [updatedInvoice] = await tx
+            .update(schema.invoices)
+            .set({ paidAmount: newPaid, status: nextStatus, updatedAt: new Date() })
+            .where(eq(schema.invoices.id, invoice.id))
+            .returning();
+
+          await auditWriter(tx, {
+            organizationId: user.organizationId,
+            propertyId: updatedInvoice.propertyId,
+            actorUserId: user.id,
+            actorName: user.name,
+            actorRole: user.role,
+            action: 'PAYMENT_RECORDED',
+            module: 'PAYMENT',
+            eventCategory: 'FINANCIAL',
+            entityType: 'PAYMENT',
+            entityId: payment.id,
+            idempotencyKey: `billing-pay:${payment.id}`,
+            metadata: {
+              propertyId: updatedInvoice.propertyId,
+              invoiceId: updatedInvoice.id,
+              amount: alloc.amountAllocated,
+              method: d.method,
+              fifoAllocated: !d.invoiceId,
+              totalSubmittedAmount: d.amount,
+              isPartialPayment: newPaid < updatedInvoice.amount,
+              remainingBalance: Math.max(0, updatedInvoice.amount - newPaid),
+            },
+          });
+
+          createdPayments.push(payment);
+          updatedInvoices.push(updatedInvoice);
+        }
+
+        const totalRemainingAfter =
+          reconciledInvoices.reduce((s, r) => s + r.balanceDue, 0) - d.amount;
+
+        return {
+          tenant,
+          payments: createdPayments,
+          updatedInvoices,
+          allocations,
+          totalRemainingAfter: Math.max(0, totalRemainingAfter),
+        };
+      });
+
+      const primaryPayment = result.payments[0]!;
+      const primaryInvoice = result.updatedInvoices[0]!;
+      const primaryAlloc = result.allocations[0]!;
+      const summary = buildPaymentReceiptBreakdown({
+        paymentId: primaryPayment.id,
+        invoiceAmount: primaryInvoice.amount,
+        previouslyPaid: primaryAlloc.previousPaid,
+        amountReceived: d.amount,
+        paidDate: primaryPayment.paidAt || todayStr,
+        paymentMethod: primaryPayment.method,
+        tenantName: result.tenant.name,
+        invoiceNumber:
+          result.updatedInvoices.length > 1
+            ? result.updatedInvoices.map((inv) => inv.invoiceNumber).join(', ')
+            : primaryInvoice.invoiceNumber,
+      });
+
+      let whatsappReceipt: WhatsappReceiptStatusSummary = {
+        enabled: d.sendWhatsappReceipt,
+        status: d.sendWhatsappReceipt ? 'PENDING' : 'NOT_SENT',
+        receiptNumber: summary.receiptNumber,
+        outboxId: null,
+        reason: d.sendWhatsappReceipt ? null : 'WhatsApp receipt sending was unchecked during payment confirmation.',
+        canRetry: false,
+      };
+
+      const shouldRunPostCommitOutbox = !deps.database || Boolean(deps.enqueueOutbox || deps.receiptContextLoader);
+      if (shouldRunPostCommitOutbox && result.tenant) {
+        const hasPhone = Boolean(result.tenant.phone && result.tenant.phone.trim());
+        const hasConsent = Boolean(result.tenant.whatsappNotificationConsent);
+        const isOptedOut = Boolean(result.tenant.whatsappNotificationOptOutAt);
+        const notificationContent = buildPaymentReceiptNotificationContent(summary);
+
+        if (result.tenant.userId) {
+          await enqueueOutbox({
+            organizationId: user.organizationId,
+            propertyId: result.tenant.propertyId,
+            tenantId: result.tenant.id,
+            userId: result.tenant.userId,
+            invoiceId: primaryInvoice.id,
+            channel: 'IN_APP',
+            notificationType: 'PAYMENT_RECEIPT',
+            idempotencyKey: paymentReceiptOutboxKey(primaryPayment.id, 'in_app'),
+            payloadJson: {
+              subject: notificationContent.subject,
+              body: notificationContent.body,
+              receiptNumber: summary.receiptNumber,
+              amountPaid: d.amount,
+              totalRent: summary.totalRent,
+              previouslyPaid: summary.previouslyPaid,
+              remainingBalance: result.totalRemainingAfter,
+              paidDate: summary.paidDate,
+            },
+          });
+        }
+
+        if (d.sendWhatsappReceipt && hasPhone && hasConsent && !isOptedOut) {
+          const [pRow] = await db
+            .select({ name: schema.properties.name })
+            .from(schema.properties)
+            .where(eq(schema.properties.id, result.tenant.propertyId))
+            .limit(1);
+          const waIdempotencyKey = paymentReceiptOutboxKey(primaryPayment.id, 'wa');
+          const outboxId = await enqueueOutbox({
+            organizationId: user.organizationId,
+            propertyId: result.tenant.propertyId,
+            tenantId: result.tenant.id,
+            userId: result.tenant.userId,
+            invoiceId: primaryInvoice.id,
+            channel: 'WHATSAPP',
+            notificationType: 'PAYMENT_RECEIPT',
+            idempotencyKey: waIdempotencyKey,
+            payloadJson: {
+              recipient: result.tenant.phone,
+              tenantName: result.tenant.name,
+              propertyName: pRow?.name ?? null,
+              invoiceNumber: summary.invoiceNumber,
+              receiptNumber: summary.receiptNumber,
+              amountPaid: d.amount,
+              totalRent: summary.totalRent,
+              previouslyPaid: summary.previouslyPaid,
+              remainingBalance: result.totalRemainingAfter,
+              paidDate: summary.paidDate,
+              paymentMethod: primaryPayment.method,
+            },
+          });
+          if (outboxId !== null) {
+            try {
+              await processOutboxFn(undefined, new Date(), 5);
+            } catch {
+              // ignore immediate dispatch errors; outbox retries automatically
+            }
+            whatsappReceipt = {
+              enabled: true,
+              status: 'PENDING',
+              receiptNumber: summary.receiptNumber,
+              outboxId,
+              reason: null,
+              canRetry: false,
+            };
+          }
+        } else if (d.sendWhatsappReceipt) {
+          whatsappReceipt = {
+            enabled: true,
+            status: 'SKIPPED',
+            receiptNumber: summary.receiptNumber,
+            outboxId: null,
+            reason: !hasPhone
+              ? 'Tenant phone number is missing.'
+              : isOptedOut
+                ? 'Tenant opted out of WhatsApp notifications.'
+                : 'Tenant has not given WhatsApp notification consent.',
+            canRetry: false,
+          };
+        }
+      }
+
+      return res.status(201).json({
+        payment: primaryPayment,
+        payments: result.payments,
+        updatedInvoices: result.updatedInvoices,
+        allocations: result.allocations,
+        totalRemainingAfter: result.totalRemainingAfter,
+        summary,
+        whatsappReceipt,
+      });
+    } catch (err: any) {
+      if (err instanceof BillingHttpError) {
+        return res.status(err.status).json(
+          buildConflictPayload({
+            error: err.message,
+            code: err.code || 'BILLING_CONFLICT',
+            conflictRecord: err.conflictRecord,
+          })
+        );
+      }
+      if (isPgUniqueViolation(err)) {
+        return res.status(409).json(
+          buildConflictPayload({
+            error: 'Duplicate payment submission prevented.',
+            code: 'DUPLICATE_PAYMENT_KEY',
+          })
+        );
+      }
+      logServerError('billing.record_tenant_fifo_payment_failed', err, {
+        req,
+        res,
+        actorId: req.user?.id,
+        organizationId: req.user?.organizationId,
+      });
+      return res.status(500).json({ error: 'Failed to record resident payment' });
+    }
+  };
+}
+
+billingRouter.post(
+  '/tenants/:tenantId/payments',
+  requireAuth,
+  requireRole('OWNER', 'MANAGER'),
+  createRecordTenantFifoPaymentHandler()
+);
+
+export function createPastDueArrearHandler(deps: { database?: typeof db; auditWriter?: typeof recordAuditTx } = {}) {
+  const database = deps.database ?? db;
+  const auditWriter = deps.auditWriter ?? recordAuditTx;
+
+  return async (req: AuthRequest, res: Response) => {
+    try {
+      const user = req.user!;
+      const tenantId = Number(req.params.tenantId);
+      if (!Number.isInteger(tenantId) || tenantId <= 0) {
+        return res.status(400).json({ error: 'Invalid resident ID' });
+      }
+
+      const parsed = createPastDueArrearSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid past due payload' });
+      }
+
+      const d = parsed.data;
+      const todayStr = getIstTodayYmd();
+      const currentYm = todayStr.slice(0, 7);
+      if (compareYearMonth(d.periodMonth, currentYm) >= 0) {
+        return res.status(400).json({
+          error: 'Past due arrears can only be added for months before the current month.',
+        });
+      }
+
+      const created = await database.transaction(async (tx) => {
+        const [tenant] = await tx
+          .select()
+          .from(schema.tenants)
+          .where(and(eq(schema.tenants.id, tenantId), eq(schema.tenants.organizationId, user.organizationId)))
+          .limit(1);
+        if (!tenant) {
+          throw new BillingHttpError(404, 'Resident not found');
+        }
+        if (!canAccessProperty(user, tenant.propertyId)) {
+          throw new BillingHttpError(403, 'Access denied');
+        }
+        if (tenant.recordSource === 'HISTORICAL_IMPORT') {
+          throw new BillingHttpError(409, 'Cannot add past dues to archived logbook imports.');
+        }
+
+        const joiningYm = String(tenant.joinDate || todayStr).slice(0, 7);
+        if (compareYearMonth(d.periodMonth, joiningYm) < 0) {
+          throw new BillingHttpError(
+            400,
+            `Past due month (${d.periodMonth}) cannot be before resident joining month (${joiningYm}).`
+          );
+        }
+
+        const parsedYm = parseYearMonth(d.periodMonth);
+        if (!parsedYm) {
+          throw new BillingHttpError(400, 'Invalid month format. Expected YYYY-MM.');
+        }
+
+        const [existingInv] = await tx
+          .select()
+          .from(schema.invoices)
+          .where(
+            and(
+              eq(schema.invoices.organizationId, user.organizationId),
+              eq(schema.invoices.tenantId, tenant.id),
+              eq(schema.invoices.periodYear, parsedYm.year),
+              eq(schema.invoices.periodMonth, parsedYm.month)
+            )
+          )
+          .limit(1);
+
+        if (existingInv && (existingInv.source === 'NORMAL' || existingInv.source === 'HISTORICAL_ARREAR')) {
+          throw new BillingHttpError(
+            409,
+            `An invoice already exists for ${formatMonthYear(parsedYm.month, parsedYm.year)} (${existingInv.invoiceNumber}). Edit or collect on that invoice instead.`,
+            'DUPLICATE_PAST_DUE_MONTH',
+            {
+              entityType: 'INVOICE',
+              id: existingInv.id,
+              label: existingInv.invoiceNumber,
+              viewUrl: `/dashboard/tenants/${tenant.id}`,
+            }
+          );
+        }
+
+        const [prop] = await tx
+          .select()
+          .from(schema.properties)
+          .where(eq(schema.properties.id, tenant.propertyId))
+          .limit(1);
+
+        const invoiceNumber = await allocateNextFyInvoiceNumber(
+          user.organizationId,
+          parsedYm.year,
+          parsedYm.month,
+          tx
+        );
+        const dueDate = getMonthDueDateYmd(parsedYm.year, parsedYm.month, prop?.billingDay ?? 5);
+        const daysInMonth = new Date(Date.UTC(parsedYm.year, parsedYm.month, 0)).getUTCDate();
+        const periodStart = `${d.periodMonth}-01`;
+        const periodEnd = `${d.periodMonth}-${String(daysInMonth).padStart(2, '0')}`;
+        const label = formatMonthYear(parsedYm.month, parsedYm.year);
+
+        const [invoice] = await tx
+          .insert(schema.invoices)
+          .values({
+            organizationId: user.organizationId,
+            propertyId: tenant.propertyId,
+            tenantId: tenant.id,
+            invoiceNumber,
+            periodMonth: parsedYm.month,
+            periodYear: parsedYm.year,
+            periodStart,
+            periodEnd,
+            amount: d.dueAmount,
+            originalRentAmount: d.originalRentAmount ?? null,
+            paidAmount: 0,
+            dueDate,
+            status: 'OVERDUE',
+            source: 'HISTORICAL_ARREAR',
+            isHistoricalImport: true,
+            items: [{ label: `Past Due Arrears (${label})`, type: 'RENT', amount: d.dueAmount }],
+            notes: d.note?.trim() || 'Post-admission historical arrear',
+          })
+          .returning();
+
+        await auditWriter(tx, {
+          organizationId: user.organizationId,
+          propertyId: tenant.propertyId,
+          actorUserId: user.id,
+          actorName: user.name,
+          actorRole: user.role,
+          action: 'PAST_DUE_ADDED',
+          module: 'RENT',
+          eventCategory: 'FINANCIAL',
+          entityType: 'INVOICE',
+          entityId: invoice.id,
+          idempotencyKey: `past-due-add:${invoice.id}`,
+          metadata: {
+            tenantId: tenant.id,
+            periodMonth: d.periodMonth,
+            dueAmount: d.dueAmount,
+            originalRentAmount: d.originalRentAmount ?? null,
+          },
+        });
+
+        return invoice;
+      });
+
+      return res.status(201).json({ invoice: created });
+    } catch (err: any) {
+      if (err instanceof BillingHttpError) {
+        return res.status(err.status).json(
+          buildConflictPayload({
+            error: err.message,
+            code: err.code || 'BILLING_CONFLICT',
+            conflictRecord: err.conflictRecord,
+          })
+        );
+      }
+      if (isPgUniqueViolation(err)) {
+        return res.status(409).json(
+          buildConflictPayload({
+            error: 'An invoice for this month already exists for the resident.',
+            code: 'DUPLICATE_PAST_DUE_MONTH',
+          })
+        );
+      }
+      logServerError('billing.create_past_due_failed', err, {
+        req,
+        res,
+        actorId: req.user?.id,
+        organizationId: req.user?.organizationId,
+      });
+      return res.status(500).json({ error: 'Failed to add past due arrear' });
+    }
+  };
+}
+
+billingRouter.post(
+  '/tenants/:tenantId/past-dues',
+  requireAuth,
+  requireRole('OWNER', 'MANAGER'),
+  createPastDueArrearHandler()
+);
+
+export function createUpdatePastDueArrearHandler(deps: { database?: typeof db; auditWriter?: typeof recordAuditTx } = {}) {
+  const database = deps.database ?? db;
+  const auditWriter = deps.auditWriter ?? recordAuditTx;
+
+  return async (req: AuthRequest, res: Response) => {
+    try {
+      const user = req.user!;
+      const invoiceId = Number(req.params.invoiceId);
+      if (!Number.isInteger(invoiceId) || invoiceId <= 0) {
+        return res.status(400).json({ error: 'Invalid invoice ID' });
+      }
+
+      const parsed = updatePastDueArrearSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid update payload' });
+      }
+
+      const d = parsed.data;
+      const updated = await database.transaction(async (tx) => {
+        const [invoice] = await tx
+          .select()
+          .from(schema.invoices)
+          .where(and(eq(schema.invoices.id, invoiceId), eq(schema.invoices.organizationId, user.organizationId)))
+          .for('update')
+          .limit(1);
+
+        if (!invoice) {
+          throw new BillingHttpError(404, 'Invoice not found');
+        }
+        if (!canAccessProperty(user, invoice.propertyId)) {
+          throw new BillingHttpError(403, 'Access denied');
+        }
+        if (invoice.source !== 'HISTORICAL_ARREAR' && !invoice.isHistoricalImport && invoice.source !== 'OPENING_BALANCE') {
+          throw new BillingHttpError(400, 'Only historical past-due arrears can be edited here.');
+        }
+
+        const existingPayments = await tx
+          .select()
+          .from(schema.payments)
+          .where(
+            and(
+              eq(schema.payments.organizationId, user.organizationId),
+              eq(schema.payments.invoiceId, invoice.id)
+            )
+          );
+        const approvedPaid = computeApprovedPaidAmount(existingPayments);
+        if (approvedPaid > 0 || invoice.paidAmount > 0) {
+          throw new BillingHttpError(
+            409,
+            'Cannot edit a past-due arrear after payments have been recorded against it.'
+          );
+        }
+
+        const label = formatMonthYear(invoice.periodMonth, invoice.periodYear);
+        const [nextInv] = await tx
+          .update(schema.invoices)
+          .set({
+            amount: d.dueAmount,
+            originalRentAmount:
+              d.originalRentAmount !== undefined ? d.originalRentAmount : invoice.originalRentAmount,
+            items: [{ label: `Past Due Arrears (${label})`, type: 'RENT', amount: d.dueAmount }],
+            notes: d.note !== undefined ? d.note?.trim() || null : invoice.notes,
+            updatedAt: new Date(),
+          })
+          .where(eq(schema.invoices.id, invoice.id))
+          .returning();
+
+        await auditWriter(tx, {
+          organizationId: user.organizationId,
+          propertyId: invoice.propertyId,
+          actorUserId: user.id,
+          actorName: user.name,
+          actorRole: user.role,
+          action: 'PAST_DUE_UPDATED',
+          module: 'RENT',
+          eventCategory: 'FINANCIAL',
+          entityType: 'INVOICE',
+          entityId: invoice.id,
+          metadata: {
+            previousAmount: invoice.amount,
+            nextAmount: d.dueAmount,
+          },
+        });
+
+        return nextInv;
+      });
+
+      return res.json({ invoice: updated });
+    } catch (err: any) {
+      if (err instanceof BillingHttpError) {
+        return res.status(err.status).json(
+          buildConflictPayload({
+            error: err.message,
+            code: err.code || 'BILLING_CONFLICT',
+            conflictRecord: err.conflictRecord,
+          })
+        );
+      }
+      logServerError('billing.update_past_due_failed', err, {
+        req,
+        res,
+        actorId: req.user?.id,
+        organizationId: req.user?.organizationId,
+      });
+      return res.status(500).json({ error: 'Failed to update past due arrear' });
+    }
+  };
+}
+
+billingRouter.patch(
+  '/past-dues/:invoiceId',
+  requireAuth,
+  requireRole('OWNER', 'MANAGER'),
+  createUpdatePastDueArrearHandler()
+);
+
+export function createDeletePastDueArrearHandler(deps: { database?: typeof db; auditWriter?: typeof recordAuditTx } = {}) {
+  const database = deps.database ?? db;
+  const auditWriter = deps.auditWriter ?? recordAuditTx;
+
+  return async (req: AuthRequest, res: Response) => {
+    try {
+      const user = req.user!;
+      const invoiceId = Number(req.params.invoiceId);
+      if (!Number.isInteger(invoiceId) || invoiceId <= 0) {
+        return res.status(400).json({ error: 'Invalid invoice ID' });
+      }
+
+      await database.transaction(async (tx) => {
+        const [invoice] = await tx
+          .select()
+          .from(schema.invoices)
+          .where(and(eq(schema.invoices.id, invoiceId), eq(schema.invoices.organizationId, user.organizationId)))
+          .for('update')
+          .limit(1);
+
+        if (!invoice) {
+          throw new BillingHttpError(404, 'Invoice not found');
+        }
+        if (!canAccessProperty(user, invoice.propertyId)) {
+          throw new BillingHttpError(403, 'Access denied');
+        }
+        if (invoice.source !== 'HISTORICAL_ARREAR' && !invoice.isHistoricalImport && invoice.source !== 'OPENING_BALANCE') {
+          throw new BillingHttpError(400, 'Only historical past-due arrears can be removed here.');
+        }
+
+        const existingPayments = await tx
+          .select()
+          .from(schema.payments)
+          .where(
+            and(
+              eq(schema.payments.organizationId, user.organizationId),
+              eq(schema.payments.invoiceId, invoice.id)
+            )
+          );
+        if (existingPayments.length > 0 || invoice.paidAmount > 0) {
+          throw new BillingHttpError(
+            409,
+            'Cannot remove a past-due arrear that already has payment history.'
+          );
+        }
+
+        await tx.delete(schema.invoices).where(eq(schema.invoices.id, invoice.id));
+
+        await auditWriter(tx, {
+          organizationId: user.organizationId,
+          propertyId: invoice.propertyId,
+          actorUserId: user.id,
+          actorName: user.name,
+          actorRole: user.role,
+          action: 'PAST_DUE_REMOVED',
+          module: 'RENT',
+          eventCategory: 'FINANCIAL',
+          entityType: 'INVOICE',
+          entityId: invoice.id,
+          metadata: {
+            tenantId: invoice.tenantId,
+            invoiceNumber: invoice.invoiceNumber,
+            amount: invoice.amount,
+          },
+        });
+      });
+
+      return res.json({ ok: true });
+    } catch (err: any) {
+      if (err instanceof BillingHttpError) {
+        return res.status(err.status).json(
+          buildConflictPayload({
+            error: err.message,
+            code: err.code || 'BILLING_CONFLICT',
+            conflictRecord: err.conflictRecord,
+          })
+        );
+      }
+      logServerError('billing.delete_past_due_failed', err, {
+        req,
+        res,
+        actorId: req.user?.id,
+        organizationId: req.user?.organizationId,
+      });
+      return res.status(500).json({ error: 'Failed to remove past due arrear' });
+    }
+  };
+}
+
+billingRouter.delete(
+  '/past-dues/:invoiceId',
+  requireAuth,
+  requireRole('OWNER', 'MANAGER'),
+  createDeletePastDueArrearHandler()
+);

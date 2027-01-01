@@ -16,9 +16,9 @@ test('getOverviewUiCopy provides concise EN/TE icon-first strings', () => {
   assert.equal(en.addStudentBtn, '+ Student');
   assert.equal(en.recordRentBtn, 'Record Rent');
   assert.equal(en.pilotFreeChip, '★ Pilot Free');
-  assert.equal(en.setupPill(0, 17), 'Setup: 0/17 beds → Logbook');
+  assert.equal(en.setupPill(0, 17), 'Setup: 0/17 beds → Add Residents');
   assert.ok(te.addStudentBtn.includes('విద్యార్థి'));
-  assert.ok(te.setupPill(0, 17).includes('లాగ్‌బుక్'));
+  assert.ok(te.setupPill(0, 17).includes('నివాసులను చేర్చండి'));
 });
 
 test('buildHostelSetupChecklist flags incomplete steps when studentsCount === 0', () => {
@@ -39,7 +39,7 @@ test('buildHostelSetupChecklist flags incomplete steps when studentsCount === 0'
   assert.equal(checklist.totalCount, 3);
   assert.equal(checklist.steps[0].completed, true);
   assert.equal(checklist.steps[1].completed, false);
-  assert.equal(checklist.steps[1].to, '/dashboard/properties/223/logbook');
+  assert.equal(checklist.steps[1].to, '/dashboard/tenants?new=1&propertyId=223');
   assert.equal(checklist.steps[2].completed, false);
   assert.equal(checklist.steps[2].to, '/dashboard/properties?edit=223');
 });

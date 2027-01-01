@@ -12,7 +12,7 @@ process.env.SQL_PASSWORD = 'acceptance_closure_test_unused';
 
 const [
   { ACCOUNT_OTP_VERIFY_PURPOSE, hashAccountOtp },
-  { logbookSetupSchema },
+  { createTenantSchema },
   { createMemoryOtpGuardStore },
   { createAuthRouter },
   { checkResendDomainHealth },
@@ -248,32 +248,36 @@ test('Integrations health reports retired embedded signup and central sender mod
   }
 });
 
-test('logbookSetupSchema supports START_EMPTY for brand-new hostels and rejects non-empty rows', () => {
-  const validEmpty = logbookSetupSchema.safeParse({
-    mode: 'START_EMPTY',
-    tenants: [],
-    payments: [],
-    confirmation: true,
-  });
-  assert.equal(validEmpty.success, true);
-
-  const invalidNonEmpty = logbookSetupSchema.safeParse({
-    mode: 'START_EMPTY',
-    tenants: [
-      {
-        key: 'r1',
-        name: 'Student One',
-        roomNumber: '101',
-        bedLabel: 'B1',
-        joinDate: '2026-12-01',
-        monthlyRent: 6000,
-        openingBalance: 0,
-      },
+test('createTenantSchema supports unified month-wise onboarding with pastDues and currentMonthBilling', () => {
+  const validMigration = createTenantSchema.safeParse({
+    name: 'Kiran Reddy',
+    phone: '9876543210',
+    propertyId: 1,
+    bedId: 10,
+    joiningMonth: '2026-10',
+    monthlyRent: 6000,
+    securityDeposit: 0,
+    currentMonthBilling: { status: 'UNPAID' },
+    pastDues: [
+      { periodMonth: '2026-11', dueAmount: 1000, originalRentAmount: 6000, note: 'Part unpaid' },
+      { periodMonth: '2026-12', dueAmount: 2000, originalRentAmount: 6000 },
     ],
-    payments: [],
-    confirmation: true,
+    idempotencyKey: 'test-onboard-valid-1',
   });
-  assert.equal(invalidNonEmpty.success, false);
+  assert.equal(validMigration.success, true);
+
+  const invalidPartial = createTenantSchema.safeParse({
+    name: 'Kiran Reddy',
+    phone: '9876543210',
+    propertyId: 1,
+    bedId: 10,
+    joiningMonth: '2026-10',
+    monthlyRent: 6000,
+    securityDeposit: 0,
+    currentMonthBilling: { status: 'PARTIAL', dueAmount: 0 },
+    idempotencyKey: 'test-onboard-invalid-1',
+  });
+  assert.equal(invalidPartial.success, false);
 });
 
 test('M1: demo lead conversion revokes undelivered invitation and returns 503 on email failure, and retry-invitation recovers cleanly', async () => {

@@ -145,7 +145,7 @@ export async function runBillingCycleForOrg(
   }> = [];
   for (const inv of openInvoices) {
     const property = propMap.get(inv.propertyId);
-    if (!property?.logbookActivatedAt || inv.createdAt < property.logbookActivatedAt) continue;
+    if (!property || !isActiveHostelProperty(property)) continue;
 
     const invPayments = approvedByInvoice.get(inv.id) ?? [];
     const reconciled = reconcileInvoiceWithPayments(inv, invPayments, asOfDate);
@@ -198,7 +198,7 @@ export async function runBillingCycleForOrg(
         if (!lockedInv) continue;
 
         const property = propMap.get(lockedInv.propertyId);
-        if (!property?.logbookActivatedAt || lockedInv.createdAt < property.logbookActivatedAt) continue;
+        if (!property || !isActiveHostelProperty(property)) continue;
 
         const lockedPayments = await tx
           .select()
@@ -329,7 +329,7 @@ export async function runBillingCycleForOrg(
     class InvoiceConflictRollback extends Error {}
     try {
       const created = await db.transaction(async (tx) => {
-        const [existingNormal] = await tx
+        const [existingMonthly] = await tx
           .select({ id: schema.invoices.id })
           .from(schema.invoices)
           .where(
@@ -337,11 +337,11 @@ export async function runBillingCycleForOrg(
               eq(schema.invoices.tenantId, tenant.id),
               eq(schema.invoices.periodYear, year),
               eq(schema.invoices.periodMonth, month),
-              eq(schema.invoices.source, 'NORMAL')
+              inArray(schema.invoices.source, ['NORMAL', 'HISTORICAL_ARREAR'])
             )
           )
           .limit(1);
-        if (existingNormal) return false;
+        if (existingMonthly) return false;
 
         const invNum = await allocateNextFyInvoiceNumber(org.id, year, month, tx);
         const inserted = await tx
@@ -364,7 +364,7 @@ export async function runBillingCycleForOrg(
           })
           .onConflictDoNothing({
             target: [schema.invoices.tenantId, schema.invoices.periodYear, schema.invoices.periodMonth],
-            where: sql`${schema.invoices.source} = 'NORMAL'`,
+            where: sql`${schema.invoices.source} IN ('NORMAL', 'HISTORICAL_ARREAR')`,
           })
           .returning({ id: schema.invoices.id });
         if (inserted.length === 0) {

@@ -45,7 +45,9 @@ interface PaymentRow {
 interface InvoiceRow {
   id: number;
   invoiceNumber: string;
-  source: 'NORMAL' | 'OPENING_BALANCE';
+  source: 'NORMAL' | 'OPENING_BALANCE' | 'HISTORICAL_ARREAR';
+  isHistoricalImport?: boolean;
+  originalRentAmount?: number | null;
   tenantId: number;
   tenantName: string;
   tenantPhone: string | null;
@@ -90,6 +92,8 @@ interface BillingSummary {
   totalBilled: number;
   totalCollected: number;
   totalPending: number;
+  currentMonthPending?: number;
+  pastArrearsPending?: number;
   overdueCount: number;
 }
 
@@ -340,8 +344,19 @@ export function BillingPage() {
             </p>
             {row.original.source === 'OPENING_BALANCE' && (
               <span className="mt-1 inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-950 dark:text-amber-200">
-                Opening balance
+                Legacy opening balance
               </span>
+            )}
+            {(row.original.source === 'HISTORICAL_ARREAR' || row.original.isHistoricalImport) &&
+              row.original.source !== 'OPENING_BALANCE' && (
+                <span className="mt-1 inline-flex rounded-full bg-orange-100 px-2 py-0.5 text-[10px] font-semibold text-orange-800 dark:bg-orange-950 dark:text-orange-200">
+                  Past arrear
+                </span>
+              )}
+            {row.original.originalRentAmount && row.original.originalRentAmount > row.original.amount && (
+              <p className="mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
+                {formatINR(row.original.amount)} remaining of {formatINR(row.original.originalRentAmount)}
+              </p>
             )}
           </div>
         ),
@@ -561,7 +576,11 @@ export function BillingPage() {
             >
               {formatINR(summary.totalPending)}
             </p>
-            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Remaining to collect</p>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              {(summary.pastArrearsPending ?? 0) > 0
+                ? `This month ${formatINR(summary.currentMonthPending ?? 0)} · Past dues ${formatINR(summary.pastArrearsPending ?? 0)}`
+                : 'Remaining to collect'}
+            </p>
           </div>
           <button
             type="button"
@@ -663,8 +682,19 @@ export function BillingPage() {
                   </p>
                   {inv.source === 'OPENING_BALANCE' && (
                     <span className="mt-1 inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-950 dark:text-amber-200">
-                      Opening balance
+                      Legacy opening balance
                     </span>
+                  )}
+                  {(inv.source === 'HISTORICAL_ARREAR' || inv.isHistoricalImport) &&
+                    inv.source !== 'OPENING_BALANCE' && (
+                      <span className="mt-1 inline-flex rounded-full bg-orange-100 px-2 py-0.5 text-[10px] font-semibold text-orange-800 dark:bg-orange-950 dark:text-orange-200">
+                        Past arrear
+                      </span>
+                    )}
+                  {inv.originalRentAmount && inv.originalRentAmount > inv.amount && (
+                    <p className="mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
+                      {formatINR(inv.amount)} remaining of {formatINR(inv.originalRentAmount)}
+                    </p>
                   )}
                 </div>
                 <span
@@ -875,9 +905,11 @@ export function BillingPage() {
           ariaLabel={`Invoice details for ${viewTarget.invoiceNumber}`}
         >
           <div className="pg-modal-panel max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#0B1220]">
-            {viewTarget.source === 'OPENING_BALANCE' && (
+            {(viewTarget.source === 'OPENING_BALANCE' || viewTarget.source === 'HISTORICAL_ARREAR' || viewTarget.isHistoricalImport) && (
               <p className="mb-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-100">
-                This is the imported opening ledger, separate from normal monthly invoices.
+                {viewTarget.source === 'OPENING_BALANCE'
+                  ? 'This is a legacy opening ledger item, separate from regular monthly bills.'
+                  : 'This is a migrated past-month arrear entry recorded without sending automatic alerts.'}
               </p>
             )}
             <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-4 dark:border-white/10">

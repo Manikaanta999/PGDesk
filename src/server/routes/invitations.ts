@@ -419,7 +419,7 @@ invitationsRouter.post(
             name: tenant.name,
             email: tenant.email,
             status: 'SKIPPED',
-            reason: 'Activate Logbook setup for this hostel first.',
+            reason: 'Archived or deleted hostel cannot issue invitations.',
           });
           continue;
         }
@@ -744,8 +744,7 @@ invitationsRouter.post(
       }
       if (!isLogbookAutomationActive(property)) {
         return res.status(409).json({
-          error: 'Activate Logbook & Automation setup for this hostel before sending student portal invitations.',
-          code: 'LOGBOOK_NOT_ACTIVE',
+          error: 'Archived or deleted hostels cannot send student portal invitations.',
           propertyId: tenant.propertyId,
         });
       }

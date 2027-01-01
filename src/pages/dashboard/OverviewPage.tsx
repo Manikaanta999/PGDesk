@@ -38,8 +38,10 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import { RecordPaymentModal, type RecordPaymentSubmitPayload } from '../../components/billing/RecordPaymentModal';
+import { RecordPaymentModal, type RecordPaymentSubmitPayload, type RecordPaymentTarget } from '../../components/billing/RecordPaymentModal';
+import { DueSplitBadges } from '../../components/billing/DueSplitBadges';
 import type { WhatsappReceiptInfo } from '../../components/billing/WhatsappReceiptBadge';
+import type { ResidentDueBreakdown } from '../../lib/billing';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { AccessibleModal } from '../../components/ui/AccessibleModal';
 import { ErrorRetryCard } from '../../components/ui/ErrorRetryCard';
@@ -153,6 +155,8 @@ interface DashboardResponse {
     totalStudents?: number;
     collectedThisMonth: number;
     pendingThisMonth: number;
+    currentMonthPending?: number;
+    pastArrearsPending?: number;
     openComplaints: number;
     newLeads: number;
     pendingUpiApprovals: number;
@@ -172,6 +176,28 @@ interface DashboardResponse {
   }>;
   overdueTenants: OverdueTenantItem[];
   unpaidInvoices?: OverdueTenantItem[];
+  residentDueSplits?: Array<{
+    tenantId: number;
+    tenantName: string;
+    roomNumber?: string;
+    bedLabel?: string;
+    propertyName?: string;
+    tenantPhone?: string | null;
+    dueBreakdown: ResidentDueBreakdown;
+    openInvoices: Array<{
+      invoiceId: number;
+      invoiceNumber: string;
+      periodLabel: string;
+      periodYear: number;
+      periodMonth: number;
+      totalAmount: number;
+      paidAmount: number;
+      balanceDue: number;
+      dueDate: string;
+      status: string;
+      source?: string;
+    }>;
+  }>;
   overdueTotalCount?: number;
   upcomingMoveOuts: Array<{
     id: number;
@@ -356,10 +382,36 @@ export function OverviewPage() {
     if (!payTarget || savingPay) return;
     setSavingPay(true);
     try {
-      const res = await apiFetch<{ whatsappReceipt?: WhatsappReceiptInfo }>('/api/billing/payments', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      });
+      const res =
+        payload.useFifo && payload.tenantId
+          ? await apiFetch<{ whatsappReceipt?: WhatsappReceiptInfo }>(
+              `/api/billing/tenants/${payload.tenantId}/payments`,
+              {
+                method: 'POST',
+                body: JSON.stringify({
+                  amount: payload.amount,
+                  method: payload.method,
+                  reference: payload.reference,
+                  paidAt: payload.paidAt,
+                  notes: payload.notes,
+                  idempotencyKey: payload.idempotencyKey,
+                  sendWhatsappReceipt: payload.sendWhatsappReceipt,
+                }),
+              }
+            )
+          : await apiFetch<{ whatsappReceipt?: WhatsappReceiptInfo }>('/api/billing/payments', {
+              method: 'POST',
+              body: JSON.stringify({
+                invoiceId: payload.invoiceId,
+                amount: payload.amount,
+                method: payload.method,
+                reference: payload.reference,
+                paidAt: payload.paidAt,
+                notes: payload.notes,
+                idempotencyKey: payload.idempotencyKey,
+                sendWhatsappReceipt: payload.sendWhatsappReceipt,
+              }),
+            });
       const receipt = res.whatsappReceipt;
       const receiptNote =
         receipt?.status === 'SENT' || receipt?.status === 'DELIVERED' || receipt?.status === 'READ'
@@ -458,8 +510,8 @@ export function OverviewPage() {
       : null;
 
   const logbookRoute = primaryProperty
-    ? `/dashboard/properties/${primaryProperty.id}/logbook`
-    : '/dashboard/properties';
+    ? `/dashboard/tenants?new=1&propertyId=${primaryProperty.id}`
+    : '/dashboard/tenants?new=1';
   const editMediaRoute = primaryProperty
     ? `/dashboard/properties?edit=${primaryProperty.id}`
     : '/dashboard/properties?editPublic=1';
@@ -672,6 +724,11 @@ export function OverviewPage() {
                 <span className="mt-0.5 text-xs font-semibold leading-snug text-slate-600 dark:text-slate-300">
                   {copy.due}
                 </span>
+                {(data.kpis.pastArrearsPending ?? 0) > 0 && (
+                  <span className="mt-0.5 truncate text-[10px] font-medium tabular-nums text-orange-700 dark:text-orange-300">
+                    Cur {formatCompactRupee(data.kpis.currentMonthPending ?? 0)} · Past {formatCompactRupee(data.kpis.pastArrearsPending ?? 0)}
+                  </span>
+                )}
               </Link>
 
               <Link
@@ -860,57 +917,131 @@ export function OverviewPage() {
                 </div>
               )}
 
-              {/* Overdue, Partial & Unpaid Due Bills */}
-              {actionableRentInvoices.slice(0, 5).map((item) => (
-                <div key={`alert-bill-${item.invoiceId}`} className="flex items-center justify-between gap-2 px-3.5 py-2.5">
-                  <div className="flex min-w-0 items-center gap-2.5">
-                    <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-rose-500/15 text-rose-600 dark:text-rose-300">
-                      <IndianRupee className="h-4 w-4" aria-hidden="true" />
-                    </span>
-                    <div className="min-w-0">
-                      <p className="truncate text-xs font-bold text-slate-900 dark:text-white">
-                        {formatTitleCase(item.tenantName)} · {formatINR(item.balanceDue)}
-                      </p>
-                      <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
-                        {item.roomNumber ? `Room ${item.roomNumber} · ` : ''}
-                        {item.periodLabel}
-                        {typeof item.paidAmount === 'number' && item.paidAmount > 0
-                          ? ` · Part paid (${formatINR(item.paidAmount)} received)`
-                          : ''}
-                      </p>
+              {/* Resident Dual-Badge Split (when provided) or Individual Bills */}
+              {(data.residentDueSplits?.length ?? 0) > 0
+                ? data.residentDueSplits!.slice(0, 5).map((resItem) => {
+                    const firstInv = resItem.openInvoices[0];
+                    const matchingUnpaid = unpaidList.find((u) => u.invoiceId === firstInv?.invoiceId);
+                    return (
+                      <div key={`alert-res-${resItem.tenantId}`} className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex items-center gap-2">
+                            <span className="truncate text-xs font-bold text-slate-900 dark:text-white">
+                              {formatTitleCase(resItem.tenantName)}
+                            </span>
+                            <span className="shrink-0 font-mono text-xs font-bold text-rose-700 dark:text-rose-300">
+                              {formatINR(resItem.dueBreakdown.totalDue)}
+                            </span>
+                          </div>
+                          <DueSplitBadges
+                            dueBreakdown={resItem.dueBreakdown}
+                            compact
+                            onRecordPayment={(invId) => {
+                              const picked =
+                                (invId ? unpaidList.find((u) => u.invoiceId === invId) : undefined) ??
+                                matchingUnpaid ??
+                                (firstInv
+                                  ? {
+                                      invoiceId: firstInv.invoiceId,
+                                      tenantId: resItem.tenantId,
+                                      invoiceNumber: firstInv.invoiceNumber,
+                                      tenantName: resItem.tenantName,
+                                      roomNumber: resItem.roomNumber,
+                                      bedLabel: resItem.bedLabel,
+                                      propertyName: resItem.propertyName || '',
+                                      periodLabel: firstInv.periodLabel,
+                                      amount: firstInv.totalAmount,
+                                      paidAmount: firstInv.paidAmount,
+                                      balanceDue: firstInv.balanceDue,
+                                      dueDate: firstInv.dueDate,
+                                      status: firstInv.status,
+                                      tenantPhone: resItem.tenantPhone ?? null,
+                                    }
+                                  : undefined);
+                              if (picked) openRecordPay(picked);
+                            }}
+                          />
+                        </div>
+                        {firstInv && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const picked = matchingUnpaid ?? {
+                                invoiceId: firstInv.invoiceId,
+                                tenantId: resItem.tenantId,
+                                invoiceNumber: firstInv.invoiceNumber,
+                                tenantName: resItem.tenantName,
+                                roomNumber: resItem.roomNumber,
+                                bedLabel: resItem.bedLabel,
+                                propertyName: resItem.propertyName || '',
+                                periodLabel: firstInv.periodLabel,
+                                amount: firstInv.totalAmount,
+                                paidAmount: firstInv.paidAmount,
+                                balanceDue: firstInv.balanceDue,
+                                dueDate: firstInv.dueDate,
+                                status: firstInv.status,
+                                tenantPhone: resItem.tenantPhone ?? null,
+                              };
+                              openRecordPay(picked);
+                            }}
+                            className="pg-btn-primary min-h-[40px] shrink-0 px-3 text-xs sm:min-h-[36px] sm:px-2.5"
+                          >
+                            {copy.quickPayBtn}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })
+                : actionableRentInvoices.slice(0, 5).map((item) => (
+                    <div key={`alert-bill-${item.invoiceId}`} className="flex items-center justify-between gap-2 px-3.5 py-2.5">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-rose-500/15 text-rose-600 dark:text-rose-300">
+                          <IndianRupee className="h-4 w-4" aria-hidden="true" />
+                        </span>
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-bold text-slate-900 dark:text-white">
+                            {formatTitleCase(item.tenantName)} · {formatINR(item.balanceDue)}
+                          </p>
+                          <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                            {item.roomNumber ? `Room ${item.roomNumber} · ` : ''}
+                            {item.periodLabel}
+                            {typeof item.paidAmount === 'number' && item.paidAmount > 0
+                              ? ` · Part paid (${formatINR(item.paidAmount)} received)`
+                              : ''}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {item.tenantPhone && !isExternalMessagingDisabled() && (
+                          <a
+                            href={buildWhatsAppReminderUrl({
+                              phone: item.tenantPhone,
+                              tenantName: item.tenantName,
+                              propertyName: item.propertyName,
+                              invoiceNumber: item.invoiceNumber,
+                              periodLabel: item.periodLabel,
+                              balanceDue: item.balanceDue,
+                              dueDate: item.dueDate,
+                              upiId: organization?.upiId,
+                            })}
+                            target="_blank"
+                            rel="noreferrer"
+                            aria-label={`WhatsApp remind ${item.tenantName}`}
+                            className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-slate-200 text-emerald-700 active:scale-95 hover:bg-emerald-50 sm:h-9 sm:w-9 dark:border-slate-700 dark:text-emerald-300 dark:hover:bg-white/10"
+                          >
+                            <MessageCircle className="h-4 w-4" aria-hidden="true" />
+                          </a>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => openRecordPay(item)}
+                          className="pg-btn-primary min-h-[44px] px-3 text-xs sm:min-h-[36px] sm:px-2.5"
+                        >
+                          {copy.quickPayBtn}
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    {item.tenantPhone && !isExternalMessagingDisabled() && (
-                      <a
-                        href={buildWhatsAppReminderUrl({
-                          phone: item.tenantPhone,
-                          tenantName: item.tenantName,
-                          propertyName: item.propertyName,
-                          invoiceNumber: item.invoiceNumber,
-                          periodLabel: item.periodLabel,
-                          balanceDue: item.balanceDue,
-                          dueDate: item.dueDate,
-                          upiId: organization?.upiId,
-                        })}
-                        target="_blank"
-                        rel="noreferrer"
-                        aria-label={`WhatsApp remind ${item.tenantName}`}
-                        className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-slate-200 text-emerald-700 active:scale-95 hover:bg-emerald-50 sm:h-9 sm:w-9 dark:border-slate-700 dark:text-emerald-300 dark:hover:bg-white/10"
-                      >
-                        <MessageCircle className="h-4 w-4" aria-hidden="true" />
-                      </a>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => openRecordPay(item)}
-                      className="pg-btn-primary min-h-[44px] px-3 text-xs sm:min-h-[36px] sm:px-2.5"
-                    >
-                      {copy.quickPayBtn}
-                    </button>
-                  </div>
-                </div>
-              ))}
+                  ))}
               {actionableRentInvoices.length > 5 && (
                 <button
                   type="button"
@@ -1715,45 +1846,71 @@ export function OverviewPage() {
           )}
         </AccessibleModal>
       )}
-      {payModalOpen && payTarget && !billPickerOpen && (
-        <RecordPaymentModal
-          target={{
-            invoiceId: payTarget.invoiceId,
-            invoiceNumber: payTarget.invoiceNumber,
-            tenantName: payTarget.tenantName,
-            roomNumber: payTarget.roomNumber,
-            bedLabel: payTarget.bedLabel,
-            periodLabel: payTarget.periodLabel,
-            totalAmount: payTarget.amount ?? payTarget.balanceDue,
-            paidAmount: payTarget.paidAmount ?? Math.max(0, (payTarget.amount ?? payTarget.balanceDue) - payTarget.balanceDue),
-            balanceDue: payTarget.balanceDue,
-            tenantPhone: payTarget.tenantPhone ?? undefined,
-            whatsappNotificationConsent: payTarget.whatsappNotificationConsent,
-            whatsappOptedOut: payTarget.whatsappOptedOut,
-          }}
-          targets={unpaidList.map((inv) => ({
-            invoiceId: inv.invoiceId,
-            invoiceNumber: inv.invoiceNumber,
-            tenantName: inv.tenantName,
-            roomNumber: inv.roomNumber,
-            bedLabel: inv.bedLabel,
-            periodLabel: inv.periodLabel,
-            totalAmount: inv.amount ?? inv.balanceDue,
-            paidAmount: inv.paidAmount ?? Math.max(0, (inv.amount ?? inv.balanceDue) - inv.balanceDue),
-            balanceDue: inv.balanceDue,
-            tenantPhone: inv.tenantPhone ?? undefined,
-            whatsappNotificationConsent: inv.whatsappNotificationConsent,
-            whatsappOptedOut: inv.whatsappOptedOut,
-          }))}
-          onSelectTarget={handleSelectInvoiceForPay}
-          busy={savingPay}
-          onClose={() => {
-            setPayModalOpen(false);
-            setPayTarget(null);
-          }}
-          onConfirm={handleConfirmOverviewPayment}
-        />
-      )}
+      {payModalOpen && payTarget && !billPickerOpen && (() => {
+        const matchingSplit = data?.residentDueSplits?.find((s) =>
+          s.openInvoices.some((oi) => oi.invoiceId === payTarget.invoiceId)
+        );
+        const fifoTargets: RecordPaymentTarget[] | undefined =
+          matchingSplit && matchingSplit.openInvoices.length > 1
+            ? matchingSplit.openInvoices.map((oi) => ({
+                invoiceId: oi.invoiceId,
+                tenantId: matchingSplit.tenantId,
+                invoiceNumber: oi.invoiceNumber,
+                tenantName: matchingSplit.tenantName,
+                roomNumber: matchingSplit.roomNumber,
+                bedLabel: matchingSplit.bedLabel,
+                periodLabel: oi.periodLabel,
+                periodYear: oi.periodYear,
+                periodMonth: oi.periodMonth,
+                totalAmount: oi.totalAmount,
+                paidAmount: oi.paidAmount,
+                balanceDue: oi.balanceDue,
+                tenantPhone: matchingSplit.tenantPhone ?? undefined,
+              }))
+            : undefined;
+        return (
+          <RecordPaymentModal
+            target={{
+              invoiceId: payTarget.invoiceId,
+              tenantId: matchingSplit?.tenantId,
+              invoiceNumber: payTarget.invoiceNumber,
+              tenantName: payTarget.tenantName,
+              roomNumber: payTarget.roomNumber,
+              bedLabel: payTarget.bedLabel,
+              periodLabel: payTarget.periodLabel,
+              totalAmount: payTarget.amount ?? payTarget.balanceDue,
+              paidAmount: payTarget.paidAmount ?? Math.max(0, (payTarget.amount ?? payTarget.balanceDue) - payTarget.balanceDue),
+              balanceDue: payTarget.balanceDue,
+              tenantPhone: payTarget.tenantPhone ?? undefined,
+              whatsappNotificationConsent: payTarget.whatsappNotificationConsent,
+              whatsappOptedOut: payTarget.whatsappOptedOut,
+            }}
+            targets={unpaidList.map((inv) => ({
+              invoiceId: inv.invoiceId,
+              invoiceNumber: inv.invoiceNumber,
+              tenantName: inv.tenantName,
+              roomNumber: inv.roomNumber,
+              bedLabel: inv.bedLabel,
+              periodLabel: inv.periodLabel,
+              totalAmount: inv.amount ?? inv.balanceDue,
+              paidAmount: inv.paidAmount ?? Math.max(0, (inv.amount ?? inv.balanceDue) - inv.balanceDue),
+              balanceDue: inv.balanceDue,
+              tenantPhone: inv.tenantPhone ?? undefined,
+              whatsappNotificationConsent: inv.whatsappNotificationConsent,
+              whatsappOptedOut: inv.whatsappOptedOut,
+            }))}
+            openInvoicesForTenant={fifoTargets}
+            initialFifoMode={Boolean(fifoTargets && fifoTargets.length > 1)}
+            onSelectTarget={handleSelectInvoiceForPay}
+            busy={savingPay}
+            onClose={() => {
+              setPayModalOpen(false);
+              setPayTarget(null);
+            }}
+            onConfirm={handleConfirmOverviewPayment}
+          />
+        );
+      })()}
     </DashboardLayout>
   );
 }

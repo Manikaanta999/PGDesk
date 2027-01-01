@@ -4,6 +4,7 @@ import { db, schema } from '../../db/index.ts';
 import {
   canDownloadInvoiceReceipt,
   computeApprovedPaidAmount,
+  computeResidentDueBreakdown,
   reconcileInvoiceWithPayments,
 } from '../../lib/billing.ts';
 import { formatDateIN, formatMonthYear } from '../../lib/format.ts';
@@ -345,22 +346,49 @@ router.get('/overview', authenticate, requireRole('TENANT'), async (req: AuthReq
         : null,
       bed,
       room,
-      invoices: tenantInvoices.map((i) => {
+      ...(() => {
         const todayStr = new Date().toISOString().slice(0, 10);
-        const reconciled = reconcileInvoiceWithPayments(
-          i,
-          tenantPayments.filter((p) => p.invoiceId === i.id),
-          todayStr
+        const currentYm = todayStr.slice(0, 7);
+        const mapped = tenantInvoices.map((i) => {
+          const reconciled = reconcileInvoiceWithPayments(
+            i,
+            tenantPayments.filter((p) => p.invoiceId === i.id),
+            todayStr
+          );
+          const effectiveStatus =
+            i.status === 'PENDING' && reconciled.balanceDue > 0 && todayStr <= i.dueDate
+              ? 'PENDING'
+              : reconciled.status;
+          return {
+            ...i,
+            paidAmount: reconciled.paidAmount,
+            status: effectiveStatus,
+            balanceDue: reconciled.balanceDue,
+            approvedPaymentCount: reconciled.approvedCount,
+            periodLabel: formatMonthYear(i.periodMonth, i.periodYear),
+          };
+        });
+        const dueBreakdown = computeResidentDueBreakdown(
+          mapped.map((inv) => ({
+            id: inv.id,
+            invoiceNumber: inv.invoiceNumber,
+            periodYear: inv.periodYear,
+            periodMonth: inv.periodMonth,
+            periodLabel: inv.periodLabel,
+            amount: inv.amount,
+            paidAmount: inv.paidAmount,
+            balanceDue: inv.balanceDue,
+            status: inv.status,
+            dueDate: inv.dueDate,
+            source: inv.source,
+            isHistoricalImport: inv.isHistoricalImport,
+            originalRentAmount: inv.originalRentAmount,
+            notes: inv.notes,
+          })),
+          currentYm
         );
-        return {
-          ...i,
-          paidAmount: reconciled.paidAmount,
-          status: reconciled.status,
-          balanceDue: reconciled.balanceDue,
-          approvedPaymentCount: reconciled.approvedCount,
-          periodLabel: formatMonthYear(i.periodMonth, i.periodYear),
-        };
-      }),
+        return { invoices: mapped, dueBreakdown };
+      })(),
       payments: tenantPayments,
       complaints: tenantComplaints.map((c) => ({
         ...c,

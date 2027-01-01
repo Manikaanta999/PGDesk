@@ -1,7 +1,7 @@
 import { type RequestHandler, Router } from 'express';
 import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
 import { db, schema } from '../../db/index.ts';
-import { reconcileInvoiceWithPayments } from '../../lib/billing.ts';
+import { computeResidentDueBreakdown, formatYearMonth, reconcileInvoiceWithPayments, type ResidentInvoiceDueInput } from '../../lib/billing.ts';
 import { formatMonthYear } from '../../lib/format.ts';
 import { AuthRequest, getAllowedPropertyIds, requireAuth, requireRole } from '../../middleware/auth.ts';
 import { listExpenseLedgerRows } from '../expenseLedger.ts';
@@ -64,6 +64,8 @@ export function createDashboardRouter(deps: DashboardRouterDeps = {}) {
           totalStudents: 0,
           collectedThisMonth: 0,
           pendingThisMonth: 0,
+          currentMonthPending: 0,
+          pastArrearsPending: 0,
           openComplaints: 0,
           newLeads: 0,
           pendingUpiApprovals: 0,
@@ -210,8 +212,15 @@ export function createDashboardRouter(deps: DashboardRouterDeps = {}) {
     );
     // Count only genuine APPROVED recorded payments as collected rent
     const collectedThisMonth = currentMonthInvoices.reduce((sum, inv) => sum + inv.reconciledPaidAmount, 0);
-    // Include all outstanding unpaid balances across open invoices
-    const pendingThisMonth = reconciledInvoices.reduce((sum, inv) => sum + inv.reconciledBalanceDue, 0);
+    // Include all outstanding unpaid balances split cleanly into current month vs past arrears
+    const currentCalendarYm = todayStr.slice(0, 7);
+    const currentMonthPending = reconciledInvoices
+      .filter((inv) => inv.source !== 'OPENING_BALANCE' && formatYearMonth(inv.periodYear, inv.periodMonth) === currentCalendarYm)
+      .reduce((sum, inv) => sum + inv.reconciledBalanceDue, 0);
+    const pastArrearsPending = reconciledInvoices
+      .filter((inv) => inv.source === 'OPENING_BALANCE' || formatYearMonth(inv.periodYear, inv.periodMonth) < currentCalendarYm)
+      .reduce((sum, inv) => sum + inv.reconciledBalanceDue, 0);
+    const pendingThisMonth = currentMonthPending + pastArrearsPending;
 
     const activeInvIds = new Set(liveInvoices.map((i) => i.id));
     const openComplaints = allComplaints.filter((c) => c.status !== 'RESOLVED').length;
@@ -388,6 +397,50 @@ export function createDashboardRouter(deps: DashboardRouterDeps = {}) {
         };
       });
 
+    const invoicesByTenantInput = new Map<number, ResidentInvoiceDueInput[]>();
+    for (const inv of reconciledInvoices) {
+      const arr = invoicesByTenantInput.get(inv.tenantId) ?? [];
+      arr.push({
+        id: inv.id,
+        invoiceNumber: inv.invoiceNumber,
+        periodYear: inv.periodYear,
+        periodMonth: inv.periodMonth,
+        periodLabel: formatMonthYear(inv.periodMonth, inv.periodYear),
+        amount: inv.amount,
+        paidAmount: inv.reconciledPaidAmount,
+        balanceDue: inv.reconciledBalanceDue,
+        status: inv.status === 'PENDING' && inv.reconciledBalanceDue > 0 && todayStr <= inv.dueDate ? 'PENDING' : inv.reconciledStatus,
+        dueDate: inv.dueDate,
+        source: inv.source,
+        isHistoricalImport: inv.isHistoricalImport,
+        originalRentAmount: inv.originalRentAmount,
+        notes: inv.notes,
+      });
+      invoicesByTenantInput.set(inv.tenantId, arr);
+    }
+
+    const residentDueSplits = Array.from(invoicesByTenantInput.entries())
+      .map(([tenantId, list]) => {
+        const split = computeResidentDueBreakdown(list, currentCalendarYm);
+        if (split.totalDue <= 0) return null;
+        const t = tenantMap.get(tenantId);
+        const p = t ? propMap.get(t.propertyId) : undefined;
+        const bed = t?.bedId ? bedMap.get(t.bedId) : undefined;
+        const room = bed ? roomMap.get(bed.roomId) : undefined;
+        return {
+          tenantId,
+          tenantName: t?.name || 'Resident',
+          tenantPhone: t?.phone || '',
+          propertyId: t?.propertyId ?? 0,
+          propertyName: p?.name || '',
+          roomNumber: room?.roomNumber || '',
+          bedLabel: bed?.bedLabel || '',
+          ...split,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null)
+      .sort((a, b) => b.totalDue - a.totalDue);
+
     return res.json({
       periodLabel: formatMonthYear(latestPeriod.month, latestPeriod.year),
       kpis: {
@@ -400,10 +453,13 @@ export function createDashboardRouter(deps: DashboardRouterDeps = {}) {
         totalStudents,
         collectedThisMonth,
         pendingThisMonth,
+        currentMonthPending,
+        pastArrearsPending,
         openComplaints,
         newLeads,
         pendingUpiApprovals,
       },
+      residentDueSplits,
       financialSummary: {
         periodLabel: formatMonthYear(latestPeriod.month, latestPeriod.year),
         monthlyIncome: collectedThisMonth,

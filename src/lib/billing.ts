@@ -808,3 +808,233 @@ export function normalizePaymentScreenshotRef(screenshotUrl: string | null | und
   return trimmed;
 }
 
+const MONTH_SHORT_LABELS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
+
+export function formatYearMonth(year: number, month: number): string {
+  return `${year}-${pad2(month)}`;
+}
+
+export function formatYearMonthLabel(ym: string): string {
+  const parsed = parseYearMonth(ym);
+  if (!parsed) return ym;
+  return `${MONTH_SHORT_LABELS[parsed.month - 1]} ${parsed.year}`;
+}
+
+export function parseYearMonth(ym: string | null | undefined): { year: number; month: number } | null {
+  if (!ym || !/^\d{4}-(0[1-9]|1[0-2])$/.test(ym.trim())) return null;
+  const [yStr, mStr] = ym.trim().split('-');
+  return { year: Number(yStr), month: Number(mStr) };
+}
+
+export function compareYearMonth(a: string, b: string): number {
+  return a.localeCompare(b);
+}
+
+export function addMonthsToYearMonth(ym: string, deltaMonths: number): string {
+  const parsed = parseYearMonth(ym);
+  if (!parsed) return ym;
+  const d = new Date(Date.UTC(parsed.year, parsed.month - 1 + deltaMonths, 1));
+  return formatYearMonth(d.getUTCFullYear(), d.getUTCMonth() + 1);
+}
+
+export function listYearMonthsRange(startYm: string, endYm: string, maxMonths = 120): string[] {
+  const start = parseYearMonth(startYm);
+  const end = parseYearMonth(endYm);
+  if (!start || !end || compareYearMonth(startYm, endYm) > 0) return [];
+  const results: string[] = [];
+  let cursor = formatYearMonth(start.year, start.month);
+  const endKey = formatYearMonth(end.year, end.month);
+  while (compareYearMonth(cursor, endKey) <= 0 && results.length < maxMonths) {
+    results.push(cursor);
+    cursor = addMonthsToYearMonth(cursor, 1);
+  }
+  return results;
+}
+
+export function getMonthDueDateYmd(year: number, month: number, billingDay = 5): string {
+  const maxDay = getDaysInMonth(year, month);
+  const clampedDay = Math.min(maxDay, Math.max(1, Math.round(billingDay || 5)));
+  return `${year}-${pad2(month)}-${pad2(clampedDay)}`;
+}
+
+export interface ResidentInvoiceDueInput {
+  id: number;
+  invoiceNumber: string;
+  periodYear: number;
+  periodMonth: number;
+  periodLabel?: string;
+  amount: number;
+  paidAmount: number;
+  balanceDue: number;
+  status: string;
+  dueDate: string;
+  source?: string | null;
+  isHistoricalImport?: boolean | null;
+  originalRentAmount?: number | null;
+  notes?: string | null;
+}
+
+export interface PastDueItemSummary {
+  invoiceId: number;
+  invoiceNumber: string;
+  periodMonth: string;
+  periodLabel: string;
+  balanceDue: number;
+  amount: number;
+  paidAmount: number;
+  originalRentAmount: number | null;
+  status: string;
+  dueDate: string;
+  source: string;
+  isHistoricalImport: boolean;
+  isLegacyOpeningBalance: boolean;
+  note: string | null;
+}
+
+export interface ResidentDueBreakdown {
+  currentMonthYm: string;
+  currentMonthLabel: string;
+  currentMonthDue: number;
+  currentMonthStatus: 'PAID' | 'PENDING' | 'PARTIAL' | 'OVERDUE' | 'UNPAID' | 'NO_INVOICE';
+  currentMonthDueDate: string | null;
+  currentMonthInvoiceId: number | null;
+  pastMonthsDue: number;
+  pastMonthsCount: number;
+  pastDuesBreakdown: PastDueItemSummary[];
+  totalDue: number;
+}
+
+export function computeResidentDueBreakdown(
+  invoices: ReadonlyArray<ResidentInvoiceDueInput>,
+  currentYm: string
+): ResidentDueBreakdown {
+  const currentInvoices: ResidentInvoiceDueInput[] = [];
+  const pastDuesBreakdown: PastDueItemSummary[] = [];
+
+  for (const inv of invoices) {
+    const invYm = formatYearMonth(inv.periodYear, inv.periodMonth);
+    const source = inv.source ?? 'NORMAL';
+    const isLegacyOpening = source === 'OPENING_BALANCE';
+
+    if (isLegacyOpening || compareYearMonth(invYm, currentYm) < 0) {
+      if (inv.balanceDue > 0) {
+        pastDuesBreakdown.push({
+          invoiceId: inv.id,
+          invoiceNumber: inv.invoiceNumber,
+          periodMonth: invYm,
+          periodLabel: inv.periodLabel || formatYearMonthLabel(invYm),
+          balanceDue: inv.balanceDue,
+          amount: inv.amount,
+          paidAmount: inv.paidAmount,
+          originalRentAmount: inv.originalRentAmount ?? null,
+          status: inv.status,
+          dueDate: inv.dueDate,
+          source,
+          isHistoricalImport: Boolean(inv.isHistoricalImport) || source === 'HISTORICAL_ARREAR',
+          isLegacyOpeningBalance: isLegacyOpening,
+          note: inv.notes ?? null,
+        });
+      }
+    } else if (invYm === currentYm) {
+      currentInvoices.push(inv);
+    }
+  }
+
+  pastDuesBreakdown.sort((a, b) => {
+    const ymDiff = compareYearMonth(a.periodMonth, b.periodMonth);
+    return ymDiff !== 0 ? ymDiff : a.invoiceId - b.invoiceId;
+  });
+
+  const currentMonthDue = currentInvoices.reduce((s, i) => s + Math.max(0, i.balanceDue), 0);
+  const pastMonthsDue = pastDuesBreakdown.reduce((s, i) => s + Math.max(0, i.balanceDue), 0);
+
+  let currentMonthStatus: ResidentDueBreakdown['currentMonthStatus'] = 'NO_INVOICE';
+  if (currentInvoices.length > 0) {
+    if (currentMonthDue <= 0) {
+      currentMonthStatus = 'PAID';
+    } else if (currentInvoices.some((i) => String(i.status).toUpperCase() === 'OVERDUE')) {
+      currentMonthStatus = 'OVERDUE';
+    } else if (
+      currentInvoices.some(
+        (i) => String(i.status).toUpperCase() === 'PARTIAL' || (i.paidAmount > 0 && i.balanceDue > 0)
+      )
+    ) {
+      currentMonthStatus = 'PARTIAL';
+    } else if (currentInvoices.some((i) => String(i.status).toUpperCase() === 'PENDING')) {
+      currentMonthStatus = 'PENDING';
+    } else {
+      currentMonthStatus = 'UNPAID';
+    }
+  }
+
+  const primaryCurrent =
+    currentInvoices.find((i) => i.balanceDue > 0) ?? currentInvoices[0] ?? null;
+
+  return {
+    currentMonthYm: currentYm,
+    currentMonthLabel: formatYearMonthLabel(currentYm),
+    currentMonthDue,
+    currentMonthStatus,
+    currentMonthDueDate: primaryCurrent?.dueDate ?? null,
+    currentMonthInvoiceId: primaryCurrent?.id ?? null,
+    pastMonthsDue,
+    pastMonthsCount: pastDuesBreakdown.length,
+    pastDuesBreakdown,
+    totalDue: currentMonthDue + pastMonthsDue,
+  };
+}
+
+export interface FifoAllocationLine {
+  invoiceId: number;
+  invoiceNumber: string;
+  periodMonth: string;
+  periodLabel: string;
+  previousBalance: number;
+  appliedAmount: number;
+  remainingAfter: number;
+}
+
+export function planFifoPaymentAllocations(
+  openInvoices: ReadonlyArray<{
+    id: number;
+    invoiceNumber: string;
+    periodYear: number;
+    periodMonth: number;
+    balanceDue: number;
+  }>,
+  paymentAmount: number
+): {
+  allocations: FifoAllocationLine[];
+  totalAllocated: number;
+  unappliedRemainder: number;
+} {
+  const sorted = [...openInvoices]
+    .filter((i) => i.balanceDue > 0)
+    .sort((a, b) => a.periodYear - b.periodYear || a.periodMonth - b.periodMonth || a.id - b.id);
+
+  let remainingPayment = Math.max(0, Math.round(paymentAmount));
+  const allocations: FifoAllocationLine[] = [];
+
+  for (const inv of sorted) {
+    if (remainingPayment <= 0) break;
+    const applied = Math.min(inv.balanceDue, remainingPayment);
+    const periodMonth = formatYearMonth(inv.periodYear, inv.periodMonth);
+    allocations.push({
+      invoiceId: inv.id,
+      invoiceNumber: inv.invoiceNumber,
+      periodMonth,
+      periodLabel: formatYearMonthLabel(periodMonth),
+      previousBalance: inv.balanceDue,
+      appliedAmount: applied,
+      remainingAfter: inv.balanceDue - applied,
+    });
+    remainingPayment -= applied;
+  }
+
+  return {
+    allocations,
+    totalAllocated: allocations.reduce((s, a) => s + a.appliedAmount, 0),
+    unappliedRemainder: remainingPayment,
+  };
+}
+

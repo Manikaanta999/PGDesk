@@ -10,8 +10,14 @@ import {
   calculateDepositSettlement,
   checkPlanFeatureAccess,
   checkPlanTenantLimit,
+  computeResidentDueBreakdown,
   deriveInvoiceStatus,
+  formatYearMonth,
+  getMonthDueDateYmd,
+  parseYearMonth,
   reconcileInvoiceWithPayments,
+  type PastDueItemSummary,
+  type ResidentInvoiceDueInput,
 } from '../../lib/billing.ts';
 import { isSubscriptionsEnabled } from '../../lib/entitlements.ts';
 import {
@@ -100,10 +106,28 @@ export interface EnrichedTenantItem {
   whatsappNotificationConsent?: boolean;
   whatsappNotificationOptOutAt?: Date | string | null;
   balanceDue: number;
+  currentMonthDue?: number;
+  currentMonthLabel?: string;
+  currentMonthStatus?: string;
+  currentMonthDueDate?: string | null;
+  currentMonthInvoiceId?: number | null;
+  pastMonthsDue?: number;
+  pastMonthsCount?: number;
+  pastDuesBreakdown?: PastDueItemSummary[];
   paidTotal: number;
   invoiceCount: number;
   rentStatus: 'NO_INVOICE' | 'PAID' | 'PARTIAL' | 'OVERDUE' | 'UNPAID';
   openInvoiceCount: number;
+  openInvoices?: Array<{
+    invoiceId: number;
+    invoiceNumber: string;
+    periodYear: number;
+    periodMonth: number;
+    periodLabel: string;
+    totalAmount: number;
+    paidAmount: number;
+    balanceDue: number;
+  }>;
   openInvoice: {
     invoiceId: number;
     invoiceNumber: string;
@@ -316,6 +340,8 @@ tenantsRouter.get('/', requireAuth, requireRole('OWNER', 'MANAGER'), async (req:
     }
 
     const todayStr = getIstTodayYmd();
+    const currentYm = todayStr.slice(0, 7);
+    const reconciledInputsByTenant = new Map<number, ResidentInvoiceDueInput[]>();
     const statsByTenant = new Map<
       number,
       {
@@ -339,6 +365,25 @@ tenantsRouter.get('/', requireAuth, requireRole('OWNER', 'MANAGER'), async (req:
 
     for (const inv of allInvoices) {
       const reconciled = reconcileInvoiceWithPayments(inv, paymentsByInvoice.get(inv.id) ?? [], todayStr);
+      const list = reconciledInputsByTenant.get(inv.tenantId) ?? [];
+      list.push({
+        id: inv.id,
+        invoiceNumber: inv.invoiceNumber,
+        periodYear: inv.periodYear,
+        periodMonth: inv.periodMonth,
+        periodLabel: formatMonthYear(inv.periodMonth, inv.periodYear),
+        amount: inv.amount,
+        paidAmount: reconciled.paidAmount,
+        balanceDue: reconciled.balanceDue,
+        status: inv.status === 'PENDING' && reconciled.balanceDue > 0 && todayStr <= inv.dueDate ? 'PENDING' : reconciled.status,
+        dueDate: inv.dueDate,
+        source: inv.source,
+        isHistoricalImport: inv.isHistoricalImport,
+        originalRentAmount: inv.originalRentAmount,
+        notes: inv.notes,
+      });
+      reconciledInputsByTenant.set(inv.tenantId, list);
+
       const prev = statsByTenant.get(inv.tenantId) ?? {
         balanceDue: 0,
         paidTotal: 0,
@@ -374,6 +419,7 @@ tenantsRouter.get('/', requireAuth, requireRole('OWNER', 'MANAGER'), async (req:
       const room = bed ? roomMap.get(bed.roomId) : undefined;
       const prop = propMap.get(t.propertyId);
       const stats = statsByTenant.get(t.id);
+      const dueSplit = computeResidentDueBreakdown(reconciledInputsByTenant.get(t.id) ?? [], currentYm);
       const balanceDue = stats?.balanceDue ?? 0;
       const paidTotal = stats?.paidTotal ?? 0;
       const invoiceCount = stats?.invoiceCount ?? 0;
@@ -409,10 +455,19 @@ tenantsRouter.get('/', requireAuth, requireRole('OWNER', 'MANAGER'), async (req:
         roomNumber: isHistorical ? (t.historicalRoomNumber || '') : (room?.roomNumber || ''),
         roomType: room?.roomType || '',
         balanceDue,
+        currentMonthDue: dueSplit.currentMonthDue,
+        currentMonthLabel: dueSplit.currentMonthLabel,
+        currentMonthStatus: dueSplit.currentMonthStatus,
+        currentMonthDueDate: dueSplit.currentMonthDueDate,
+        currentMonthInvoiceId: dueSplit.currentMonthInvoiceId,
+        pastMonthsDue: dueSplit.pastMonthsDue,
+        pastMonthsCount: dueSplit.pastMonthsCount,
+        pastDuesBreakdown: dueSplit.pastDuesBreakdown,
         paidTotal,
         invoiceCount,
         rentStatus,
         openInvoiceCount: sortedOpen.length,
+        openInvoices: sortedOpen,
         openInvoice: firstOpen,
       };
     });
@@ -468,10 +523,37 @@ export function createAdmitTenantHandler(deps: HistoricalStayHandlersDeps = {}) 
       : '';
     const emailLower = data.email ? data.email.trim().toLowerCase() : null;
     const todayStr = getIstTodayYmd();
-    const isBookMigration = data.admissionType === 'BOOK_MIGRATION';
-    const enableWhatsapp = isBookMigration
-      ? data.bookBillingOption !== 'DUE_THIS_MONTH' && data.sendWhatsappWelcome === true
-      : data.sendWhatsappWelcome !== false;
+    const currentYm = todayStr.slice(0, 7);
+    const resolvedJoinMonth = data.joiningMonth ?? data.joinDate?.slice(0, 7) ?? currentYm;
+    const resolvedJoinDate = data.joinDate ?? `${resolvedJoinMonth}-01`;
+    const pastDuesList = [...(data.pastDues ?? [])].sort((a, b) =>
+      a.periodMonth.localeCompare(b.periodMonth)
+    );
+    if (pastDuesList.some((entry) => entry.periodMonth >= currentYm)) {
+      return res.status(400).json({
+        error: 'Past due entries must be for months strictly before the current month.',
+      });
+    }
+    if (resolvedJoinMonth === currentYm && pastDuesList.length > 0) {
+      return res.status(400).json({
+        error: 'Residents joining in the current month cannot have past-month dues.',
+      });
+    }
+
+    const isBookMigration =
+      data.admissionType === 'BOOK_MIGRATION' ||
+      pastDuesList.length > 0 ||
+      resolvedJoinMonth < currentYm;
+    const hasUnifiedBilling = Boolean(data.currentMonthBilling) || pastDuesList.length > 0;
+    const enableWhatsapp =
+      hasUnifiedBilling || isBookMigration
+        ? !pastDuesList.length &&
+          resolvedJoinMonth >= currentYm &&
+          data.currentMonthBilling?.status !== 'PAID' &&
+          data.currentMonthBilling?.status !== 'START_NEXT_MONTH' &&
+          data.bookBillingOption !== 'DUE_THIS_MONTH' &&
+          data.sendWhatsappWelcome === true
+        : data.sendWhatsappWelcome !== false;
     const idDocumentFileId = data.idDocumentUrl ? parseUploadedFileId(data.idDocumentUrl) : null;
     if (data.idDocumentUrl && idDocumentFileId === null) {
       return res.status(400).json({ error: 'ID documents must be uploaded before they can be assigned' });
@@ -537,6 +619,8 @@ export function createAdmitTenantHandler(deps: HistoricalStayHandlersDeps = {}) 
           id: schema.properties.id,
           recordStatus: schema.properties.recordStatus,
           deletedAt: schema.properties.deletedAt,
+          billingDay: schema.properties.billingDay,
+          billingMode: schema.properties.billingMode,
           automationEnabled: schema.properties.automationEnabled,
           logbookActivatedAt: schema.properties.logbookActivatedAt,
           logbookActivatedByUserId: schema.properties.logbookActivatedByUserId,
@@ -554,9 +638,6 @@ export function createAdmitTenantHandler(deps: HistoricalStayHandlersDeps = {}) 
       if (!property) throw new AdmissionHttpError(404, 'Property not found.');
       if (!isActiveHostelProperty(property)) {
         throw new AdmissionHttpError(409, 'Archived or closed hostels cannot admit live residents.');
-      }
-      if (!isLogbookAutomationActive(property)) {
-        throw new AdmissionHttpError(409, 'Complete and activate the property logbook before adding residents.');
       }
 
       if (isSubscriptionsEnabled()) {
@@ -706,7 +787,7 @@ export function createAdmitTenantHandler(deps: HistoricalStayHandlersDeps = {}) 
           permanentAddress: data.permanentAddress || '',
           emergencyContactName: data.emergencyContactName || '',
           emergencyContactPhone: emergencyPhone,
-          joinDate: data.joinDate,
+          joinDate: resolvedJoinDate,
           status: 'ACTIVE',
           monthlyRent: data.monthlyRent,
           securityDeposit: data.securityDeposit,
@@ -752,7 +833,7 @@ export function createAdmitTenantHandler(deps: HistoricalStayHandlersDeps = {}) 
 
       const admissionInv = calculateAdmissionInvoice({
         monthlyRent: data.monthlyRent,
-        joinDate: data.joinDate,
+        joinDate: resolvedJoinDate,
         gstRatePct: org?.gstRatePct ?? 0,
         dueDaysAfterInvoice: org?.dueDaysAfterInvoice ?? 5,
         asOfDate: todayStr,
@@ -761,7 +842,157 @@ export function createAdmitTenantHandler(deps: HistoricalStayHandlersDeps = {}) 
       let createdInvoice: typeof schema.invoices.$inferSelect | null = null;
       let createdPayment: typeof schema.payments.$inferSelect | null = null;
 
-      if (isBookMigration && data.bookBillingOption) {
+      if (hasUnifiedBilling) {
+        const curParsed = parseYearMonth(currentYm)!;
+        const defaultDueDay = Math.min(28, Math.max(1, (property.billingDay || 1) + (org?.dueDaysAfterInvoice ?? 4)));
+
+        for (const arrear of pastDuesList) {
+          const parsedYm = parseYearMonth(arrear.periodMonth);
+          if (!parsedYm) continue;
+          const daysInPastMonth = new Date(Date.UTC(parsedYm.year, parsedYm.month, 0)).getUTCDate();
+          const periodStart = `${arrear.periodMonth}-01`;
+          const periodEnd = `${arrear.periodMonth}-${String(daysInPastMonth).padStart(2, '0')}`;
+          const dueDate = getMonthDueDateYmd(parsedYm.year, parsedYm.month, defaultDueDay);
+          const invNum = await allocateNextFyInvoiceNumber(
+            user.organizationId,
+            parsedYm.year,
+            parsedYm.month,
+            tx
+          );
+          const [pastInv] = await tx
+            .insert(schema.invoices)
+            .values({
+              organizationId: user.organizationId,
+              propertyId: data.propertyId,
+              tenantId: tenant.id,
+              invoiceNumber: invNum,
+              periodMonth: parsedYm.month,
+              periodYear: parsedYm.year,
+              periodStart,
+              periodEnd,
+              items: [
+                {
+                  label: arrear.note?.trim()
+                    ? `Past rent due (${arrear.note.trim()})`
+                    : 'Past rent due (migrated from register)',
+                  type: 'RENT',
+                  amount: arrear.dueAmount,
+                },
+              ],
+              amount: arrear.dueAmount,
+              originalRentAmount: arrear.originalRentAmount ?? data.monthlyRent,
+              paidAmount: 0,
+              source: 'HISTORICAL_ARREAR',
+              isHistoricalImport: true,
+              dueDate,
+              status: 'OVERDUE',
+              isProRata: false,
+              notes: arrear.note?.trim() || 'Past due balance imported during onboarding.',
+            })
+            .returning();
+          if (!createdInvoice) createdInvoice = pastInv;
+        }
+
+        if (data.currentMonthBilling) {
+          const daysInCurMonth = new Date(Date.UTC(curParsed.year, curParsed.month, 0)).getUTCDate();
+          const curStart = `${currentYm}-01`;
+          const curEnd = `${currentYm}-${String(daysInCurMonth).padStart(2, '0')}`;
+          const curDueDate =
+            data.currentMonthBilling.dueDate ||
+            getMonthDueDateYmd(curParsed.year, curParsed.month, defaultDueDay);
+          const curInvNum = await allocateNextFyInvoiceNumber(
+            user.organizationId,
+            curParsed.year,
+            curParsed.month,
+            tx
+          );
+
+          if (
+            data.currentMonthBilling.status === 'UNPAID' ||
+            data.currentMonthBilling.status === 'PARTIAL'
+          ) {
+            const isPartial = data.currentMonthBilling.status === 'PARTIAL';
+            const dueAmt = Math.max(
+              1,
+              data.currentMonthBilling.dueAmount ?? data.monthlyRent
+            );
+            const [curInv] = await tx
+              .insert(schema.invoices)
+              .values({
+                organizationId: user.organizationId,
+                propertyId: data.propertyId,
+                tenantId: tenant.id,
+                invoiceNumber: curInvNum,
+                periodMonth: curParsed.month,
+                periodYear: curParsed.year,
+                periodStart: curStart,
+                periodEnd: curEnd,
+                items: [
+                  {
+                    label: isPartial
+                      ? 'Current month remaining balance'
+                      : 'Monthly Bed Rent',
+                    type: 'RENT',
+                    amount: dueAmt,
+                  },
+                ],
+                amount: dueAmt,
+                originalRentAmount: isPartial ? data.monthlyRent : null,
+                paidAmount: 0,
+                source: 'NORMAL',
+                isHistoricalImport: resolvedJoinMonth < currentYm,
+                dueDate: curDueDate,
+                status: todayStr > curDueDate ? 'OVERDUE' : 'PENDING',
+                isProRata: false,
+                notes: isPartial
+                  ? `Remaining unpaid of ₹${data.monthlyRent.toLocaleString('en-IN')} monthly rent.`
+                  : null,
+              })
+              .returning();
+            createdInvoice = curInv;
+          } else {
+            // PAID or START_NEXT_MONTH: record a ₹0 settled marker for the current month so
+            // billing cycle skips double-billing this month without fabricating pre-app revenue.
+            const [markerInv] = await tx
+              .insert(schema.invoices)
+              .values({
+                organizationId: user.organizationId,
+                propertyId: data.propertyId,
+                tenantId: tenant.id,
+                invoiceNumber: curInvNum,
+                periodMonth: curParsed.month,
+                periodYear: curParsed.year,
+                periodStart: curStart,
+                periodEnd: curEnd,
+                items: [
+                  {
+                    label:
+                      data.currentMonthBilling.status === 'PAID'
+                        ? 'Current month paid before app migration'
+                        : 'Monthly billing starts next month',
+                    type: 'RENT',
+                    amount: 0,
+                  },
+                ],
+                amount: 0,
+                originalRentAmount:
+                  data.currentMonthBilling.status === 'PAID' ? data.monthlyRent : null,
+                paidAmount: 0,
+                source: 'NORMAL',
+                isHistoricalImport: true,
+                dueDate: curDueDate,
+                status: 'PAID',
+                isProRata: false,
+                notes:
+                  data.currentMonthBilling.status === 'PAID'
+                    ? 'Settled before onboarding; auto-billing starts next month.'
+                    : 'Current month skipped; auto-billing starts next month.',
+              })
+              .returning();
+            if (!createdInvoice) createdInvoice = markerInv;
+          }
+        }
+      } else if (isBookMigration && data.bookBillingOption) {
         const periodYear = Number(todayStr.slice(0, 4));
         const periodMonth = Number(todayStr.slice(5, 7));
         const daysInMonth = new Date(Date.UTC(periodYear, periodMonth, 0)).getUTCDate();
@@ -951,10 +1182,14 @@ export function createAdmitTenantHandler(deps: HistoricalStayHandlersDeps = {}) 
           invoiceId: createdInvoice?.id ?? null,
           invoiceStatus: createdInvoice?.status ?? null,
           initialPaidAmount: createdPayment?.amount ?? 0,
-          ...(isBookMigration
+          ...(isBookMigration || hasUnifiedBilling
             ? {
                 admissionType: data.admissionType,
-                bookBillingOption: data.bookBillingOption,
+                joiningMonth: resolvedJoinMonth,
+                pastDuesCount: pastDuesList.length,
+                pastDuesTotal: pastDuesList.reduce((s, item) => s + item.dueAmount, 0),
+                ...(data.currentMonthBilling ? { currentMonthBillingStatus: data.currentMonthBilling.status } : {}),
+                ...(data.bookBillingOption ? { bookBillingOption: data.bookBillingOption } : {}),
               }
             : {}),
           idempotencyKey: data.idempotencyKey,
@@ -964,9 +1199,7 @@ export function createAdmitTenantHandler(deps: HistoricalStayHandlersDeps = {}) 
       return { tenant, bed, invoice: createdInvoice, payment: createdPayment, idempotentReplay: false };
     });
 
-    const whatsappEnabledForAdmission = isBookMigration
-      ? data.bookBillingOption !== 'DUE_THIS_MONTH' && data.sendWhatsappWelcome === true
-      : data.sendWhatsappWelcome !== false;
+    const whatsappEnabledForAdmission = enableWhatsapp;
     let whatsappWelcome: {
       enabled: boolean;
       status: 'SENT' | 'QUEUED' | 'FAILED' | 'SKIPPED' | 'NOT_SENT';
@@ -1583,17 +1816,41 @@ tenantsRouter.get('/:id', requireAuth, requireRole('OWNER', 'MANAGER'), async (r
       };
     });
 
+    const currentYm = todayStr.slice(0, 7);
     const reconciledInvoices = tenantInvoices.map((inv) => {
       const reconciled = reconcileInvoiceWithPayments(inv, paymentsByInvoice.get(inv.id) ?? [], todayStr);
+      const effectiveStatus =
+        inv.status === 'PENDING' && reconciled.balanceDue > 0 && todayStr <= inv.dueDate
+          ? 'PENDING'
+          : reconciled.status;
       return {
         ...inv,
         paidAmount: reconciled.paidAmount,
         balanceDue: reconciled.balanceDue,
-        status: reconciled.status,
+        status: effectiveStatus,
         approvedPaymentCount: reconciled.approvedCount,
       };
     });
 
+    const dueBreakdown = computeResidentDueBreakdown(
+      reconciledInvoices.map((inv) => ({
+        id: inv.id,
+        invoiceNumber: inv.invoiceNumber,
+        periodYear: inv.periodYear,
+        periodMonth: inv.periodMonth,
+        periodLabel: formatMonthYear(inv.periodMonth, inv.periodYear),
+        amount: inv.amount,
+        paidAmount: inv.paidAmount,
+        balanceDue: inv.balanceDue,
+        status: inv.status,
+        dueDate: inv.dueDate,
+        source: inv.source,
+        isHistoricalImport: inv.isHistoricalImport,
+        originalRentAmount: inv.originalRentAmount,
+        notes: inv.notes,
+      })),
+      currentYm
+    );
     const unpaidBalance = reconciledInvoices.reduce((s, inv) => s + inv.balanceDue, 0);
 
     return res.json({
@@ -1606,6 +1863,13 @@ tenantsRouter.get('/:id', requireAuth, requireRole('OWNER', 'MANAGER'), async (r
       complaints: tenantComplaints,
       moveOutRequests: tenantMoveOutRequests,
       unpaidBalance,
+      dueBreakdown,
+      currentMonthDue: dueBreakdown.currentMonthDue,
+      currentMonthLabel: dueBreakdown.currentMonthLabel,
+      currentMonthStatus: dueBreakdown.currentMonthStatus,
+      pastMonthsDue: dueBreakdown.pastMonthsDue,
+      pastMonthsCount: dueBreakdown.pastMonthsCount,
+      pastDuesBreakdown: dueBreakdown.pastDuesBreakdown,
     });
   } catch (err) {
     logServerError('tenants.get_failed', err, { req, res, actorId: req.user?.id, organizationId: req.user?.organizationId });
@@ -2298,9 +2562,6 @@ tenantsRouter.post('/:id/transfer', requireAuth, requireRole('OWNER', 'MANAGER')
       if (properties.length !== propertyIds.length) throw new AdmissionHttpError(404, 'Property not found.');
       if (properties.some((property) => !isActiveHostelProperty(property))) {
         throw new AdmissionHttpError(409, 'Archived or closed hostels cannot participate in live transfers.');
-      }
-      if (properties.some((property) => !isLogbookAutomationActive(property))) {
-        throw new AdmissionHttpError(409, 'Activate both property logbooks before transferring a tenant.');
       }
 
       const bedIds = [...new Set([tenant.bedId, targetBed.id].filter((id): id is number => id !== null))].sort(

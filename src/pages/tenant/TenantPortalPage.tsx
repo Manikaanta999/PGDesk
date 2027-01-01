@@ -34,6 +34,7 @@ import {
 import { AccountSettingsPanel } from '../../components/account/AccountSettingsPanel';
 import { AboutPgMantraContent } from '../../components/about/AboutPgMantraContent';
 import { PgMantraaLogo } from '../../components/brand/PgMantraaLogo';
+import { DueSplitBadges } from '../../components/billing/DueSplitBadges';
 import { AccessibleModal } from '../../components/ui/AccessibleModal';
 import { AuthorizedImage } from '../../components/ui/AuthorizedImage';
 import { DuplicateConflictBanner } from '../../components/ui/DuplicateConflictBanner';
@@ -1308,6 +1309,11 @@ export function TenantPortalPage() {
                   <p className="mt-1 text-xs font-semibold text-slate-700 dark:text-slate-300">
                     Status: {rentSummary.overallStatus}
                   </p>
+                  {data.dueBreakdown && (
+                    <div className="mt-2">
+                      <DueSplitBadges dueBreakdown={data.dueBreakdown} compact />
+                    </div>
+                  )}
                 </div>
 
                 <div className="pg-card-static p-4 sm:p-5">

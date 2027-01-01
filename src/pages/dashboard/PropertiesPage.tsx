@@ -49,7 +49,6 @@ import { useLanguage } from '../../context/LanguageContext';
 import { useToast } from '../../context/ToastContext';
 import { apiFetch } from '../../lib/api';
 import { getBedMapCopy } from '../../lib/bedMapCopy';
-import { incrementRoomNumber } from '../../lib/logbookCopy';
 import { extractCoordinatesFromMapUrl } from '../../lib/geoRanking';
 import { computePublicListingReadiness } from '../../lib/propertyMedia';
 import {
@@ -59,6 +58,16 @@ import {
   formatTenantStatus,
 } from '../../lib/dashboardHelpers';
 import { formatDateIN, formatIndianPhone, formatINR, formatTitleCase } from '../../lib/format';
+
+function incrementRoomNumber(roomNumber: string): string {
+  const trimmed = roomNumber.trim();
+  const match = trimmed.match(/^(.*?)(\d+)$/);
+  if (!match) return trimmed ? `${trimmed}-2` : '102';
+  const prefix = match[1] ?? '';
+  const numStr = match[2] ?? '101';
+  const nextNum = String(Number(numStr) + 1).padStart(numStr.length, '0');
+  return `${prefix}${nextNum}`;
+}
 
 function extractPincodeFromAddress(address: string): string {
   const match = String(address || '').match(/\b([1-9]\d{5})\b/);
@@ -1086,16 +1095,6 @@ export function PropertiesPage() {
                         </div>
                       );
                     })()}
-
-                    {user?.role === 'OWNER' && !p.automationEnabled && (
-                      <Link
-                        to={`/dashboard/properties/${p.id}/logbook`}
-                        className="mt-3 inline-flex min-h-10 items-center justify-center rounded-lg border border-teal-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-teal-800 hover:bg-teal-100 dark:border-teal-900 dark:bg-teal-950/40 dark:text-teal-200"
-                      >
-                        <CheckCircle2 className="mr-1.5 h-3.5 w-3.5" />
-                        Complete existing-hostel setup
-                      </Link>
-                    )}
                   </div>
                 );
               })}

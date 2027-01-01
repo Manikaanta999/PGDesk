@@ -639,6 +639,8 @@ export const invoices = pgTable(
     amount: integer('amount').notNull(),
     paidAmount: integer('paid_amount').notNull().default(0),
     source: text('source').notNull().default('NORMAL'),
+    isHistoricalImport: boolean('is_historical_import').notNull().default(false),
+    originalRentAmount: integer('original_rent_amount'),
     dueDate: text('due_date').notNull(), // YYYY-MM-DD
     status: invoiceStatusEnum('status').notNull().default('UNPAID'),
     isProRata: boolean('is_pro_rata').notNull().default(false),
@@ -647,19 +649,16 @@ export const invoices = pgTable(
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
   (table) => [
-    check('invoices_source_check', sql`${table.source} IN ('NORMAL', 'OPENING_BALANCE')`),
+    check('invoices_source_check', sql`${table.source} IN ('NORMAL', 'OPENING_BALANCE', 'HISTORICAL_ARREAR')`),
     uniqueIndex('invoices_number_idx').on(table.organizationId, table.invoiceNumber),
     index('invoices_org_idx').on(table.organizationId),
     index('invoices_tenant_idx').on(table.tenantId),
     index('invoices_property_idx').on(table.propertyId),
     index('invoices_status_idx').on(table.status),
     index('invoices_period_idx').on(table.periodYear, table.periodMonth),
-    uniqueIndex('invoices_tenant_period_normal_idx')
+    uniqueIndex('invoices_tenant_period_monthly_idx')
       .on(table.tenantId, table.periodYear, table.periodMonth)
-      .where(sql`${table.source} = 'NORMAL'`),
-    uniqueIndex('invoices_tenant_opening_balance_unique_idx')
-      .on(table.tenantId)
-      .where(sql`${table.source} = 'OPENING_BALANCE'`),
+      .where(sql`${table.source} IN ('NORMAL', 'HISTORICAL_ARREAR')`),
   ]
 );
 

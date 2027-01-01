@@ -93,7 +93,7 @@ test('settings and account recovery routes remain available when subscription ac
   assert.equal(resetLayer.route!.stack!.some((s: { handle: unknown }) => s.handle === requireActiveSubscription), false);
 });
 
-test('core rent and organization write routes stay available while paid logbook remains gated', () => {
+test('core rent and organization write routes stay available without paid subscription gates', () => {
   const coreRouters = [billingRouter, propertiesRouter, tenantsRouter, invitationsRouter, operationsRouter];
   const routePaths = new Set([
     '/generate', '/payments', '/payments/:id/review', '/payments/:id/reverse',
@@ -110,12 +110,10 @@ test('core rent and organization write routes stay available while paid logbook 
       );
     }
   }
-  const logbookRoute = propertiesRouter.stack.find(
-    (layer: { route?: { path?: string; stack?: Array<{ handle: unknown }> } }) =>
-      layer.route?.path === '/:id/logbook/activate'
+  const removedLogbookRoute = propertiesRouter.stack.find(
+    (layer: { route?: { path?: string } }) => layer.route?.path === '/:id/logbook/activate'
   );
-  assert.ok(logbookRoute);
-  assert.equal(logbookRoute.route!.stack!.some((handler) => handler.handle === requireActiveSubscription), true);
+  assert.equal(removedLogbookRoute, undefined);
 });
 
 test('PATCH /api/settings remains available to expired organizations and rejects planTier self-upgrade', async () => {

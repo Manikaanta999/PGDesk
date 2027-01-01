@@ -61,7 +61,7 @@ const OVERVIEW_COPY: Record<LanguageCode, OverviewUiCopy> = {
     issues: 'Issues',
     addStudentBtn: '+ Student',
     recordRentBtn: 'Record Rent',
-    setupPill: (occupied, total) => `Setup: ${occupied}/${total} beds → Logbook`,
+    setupPill: (occupied, total) => `Setup: ${occupied}/${total} beds → Add Residents`,
     allClearPill: 'All clear',
     pendingPill: (count) => `${count} pending`,
     pilotFreeChip: '★ Pilot Free',
@@ -111,7 +111,7 @@ const OVERVIEW_COPY: Record<LanguageCode, OverviewUiCopy> = {
     issues: 'సమస్యలు',
     addStudentBtn: '+ విద్యార్థి',
     recordRentBtn: 'అద్దె నమోదు',
-    setupPill: (occupied, total) => `సెటప్: ${occupied}/${total} బెడ్లు → లాగ్‌బుక్`,
+    setupPill: (occupied, total) => `సెటప్: ${occupied}/${total} బెడ్లు → నివాసులను చేర్చండి`,
     allClearPill: 'అన్నీ సిద్ధం',
     pendingPill: (count) => `${count} పెండింగ్`,
     pilotFreeChip: '★ పైలట్ ఫ్రీ',
@@ -202,8 +202,8 @@ export function buildHostelSetupChecklist(params: {
   const hasPhotosAndGps = readiness.hasRealPhotos && readiness.hasExactPin;
 
   const logbookRoute = primaryPropertyId
-    ? `/dashboard/properties/${primaryPropertyId}/logbook`
-    : '/dashboard/properties';
+    ? `/dashboard/tenants?new=1&propertyId=${primaryPropertyId}`
+    : '/dashboard/tenants?new=1';
   const editMediaRoute = primaryPropertyId
     ? `/dashboard/properties?edit=${primaryPropertyId}`
     : '/dashboard/properties?editPublic=1';
@@ -221,13 +221,13 @@ export function buildHostelSetupChecklist(params: {
     },
     {
       id: 'students',
-      title: 'Import Existing Students',
+      title: 'Add Residents & Past Dues',
       subtitle: hasStudents
         ? `${studentsCount} active residents mapped`
-        : 'Safe mode import — assign students & rent balances in bulk',
+        : 'Quickly add staying residents with current & past-month dues',
       completed: hasStudents,
-      to: hasRooms ? logbookRoute : '/dashboard/tenants?new=1',
-      ctaLabel: hasRooms ? 'Assign Students' : 'Add Student',
+      to: logbookRoute,
+      ctaLabel: hasStudents ? 'View Residents' : 'Add Resident',
     },
     {
       id: 'listing',
@@ -278,7 +278,7 @@ export function resolvePgAssistantResponse(params: {
     ? `/dashboard/properties?edit=${primaryPropertyId}`
     : '/dashboard/properties?editPublic=1';
   const logbookRoute = primaryPropertyId
-    ? `/dashboard/properties/${primaryPropertyId}/logbook`
+    ? `/dashboard/tenants?new=1&propertyId=${primaryPropertyId}`
     : '/dashboard/tenants?new=1';
 
   if (promptId === 'unpaid') {
@@ -288,10 +288,10 @@ export function resolvePgAssistantResponse(params: {
         title: "Who hasn't paid?",
         summary: 'No students are assigned yet, so there are ₹0 pending dues right now.',
         bullets: [
-          'Assign or bulk-import existing students first so monthly rent tracking begins automatically.',
+          'Add your staying or new students first so monthly rent & past dues tracking begins automatically.',
         ],
         actions: [
-          { label: 'Import Existing PG Sheet', to: logbookRoute, primary: true },
+          { label: 'Add Staying Residents', to: logbookRoute, primary: true },
           { label: 'Add Student', to: '/dashboard/tenants?new=1' },
         ],
       };
@@ -611,7 +611,7 @@ export function buildOverviewNotifications(
       kind: 'setup',
       tone: 'amber',
       title: copy.setupPendingPill(input.occupiedBeds, input.totalBeds),
-      subtitle: 'Import students in Logbook or add listing photos & GPS',
+      subtitle: 'Add staying residents or upload listing photos & GPS',
       pillLabel: copy.setupPendingPill(input.occupiedBeds, input.totalBeds),
       unread: isUnread(id, true),
       openTo: input.logbookRoute,

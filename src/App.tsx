@@ -94,9 +94,6 @@ const LeadsPage = lazy(() =>
 const LogbookActivityPage = lazy(() =>
   import('./pages/dashboard/LogbookActivityPage').then((m) => ({ default: m.LogbookActivityPage }))
 );
-const LogbookSetupPage = lazy(() =>
-  import('./pages/dashboard/LogbookSetupPage').then((m) => ({ default: m.LogbookSetupPage }))
-);
 const NoticesPage = lazy(() =>
   import('./pages/dashboard/NoticesPage').then((m) => ({ default: m.NoticesPage }))
 );
@@ -355,11 +352,7 @@ export default function App() {
                 />
                 <Route
                   path="/dashboard/properties/:id/logbook"
-                  element={
-                    <RequireRoleRoute allowed={['OWNER']}>
-                      <LogbookSetupPage />
-                    </RequireRoleRoute>
-                  }
+                  element={<Navigate to="/dashboard/tenants?new=1" replace />}
                 />
                 <Route
                   path="/dashboard/tenants"

@@ -152,9 +152,7 @@ export function resolveLogbookEntityUrl(input: {
     return '/dashboard/tenants';
   }
   if (ent === 'PROPERTY' && /^\d+$/.test(id)) {
-    return act === 'LOGBOOK_SETUP_ACTIVATED'
-      ? `/dashboard/properties/${id}/logbook`
-      : `/dashboard/properties?propertyId=${id}`;
+    return `/dashboard/properties?propertyId=${id}`;
   }
   if (ent === 'FLOOR' || ent === 'ROOM' || ent === 'BED') {
     return input.propertyId

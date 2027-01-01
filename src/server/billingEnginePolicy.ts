@@ -30,6 +30,7 @@ export function getTenantsWithExistingBillingCoverage(
   for (const invoice of invoices) {
     const invoicePeriod = invoice.periodYear * 12 + invoice.periodMonth;
     // Opening balances are aggregate through their recorded period, so block that period and earlier.
+    // NORMAL and HISTORICAL_ARREAR invoices cover their exact monthly billing period.
     const coversPeriod =
       invoice.source === 'OPENING_BALANCE'
         ? invoicePeriod >= targetPeriod

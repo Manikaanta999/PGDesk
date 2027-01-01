@@ -1,5 +1,5 @@
 import { Select } from '../../components/ui/Select';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -12,11 +12,13 @@ import {
   MessageCircle,
   MoveRight,
   Pencil,
+  Plus,
   ShieldCheck,
+  Trash2,
   Unlink,
   X,
 } from 'lucide-react';
-import { AddHistoricalStayModal } from '../../components/tenants/AddHistoricalStayModal';
+import { DueSplitBadges } from '../../components/billing/DueSplitBadges';
 import { RecordPaymentModal, type RecordPaymentSubmitPayload } from '../../components/billing/RecordPaymentModal';
 import { WhatsappReceiptBadge, type WhatsappReceiptInfo } from '../../components/billing/WhatsappReceiptBadge';
 import { SendManualWhatsappModal, type ManualWhatsappTarget } from '../../components/whatsapp/SendManualWhatsappModal';
@@ -25,7 +27,15 @@ import { AccessibleModal } from '../../components/ui/AccessibleModal';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { ApiError, apiFetch, downloadAuthorizedFile } from '../../lib/api';
-import { calculateDepositSettlement, validateMaskedIdNumber } from '../../lib/billing';
+import {
+  addMonthsToYearMonth,
+  calculateDepositSettlement,
+  formatYearMonth,
+  formatYearMonthLabel,
+  listYearMonthsRange,
+  validateMaskedIdNumber,
+  type ResidentDueBreakdown,
+} from '../../lib/billing';
 import {
   formatAccountLinkStatus,
   formatComplaintCategory,
@@ -80,6 +90,10 @@ interface TenantDetailResponse {
   invoices: Array<{
     id: number;
     invoiceNumber: string;
+    source?: string;
+    isHistoricalImport?: boolean;
+    originalRentAmount?: number | null;
+    notes?: string | null;
     periodMonth: number;
     periodYear: number;
     amount: number;
@@ -117,6 +131,7 @@ interface TenantDetailResponse {
     createdAt: string;
   }>;
   unpaidBalance: number;
+  dueBreakdown?: ResidentDueBreakdown | null;
 }
 
 export function TenantDetailPage() {
@@ -143,8 +158,19 @@ export function TenantDetailPage() {
   const transferBedsRequestId = useRef(0);
 
   const [editOpen, setEditOpen] = useState(false);
-  const [editHistoricalOpen, setEditHistoricalOpen] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
+  const [addPastDueOpen, setAddPastDueOpen] = useState(false);
+  const [pastDueMonth, setPastDueMonth] = useState('');
+  const [pastDueAmount, setPastDueAmount] = useState<number>(6000);
+  const [pastDueNote, setPastDueNote] = useState('');
+  const [savingPastDue, setSavingPastDue] = useState(false);
+  const [editingPastDue, setEditingPastDue] = useState<{
+    id: number;
+    label: string;
+    dueAmount: number;
+    note: string;
+  } | null>(null);
+  const [deletingPastDueId, setDeletingPastDueId] = useState<number | null>(null);
   const [kycUpdating, setKycUpdating] = useState(false);
   const [reviewingReqId, setReviewingReqId] = useState<number | null>(null);
   const [decidingLink, setDecidingLink] = useState(false);
@@ -365,7 +391,7 @@ export function TenantDetailPage() {
 
   const openEditModal = () => {
     if (tenant.recordSource === 'HISTORICAL_IMPORT') {
-      setEditHistoricalOpen(true);
+      showToast('Archived logbook imports are read-only.', 'info');
       return;
     }
     setEditForm({
@@ -533,10 +559,36 @@ export function TenantDetailPage() {
     if (savingPayment) return;
     setSavingPayment(true);
     try {
-      const res = await apiFetch<{ whatsappReceipt?: WhatsappReceiptInfo }>('/api/billing/payments', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      });
+      const res =
+        payload.useFifo && payload.tenantId
+          ? await apiFetch<{ whatsappReceipt?: WhatsappReceiptInfo }>(
+              `/api/billing/tenants/${payload.tenantId}/payments`,
+              {
+                method: 'POST',
+                body: JSON.stringify({
+                  amount: payload.amount,
+                  method: payload.method,
+                  reference: payload.reference,
+                  paidAt: payload.paidAt,
+                  notes: payload.notes,
+                  idempotencyKey: payload.idempotencyKey,
+                  sendWhatsappReceipt: payload.sendWhatsappReceipt,
+                }),
+              }
+            )
+          : await apiFetch<{ whatsappReceipt?: WhatsappReceiptInfo }>('/api/billing/payments', {
+              method: 'POST',
+              body: JSON.stringify({
+                invoiceId: payload.invoiceId,
+                amount: payload.amount,
+                method: payload.method,
+                reference: payload.reference,
+                paidAt: payload.paidAt,
+                notes: payload.notes,
+                idempotencyKey: payload.idempotencyKey,
+                sendWhatsappReceipt: payload.sendWhatsappReceipt,
+              }),
+            });
       const receipt = res.whatsappReceipt;
       const receiptNote =
         receipt?.status === 'SENT' || receipt?.status === 'DELIVERED' || receipt?.status === 'READ'
@@ -767,6 +819,21 @@ export function TenantDetailPage() {
                       : '₹0 (Paid)'}
                 </dd>
               </div>
+              {data.dueBreakdown && (
+                <div className="pt-1">
+                  <DueSplitBadges
+                    dueBreakdown={data.dueBreakdown}
+                    fallbackTotalDue={unpaidBalance}
+                    showZeroPast
+                    onRecordPayment={(invId) => {
+                      const targetInv =
+                        invoices.find((i) => i.id === invId) ??
+                        invoices.find((i) => (i.balanceDue ?? Math.max(0, i.amount - i.paidAmount)) > 0);
+                      if (targetInv) openInvoicePayModal(targetInv);
+                    }}
+                  />
+                </div>
+              )}
             </dl>
           </div>
 
@@ -998,8 +1065,32 @@ export function TenantDetailPage() {
           )}
 
           <div className="rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
-            <div className="border-b border-slate-200 px-5 py-4 dark:border-slate-800">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-4 dark:border-slate-800">
               <h3 className="font-display text-base font-semibold">Invoice &amp; Payment History</h3>
+              {tenant.recordSource !== 'HISTORICAL_IMPORT' && (() => {
+                const now = new Date();
+                const currentYm = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+                const prevYm = addMonthsToYearMonth(currentYm, -1);
+                const joinYm = String(tenant.joinDate || currentYm).slice(0, 7);
+                const existingYms = new Set(invoices.map((i) => formatYearMonth(i.periodYear, i.periodMonth)));
+                const available = listYearMonthsRange(joinYm, prevYm).filter((m) => !existingYms.has(m));
+                if (available.length === 0) return null;
+                return (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPastDueMonth(available[available.length - 1]!);
+                      setPastDueAmount(tenant.monthlyRent ?? 6000);
+                      setPastDueNote('');
+                      setAddPastDueOpen(true);
+                    }}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-orange-500/40 bg-orange-500/10 px-3 py-1.5 text-xs font-semibold text-orange-800 hover:bg-orange-500/20 dark:border-orange-500/40 dark:text-orange-300"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>Add Past Due</span>
+                  </button>
+                );
+              })()}
             </div>
             {invoices.length === 0 ? (
               <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400">
@@ -1020,6 +1111,16 @@ export function TenantDetailPage() {
                             <p className="text-slate-500 dark:text-slate-400">
                               {formatMonthYear(inv.periodMonth, inv.periodYear)} · Due {formatDateIN(inv.dueDate)}
                             </p>
+                            {(inv.source === 'HISTORICAL_ARREAR' || inv.isHistoricalImport) && inv.source !== 'OPENING_BALANCE' && (
+                              <span className="mt-1 inline-flex rounded-full bg-orange-100 px-2 py-0.5 text-[10px] font-semibold text-orange-800 dark:bg-orange-950 dark:text-orange-200">
+                                Past arrear
+                              </span>
+                            )}
+                            {inv.originalRentAmount && inv.originalRentAmount > inv.amount && (
+                              <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                                {formatINR(inv.amount)} remaining of {formatINR(inv.originalRentAmount)}
+                              </p>
+                            )}
                           </div>
                           <span
                             className={`font-semibold ${
@@ -1061,6 +1162,45 @@ export function TenantDetailPage() {
                                     <IndianRupee className="h-3 w-3" />
                                     <span>Record Pay</span>
                                   </button>
+                                )}
+                                {(inv.source === 'HISTORICAL_ARREAR' || inv.isHistoricalImport) && inv.paidAmount === 0 && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setEditingPastDue({
+                                          id: inv.id,
+                                          label: formatMonthYear(inv.periodMonth, inv.periodYear),
+                                          dueAmount: inv.amount,
+                                          note: inv.notes || '',
+                                        })
+                                      }
+                                      aria-label={`Edit past due ${inv.invoiceNumber}`}
+                                      className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
+                                    >
+                                      <Pencil className="h-3 w-3" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={deletingPastDueId === inv.id}
+                                      onClick={async () => {
+                                        setDeletingPastDueId(inv.id);
+                                        try {
+                                          await apiFetch(`/api/billing/past-dues/${inv.id}`, { method: 'DELETE' });
+                                          showToast('Past due arrear removed');
+                                          await loadDetail();
+                                        } catch (err: any) {
+                                          showToast(err.message || 'Could not remove past due', 'error');
+                                        } finally {
+                                          setDeletingPastDueId(null);
+                                        }
+                                      }}
+                                      aria-label={`Remove past due ${inv.invoiceNumber}`}
+                                      className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-rose-200 px-2 py-1 text-xs font-medium text-rose-600 hover:bg-rose-50 dark:border-rose-900/50 dark:text-rose-400"
+                                    >
+                                      <Trash2 className="h-3 w-3" />
+                                    </button>
+                                  </>
                                 )}
                                 {inv.paidAmount > 0 ? (
                                   <button
@@ -1151,6 +1291,45 @@ export function TenantDetailPage() {
                                       >
                                         Record Pay
                                       </button>
+                                    )}
+                                    {(inv.source === 'HISTORICAL_ARREAR' || inv.isHistoricalImport) && inv.paidAmount === 0 && (
+                                      <>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setEditingPastDue({
+                                              id: inv.id,
+                                              label: formatMonthYear(inv.periodMonth, inv.periodYear),
+                                              dueAmount: inv.amount,
+                                              note: inv.notes || '',
+                                            })
+                                          }
+                                          aria-label={`Edit past due ${inv.invoiceNumber}`}
+                                          className="inline-flex items-center rounded-lg border border-slate-200 px-2 py-1 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
+                                        >
+                                          <Pencil className="h-3 w-3" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={deletingPastDueId === inv.id}
+                                          onClick={async () => {
+                                            setDeletingPastDueId(inv.id);
+                                            try {
+                                              await apiFetch(`/api/billing/past-dues/${inv.id}`, { method: 'DELETE' });
+                                              showToast('Past due arrear removed');
+                                              await loadDetail();
+                                            } catch (err: any) {
+                                              showToast(err.message || 'Could not remove past due', 'error');
+                                            } finally {
+                                              setDeletingPastDueId(null);
+                                            }
+                                          }}
+                                          aria-label={`Remove past due ${inv.invoiceNumber}`}
+                                          className="inline-flex items-center rounded-lg border border-rose-200 px-2 py-1 text-xs text-rose-600 hover:bg-rose-50 dark:border-rose-900/50 dark:text-rose-400"
+                                        >
+                                          <Trash2 className="h-3 w-3" />
+                                        </button>
+                                      </>
                                     )}
                                     {inv.paidAmount > 0 ? (
                                       <button
@@ -1595,6 +1774,7 @@ export function TenantDetailPage() {
         <RecordPaymentModal
           target={{
             invoiceId: payInvoiceTarget.id,
+            tenantId: tenant.id,
             invoiceNumber: payInvoiceTarget.invoiceNumber,
             tenantName: tenant.name,
             roomNumber: room?.roomNumber,
@@ -1607,34 +1787,188 @@ export function TenantDetailPage() {
             whatsappNotificationConsent: tenant.whatsappNotificationConsent,
             whatsappOptedOut: Boolean(tenant.whatsappNotificationOptOutAt),
           }}
+          openInvoicesForTenant={invoices
+            .map((inv) => {
+              const bal = inv.balanceDue ?? Math.max(0, inv.amount - inv.paidAmount);
+              return {
+                invoiceId: inv.id,
+                tenantId: tenant.id,
+                invoiceNumber: inv.invoiceNumber,
+                tenantName: tenant.name,
+                roomNumber: room?.roomNumber,
+                bedLabel: bed?.bedLabel,
+                periodLabel: formatMonthYear(inv.periodMonth, inv.periodYear),
+                periodYear: inv.periodYear,
+                periodMonth: inv.periodMonth,
+                totalAmount: inv.amount,
+                paidAmount: inv.paidAmount,
+                balanceDue: bal,
+                tenantPhone: tenant.phone ?? undefined,
+              };
+            })
+            .filter((i) => i.balanceDue > 0)}
           busy={savingPayment}
           onClose={() => setPayInvoiceTarget(null)}
           onConfirm={handleConfirmInvoicePayment}
         />
       )}
-      {editHistoricalOpen && (
-        <AddHistoricalStayModal
-          properties={property ? [{ id: property.id, name: property.name }] : []}
-          existingStay={{
-            id: tenant.id,
-            propertyId: tenant.propertyId,
-            name: tenant.name,
-            phone: tenant.phone,
-            email: tenant.email,
-            joinDate: tenant.joinDate,
-            leaveDate: tenant.leaveDate,
-            monthlyRent: tenant.monthlyRent,
-            historicalRoomNumber: tenant.historicalRoomNumber,
-            historicalBedLabel: tenant.historicalBedLabel,
-            notes: tenant.notes,
-            historicalPaymentNotes: tenant.historicalPaymentNotes,
-          }}
-          onClose={() => setEditHistoricalOpen(false)}
-          onSaved={async (msg) => {
-            showToast(msg);
-            await loadDetail();
-          }}
-        />
+
+      {/* Add Past Due Arrear Modal */}
+      {addPastDueOpen && (() => {
+        const now = new Date();
+        const currentYm = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+        const prevYm = addMonthsToYearMonth(currentYm, -1);
+        const joinYm = String(tenant.joinDate || currentYm).slice(0, 7);
+        const existingYms = new Set(invoices.map((i) => formatYearMonth(i.periodYear, i.periodMonth)));
+        const availableMonths = listYearMonthsRange(joinYm, prevYm).filter((m) => !existingYms.has(m));
+        return (
+          <AccessibleModal open busy={savingPastDue} onClose={() => setAddPastDueOpen(false)} ariaLabel="Add Past Due">
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (savingPastDue) return;
+                setSavingPastDue(true);
+                try {
+                  await apiFetch(`/api/billing/tenants/${tenant.id}/past-dues`, {
+                    method: 'POST',
+                    body: JSON.stringify({
+                      periodMonth: pastDueMonth,
+                      dueAmount: Math.round(pastDueAmount),
+                      originalRentAmount: tenant.monthlyRent ?? undefined,
+                      note: pastDueNote.trim() || undefined,
+                    }),
+                  });
+                  showToast(`Added past due for ${formatYearMonthLabel(pastDueMonth)} (no alerts sent)`);
+                  setAddPastDueOpen(false);
+                  await loadDetail();
+                } catch (err: any) {
+                  showToast(err.message || 'Could not add past due', 'error');
+                } finally {
+                  setSavingPastDue(false);
+                }
+              }}
+              className="pg-modal-panel w-full max-w-md space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-white/10 dark:bg-[#0B1220]"
+            >
+              <div className="flex items-center justify-between border-b border-slate-200 pb-3 dark:border-white/10">
+                <h3 className="font-display text-base font-semibold">Add Forgotten Past-Month Due</h3>
+                <button type="button" onClick={() => setAddPastDueOpen(false)} className="p-1 text-slate-400">
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Month</label>
+                <Select
+                  value={pastDueMonth}
+                  onChange={(e) => setPastDueMonth(e.target.value)}
+                  className="mt-1 h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm dark:border-slate-700 dark:bg-slate-950"
+                >
+                  {[...availableMonths].reverse().map((m) => (
+                    <option key={m} value={m}>{formatYearMonthLabel(m)}</option>
+                  ))}
+                </Select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Unpaid Amount (₹)</label>
+                <input
+                  type="number"
+                  min={1}
+                  required
+                  value={pastDueAmount || ''}
+                  onChange={(e) => setPastDueAmount(Number(e.target.value) || 0)}
+                  className="mt-1 h-11 w-full rounded-xl border border-slate-200 bg-white px-3 font-mono text-sm dark:border-slate-700 dark:bg-slate-950"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Note (optional)</label>
+                <input
+                  type="text"
+                  maxLength={240}
+                  value={pastDueNote}
+                  onChange={(e) => setPastDueNote(e.target.value)}
+                  placeholder="e.g., Partial balance from physical register"
+                  className="mt-1 h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm dark:border-slate-700 dark:bg-slate-950"
+                />
+              </div>
+              <p className="rounded-lg bg-slate-50 p-2.5 text-[11px] text-slate-600 dark:bg-slate-950 dark:text-slate-400">
+                Creates an overdue arrear entry for {pastDueMonth ? formatYearMonthLabel(pastDueMonth) : ''} without triggering any WhatsApp or email alerts.
+              </p>
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setAddPastDueOpen(false)} className="pg-btn-secondary min-h-10 px-4 text-xs">
+                  Cancel
+                </button>
+                <button type="submit" disabled={savingPastDue || !pastDueMonth} className="pg-btn-primary min-h-10 px-4 text-xs">
+                  {savingPastDue ? 'Saving...' : 'Save Past Due'}
+                </button>
+              </div>
+            </form>
+          </AccessibleModal>
+        );
+      })()}
+
+      {/* Edit Past Due Modal */}
+      {editingPastDue && (
+        <AccessibleModal open busy={savingPastDue} onClose={() => setEditingPastDue(null)} ariaLabel="Edit Past Due">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (savingPastDue) return;
+              setSavingPastDue(true);
+              try {
+                await apiFetch(`/api/billing/past-dues/${editingPastDue.id}`, {
+                  method: 'PATCH',
+                  body: JSON.stringify({
+                    dueAmount: Math.round(editingPastDue.dueAmount),
+                    note: editingPastDue.note.trim() || null,
+                  }),
+                });
+                showToast('Past due updated');
+                setEditingPastDue(null);
+                await loadDetail();
+              } catch (err: any) {
+                showToast(err.message || 'Could not update past due', 'error');
+              } finally {
+                setSavingPastDue(false);
+              }
+            }}
+            className="pg-modal-panel w-full max-w-md space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-white/10 dark:bg-[#0B1220]"
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3 dark:border-white/10">
+              <h3 className="font-display text-base font-semibold">Edit Past Due · {editingPastDue.label}</h3>
+              <button type="button" onClick={() => setEditingPastDue(null)} className="p-1 text-slate-400">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Unpaid Amount (₹)</label>
+              <input
+                type="number"
+                min={1}
+                required
+                value={editingPastDue.dueAmount || ''}
+                onChange={(e) => setEditingPastDue((prev) => prev ? { ...prev, dueAmount: Number(e.target.value) || 0 } : prev)}
+                className="mt-1 h-11 w-full rounded-xl border border-slate-200 bg-white px-3 font-mono text-sm dark:border-slate-700 dark:bg-slate-950"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Note</label>
+              <input
+                type="text"
+                maxLength={240}
+                value={editingPastDue.note}
+                onChange={(e) => setEditingPastDue((prev) => prev ? { ...prev, note: e.target.value } : prev)}
+                className="mt-1 h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm dark:border-slate-700 dark:bg-slate-950"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setEditingPastDue(null)} className="pg-btn-secondary min-h-10 px-4 text-xs">
+                Cancel
+              </button>
+              <button type="submit" disabled={savingPastDue} className="pg-btn-primary min-h-10 px-4 text-xs">
+                {savingPastDue ? 'Saving...' : 'Save'}
+              </button>
+            </div>
+          </form>
+        </AccessibleModal>
       )}
       {whatsappTarget && (
         <SendManualWhatsappModal

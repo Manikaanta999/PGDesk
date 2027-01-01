@@ -244,9 +244,10 @@ export function createTenantRouters(ctx: HarnessContext) {
 
       const org = ctx.store.organizations.find((o) => o.id === user.organizationId)!;
       const todayStr = ctx.clock.utcYmd();
+      const resolvedJoinDate = data.joinDate || (data.joiningMonth ? `${data.joiningMonth}-01` : todayStr);
       const admissionCalc = calculateAdmissionInvoice({
         monthlyRent: data.monthlyRent,
-        joinDate: data.joinDate,
+        joinDate: resolvedJoinDate,
         gstRatePct: org.gstRatePct,
         dueDaysAfterInvoice: org.dueDaysAfterInvoice,
         asOfDate: todayStr,
@@ -292,7 +293,7 @@ export function createTenantRouters(ctx: HarnessContext) {
         emergencyContactName: data.emergencyContactName,
         emergencyContactRelation: '',
         emergencyContactPhone: emergencyPhone,
-        joinDate: data.joinDate,
+        joinDate: resolvedJoinDate,
         leaveDate: null,
         noticeRequestedAt: null,
         status: 'ACTIVE',

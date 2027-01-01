@@ -5,6 +5,7 @@ import { AuthorizedImage } from '../ui/AuthorizedImage';
 import { Select } from '../ui/Select';
 import { UpiQrCode } from './UpiQrCode';
 import { apiFetch } from '../../lib/api';
+import { planFifoPaymentAllocations, type FifoAllocationLine } from '../../lib/billing';
 import { formatINR, formatRoomBedText, formatTitleCase } from '../../lib/format';
 import {
   buildUpiPaymentUri,
@@ -16,11 +17,14 @@ export type PaymentMethodOption = 'UPI' | 'CASH' | 'BANK' | 'ONLINE';
 
 export interface RecordPaymentTarget {
   invoiceId: number;
+  tenantId?: number;
   invoiceNumber: string;
   tenantName: string;
   roomNumber?: string;
   bedLabel?: string;
   periodLabel?: string;
+  periodYear?: number;
+  periodMonth?: number;
   totalAmount: number;
   paidAmount: number;
   balanceDue: number;
@@ -31,6 +35,9 @@ export interface RecordPaymentTarget {
 
 export interface RecordPaymentSubmitPayload {
   invoiceId: number;
+  tenantId?: number;
+  useFifo?: boolean;
+  allocations?: FifoAllocationLine[];
   amount: number;
   method: PaymentMethodOption;
   reference: string;
@@ -67,6 +74,8 @@ function previewOrSafeAmount(amountInput: number, maxBalance: number): number {
 export function RecordPaymentModal({
   target,
   targets,
+  openInvoicesForTenant,
+  initialFifoMode = false,
   onSelectTarget,
   paymentMethods: propPaymentMethods,
   busy = false,
@@ -75,14 +84,49 @@ export function RecordPaymentModal({
 }: {
   target: RecordPaymentTarget;
   targets?: RecordPaymentTarget[];
+  openInvoicesForTenant?: RecordPaymentTarget[];
+  initialFifoMode?: boolean;
   onSelectTarget?: (invoiceId: number) => void;
   paymentMethods?: OrganizationPaymentMethod[];
   busy?: boolean;
   onClose: () => void;
   onConfirm: (payload: RecordPaymentSubmitPayload) => Promise<void> | void;
 }) {
+  const fifoInvoices = useMemo(
+    () =>
+      (openInvoicesForTenant ?? [])
+        .filter((inv) => inv.balanceDue > 0 && inv.periodYear && inv.periodMonth)
+        .sort((a, b) => (a.periodYear || 0) - (b.periodYear || 0) || (a.periodMonth || 0) - (b.periodMonth || 0) || a.invoiceId - b.invoiceId),
+    [openInvoicesForTenant]
+  );
+  const canUseFifo = fifoInvoices.length > 1 && Boolean(target.tenantId || fifoInvoices[0]?.tenantId);
+  const [allocationMode, setAllocationMode] = useState<'FIFO' | 'SINGLE'>(() =>
+    initialFifoMode && canUseFifo ? 'FIFO' : 'SINGLE'
+  );
+  const activeFifoTotalDue = useMemo(
+    () => fifoInvoices.reduce((s, inv) => s + Math.max(0, inv.balanceDue), 0),
+    [fifoInvoices]
+  );
+  const effectiveTarget = useMemo<RecordPaymentTarget>(() => {
+    if (allocationMode === 'FIFO' && canUseFifo) {
+      const totalRent = fifoInvoices.reduce((s, inv) => s + inv.totalAmount, 0);
+      const totalPaid = fifoInvoices.reduce((s, inv) => s + inv.paidAmount, 0);
+      return {
+        ...target,
+        invoiceId: fifoInvoices[0]!.invoiceId,
+        tenantId: target.tenantId ?? fifoInvoices[0]!.tenantId,
+        invoiceNumber: `${fifoInvoices.length} open months`,
+        periodLabel: `${fifoInvoices.length} unpaid months (Oldest First)`,
+        totalAmount: totalRent,
+        paidAmount: totalPaid,
+        balanceDue: activeFifoTotalDue,
+      };
+    }
+    return target;
+  }, [allocationMode, canUseFifo, fifoInvoices, activeFifoTotalDue, target]);
+
   const [step, setStep] = useState<'FORM' | 'QR' | 'CONFIRM'>('FORM');
-  const [amount, setAmount] = useState<number>(Math.max(1, target.balanceDue));
+  const [amount, setAmount] = useState<number>(Math.max(1, effectiveTarget.balanceDue));
   const [method, setMethod] = useState<PaymentMethodOption>('UPI');
   const [reference, setReference] = useState('');
   const [paidAt, setPaidAt] = useState(() => {
@@ -105,8 +149,10 @@ export function RecordPaymentModal({
   );
 
   useEffect(() => {
+    const nextMode: 'FIFO' | 'SINGLE' = initialFifoMode && canUseFifo ? 'FIFO' : 'SINGLE';
+    setAllocationMode(nextMode);
     setStep('FORM');
-    setAmount(Math.max(1, target.balanceDue));
+    setAmount(Math.max(1, nextMode === 'FIFO' && canUseFifo ? activeFifoTotalDue : target.balanceDue));
     setMethod('UPI');
     setReference('');
     setNotes('');
@@ -117,7 +163,7 @@ export function RecordPaymentModal({
         ? `pay-${target.invoiceId}-${crypto.randomUUID()}`
         : `pay-${target.invoiceId}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
     );
-  }, [target.invoiceId, target.balanceDue]);
+  }, [target.invoiceId, target.balanceDue, initialFifoMode, canUseFifo, activeFifoTotalDue]);
 
   useEffect(() => {
     if (propPaymentMethods) {
@@ -163,18 +209,32 @@ export function RecordPaymentModal({
     );
   }, [orgPaymentMethods, selectedQrAccountId]);
 
-  const qrAmount = previewOrSafeAmount(amount, target.balanceDue);
+  const qrAmount = previewOrSafeAmount(amount, effectiveTarget.balanceDue);
   const dynamicQrUri = useMemo(() => {
     if (!selectedQrAccount?.upiId) return null;
     return buildUpiPaymentUri({
       upiId: selectedQrAccount.upiId,
       payeeName: selectedQrAccount.payeeName || selectedQrAccount.label,
       amount: qrAmount,
-      note: `${target.invoiceNumber} ${target.tenantName}`,
+      note: `${effectiveTarget.invoiceNumber} ${effectiveTarget.tenantName}`,
     });
-  }, [selectedQrAccount, qrAmount, target.invoiceNumber, target.tenantName]);
+  }, [selectedQrAccount, qrAmount, effectiveTarget.invoiceNumber, effectiveTarget.tenantName]);
 
-  const preview = useMemo(() => computePaymentModalPreview(target, amount), [target, amount]);
+  const preview = useMemo(() => computePaymentModalPreview(effectiveTarget, amount), [effectiveTarget, amount]);
+
+  const fifoPreview = useMemo(() => {
+    if (allocationMode !== 'FIFO' || !canUseFifo) return null;
+    return planFifoPaymentAllocations(
+      fifoInvoices.map((inv) => ({
+        id: inv.invoiceId,
+        invoiceNumber: inv.invoiceNumber,
+        periodYear: inv.periodYear!,
+        periodMonth: inv.periodMonth!,
+        balanceDue: inv.balanceDue,
+      })),
+      preview.newPaymentAmount
+    );
+  }, [allocationMode, canUseFifo, fifoInvoices, preview.newPaymentAmount]);
 
   const roomBedText = useMemo(() => {
     if (!target.roomNumber && !target.bedLabel) return 'Assigned bed';
@@ -217,7 +277,10 @@ export function RecordPaymentModal({
   async function handleFinalConfirm() {
     if (busy || !preview.isValidAmount) return;
     await onConfirm({
-      invoiceId: target.invoiceId,
+      invoiceId: effectiveTarget.invoiceId,
+      tenantId: effectiveTarget.tenantId,
+      useFifo: allocationMode === 'FIFO' && canUseFifo,
+      allocations: fifoPreview?.allocations,
       amount: preview.newPaymentAmount,
       method,
       reference: reference.trim(),
@@ -249,7 +312,7 @@ export function RecordPaymentModal({
               {step === 'CONFIRM' ? 'Confirm Rent Payment' : step === 'QR' ? 'Generate Payment QR' : 'Record Payment'}
             </h3>
             <p className="truncate text-xs text-slate-500 dark:text-slate-400">
-              {formatTitleCase(target.tenantName)} · {roomBedText} · {target.periodLabel || target.invoiceNumber}
+              {formatTitleCase(effectiveTarget.tenantName)} · {roomBedText} · {effectiveTarget.periodLabel || effectiveTarget.invoiceNumber}
             </p>
           </div>
           <button
@@ -266,7 +329,76 @@ export function RecordPaymentModal({
         {step === 'FORM' ? (
           <form onSubmit={handleReviewSubmit} className="flex min-h-0 flex-1 flex-col overflow-hidden">
             <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6">
-            {targets && targets.length > 1 && onSelectTarget && (
+            {canUseFifo && (
+              <div className="space-y-2 rounded-xl border border-emerald-500/30 bg-emerald-50/70 p-3 dark:border-emerald-500/30 dark:bg-emerald-950/25">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-emerald-900 dark:text-emerald-200">
+                    Payment Allocation ({fifoInvoices.length} unpaid months)
+                  </span>
+                  <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-[11px] font-semibold dark:border-slate-700 dark:bg-slate-900">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAllocationMode('FIFO');
+                        setAmount(activeFifoTotalDue);
+                        setFormError(null);
+                      }}
+                      className={`min-h-[30px] rounded-md px-2.5 py-1 transition ${
+                        allocationMode === 'FIFO'
+                          ? 'bg-emerald-600 text-white'
+                          : 'text-slate-600 hover:text-slate-900 dark:text-slate-300'
+                      }`}
+                    >
+                      Oldest First (Auto)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAllocationMode('SINGLE');
+                        setAmount(target.balanceDue);
+                        setFormError(null);
+                      }}
+                      className={`min-h-[30px] rounded-md px-2.5 py-1 transition ${
+                        allocationMode === 'SINGLE'
+                          ? 'bg-emerald-600 text-white'
+                          : 'text-slate-600 hover:text-slate-900 dark:text-slate-300'
+                      }`}
+                    >
+                      Pick Single Month
+                    </button>
+                  </div>
+                </div>
+                {allocationMode === 'FIFO' && fifoPreview && fifoPreview.allocations.length > 0 && (
+                  <div className="space-y-1 text-[11px]">
+                    <p className="font-medium text-slate-600 dark:text-slate-300">Auto-applies to oldest dues first:</p>
+                    <div className="space-y-1">
+                      {fifoPreview.allocations.map((line) => (
+                        <div
+                          key={line.invoiceId}
+                          className="flex items-center justify-between gap-2 rounded-lg bg-white/80 px-2.5 py-1 dark:bg-slate-900/80"
+                        >
+                          <span className="font-medium text-slate-800 dark:text-slate-200">{line.periodLabel}</span>
+                          <span className="font-mono text-slate-700 dark:text-slate-200">
+                            {formatINR(line.appliedAmount)}{' '}
+                            <span
+                              className={
+                                line.remainingAfter === 0
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : 'text-amber-700 dark:text-amber-300'
+                              }
+                            >
+                              {line.remainingAfter === 0 ? '→ Cleared' : `→ ${formatINR(line.remainingAfter)} left`}
+                            </span>
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {targets && targets.length > 1 && onSelectTarget && (allocationMode === 'SINGLE' || !canUseFifo) && (
               <div>
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Resident Invoice</label>
                 <Select
@@ -638,9 +770,29 @@ export function RecordPaymentModal({
                 <div className="flex justify-between gap-4">
                   <dt className="text-slate-500 dark:text-slate-400">Rent Month / Invoice</dt>
                   <dd className="font-medium text-slate-800 dark:text-slate-200">
-                    {target.periodLabel ? `${target.periodLabel} (${target.invoiceNumber})` : target.invoiceNumber}
+                    {effectiveTarget.periodLabel
+                      ? allocationMode === 'FIFO' && canUseFifo
+                        ? effectiveTarget.periodLabel
+                        : `${effectiveTarget.periodLabel} (${effectiveTarget.invoiceNumber})`
+                      : effectiveTarget.invoiceNumber}
                   </dd>
                 </div>
+                {allocationMode === 'FIFO' && fifoPreview && fifoPreview.allocations.length > 0 && (
+                  <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/10 p-2 text-[11px]">
+                    <p className="mb-1 font-semibold text-emerald-900 dark:text-emerald-200">
+                      FIFO Split Across Months
+                    </p>
+                    {fifoPreview.allocations.map((line) => (
+                      <div key={line.invoiceId} className="flex justify-between gap-2 py-0.5">
+                        <span className="text-slate-700 dark:text-slate-300">{line.periodLabel}</span>
+                        <span className="font-mono font-medium text-slate-900 dark:text-slate-100">
+                          {formatINR(line.appliedAmount)}{' '}
+                          ({line.remainingAfter === 0 ? 'Cleared' : `${formatINR(line.remainingAfter)} left`})
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
                 <div className="border-t border-slate-200 pt-2 dark:border-slate-800" />
                 <div className="flex justify-between gap-4">
                   <dt className="text-slate-500 dark:text-slate-400">Total Rent Due</dt>

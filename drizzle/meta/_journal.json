@@ -267,6 +267,13 @@
       "when": 1798820260188,
       "tag": "0037_steep_nomad",
       "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1798830318035,
+      "tag": "0038_loud_secret_warriors",
+      "breakpoints": true
     }
   ]
 }

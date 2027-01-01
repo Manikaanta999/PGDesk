@@ -30,7 +30,7 @@ import {
   type RecordPaymentSubmitPayload,
   type RecordPaymentTarget,
 } from '../../components/billing/RecordPaymentModal';
-import { AddHistoricalStayModal, type HistoricalPropertyOption } from '../../components/tenants/AddHistoricalStayModal';
+import { DueSplitBadges } from '../../components/billing/DueSplitBadges';
 import { BulkInviteModal } from '../../components/tenants/BulkInviteModal';
 import { SendManualWhatsappModal, type ManualWhatsappTarget } from '../../components/whatsapp/SendManualWhatsappModal';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
@@ -46,7 +46,15 @@ import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { useToast } from '../../context/ToastContext';
 import { apiFetch } from '../../lib/api';
-import { calculateAdmissionInvoice, validateMaskedIdNumber } from '../../lib/billing';
+import {
+  addMonthsToYearMonth,
+  calculateAdmissionInvoice,
+  compareYearMonth,
+  formatYearMonthLabel,
+  listYearMonthsRange,
+  validateMaskedIdNumber,
+  type ResidentDueBreakdown,
+} from '../../lib/billing';
 import { formatAccountLinkStatus, formatTenantStatus } from '../../lib/dashboardHelpers';
 import {
   formatBedLabel,
@@ -63,6 +71,9 @@ interface OpenInvoiceSummary {
   invoiceId: number;
   invoiceNumber: string;
   periodLabel: string;
+  periodYear?: number;
+  periodMonth?: number;
+  source?: string;
   totalAmount: number;
   paidAmount: number;
   balanceDue: number;
@@ -97,6 +108,8 @@ interface TenantRow {
   rentStatus?: string;
   openInvoiceCount?: number;
   openInvoice?: OpenInvoiceSummary | null;
+  openInvoices?: OpenInvoiceSummary[];
+  dueBreakdown?: ResidentDueBreakdown | null;
   whatsappNotificationConsent?: boolean;
   whatsappNotificationOptOutAt?: string | null;
   occupation: string;
@@ -213,7 +226,7 @@ export function TenantsPage() {
   });
   const [loading, setLoading] = useState(true);
   const [properties, setProperties] = useState<PropertyBrief[]>([]);
-  const [allHistoricalProperties, setAllHistoricalProperties] = useState<HistoricalPropertyOption[]>([]);
+  const [allHistoricalProperties, setAllHistoricalProperties] = useState<PropertyBrief[]>([]);
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [activeTabFilter, setActiveTabFilter] = useState<ResidentsTab>(() => {
@@ -227,9 +240,9 @@ export function TenantsPage() {
   const [detailTenant, setDetailTenant] = useState<TenantRow | null>(null);
   const [payTargets, setPayTargets] = useState<RecordPaymentTarget[]>([]);
   const [activePayTarget, setActivePayTarget] = useState<RecordPaymentTarget | null>(null);
+  const [payInitialFifo, setPayInitialFifo] = useState(false);
   const [recordingPayment, setRecordingPayment] = useState(false);
   const [exportingCsv, setExportingCsv] = useState(false);
-  const [historicalModalOpen, setHistoricalModalOpen] = useState(searchParams.get('historical') === '1');
   const savedScrollYRef = useRef<number | null>(null);
 
   // Onboarding Wizard Modal
@@ -263,6 +276,14 @@ export function TenantsPage() {
     return `${y}-${m}-${d}`;
   };
   const todayStr = formatLocalYmd();
+  const currentYm = todayStr.slice(0, 7);
+  const previousYm = addMonthsToYearMonth(currentYm, -1);
+
+  const [showExactJoinDate, setShowExactJoinDate] = useState(false);
+  const [specificPastMonth, setSpecificPastMonth] = useState('');
+  const [pastDueRangeOpen, setPastDueRangeOpen] = useState(false);
+  const [pastDueRangeFrom, setPastDueRangeFrom] = useState('');
+  const [pastDueRangeTo, setPastDueRangeTo] = useState('');
 
   const [form, setForm] = useState({
     enquiryId: searchParams.get('enquiryId') ? Number(searchParams.get('enquiryId')) : undefined as number | undefined,
@@ -279,15 +300,18 @@ export function TenantsPage() {
     idDocumentUrl: '',
     propertyId: Number(searchParams.get('propertyId') || 0),
     bedId: Number(searchParams.get('bedId') || 0),
+    joiningMonth: currentYm,
     joinDate: todayStr,
     monthlyRent: Number(searchParams.get('rent') || 6000),
     securityDeposit: 0,
-    admissionType: (searchParams.get('mode') === 'book' ? 'BOOK_MIGRATION' : 'NEW_JOINING') as
-      | 'NEW_JOINING'
-      | 'BOOK_MIGRATION',
-    bookBillingOption: 'PAID_THIS_MONTH' as 'PAID_THIS_MONTH' | 'DUE_THIS_MONTH' | 'START_NEXT_MONTH',
-    pendingAmountThisMonth: 0,
-    generateJoiningInvoice: true,
+    currentMonthStatus: (searchParams.get('mode') === 'book' ? 'PAID' : 'UNPAID') as
+      | 'UNPAID'
+      | 'PARTIAL'
+      | 'PAID'
+      | 'START_NEXT_MONTH',
+    currentMonthPartialDue: 0,
+    hasPastDues: false,
+    pastDues: [] as Array<{ periodMonth: string; dueAmount: number; note: string }>,
     sendWhatsappWelcome: searchParams.get('mode') !== 'book',
   });
   const [whatsappTarget, setWhatsappTarget] = useState<ManualWhatsappTarget | null>(null);
@@ -307,7 +331,7 @@ export function TenantsPage() {
       if (searchParams.get('mode') === 'book') {
         setForm((prev) => ({
           ...prev,
-          admissionType: 'BOOK_MIGRATION',
+          currentMonthStatus: 'PAID',
           sendWhatsappWelcome: false,
         }));
       }
@@ -573,20 +597,60 @@ export function TenantsPage() {
     [form.monthlyRent, form.joinDate, organization?.gstRatePct, organization?.dueDaysAfterInvoice, todayStr]
   );
 
-  const handleOnboardSubmit = async () => {
+  const isPriorJoining = compareYearMonth(form.joiningMonth, currentYm) < 0;
+  const eligiblePastMonths = useMemo(() => {
+    if (!isPriorJoining) return [];
+    return listYearMonthsRange(form.joiningMonth, previousYm);
+  }, [isPriorJoining, form.joiningMonth, previousYm]);
+
+  const unaddedPastMonths = useMemo(() => {
+    const added = new Set(form.pastDues.map((p) => p.periodMonth));
+    return eligiblePastMonths.filter((m) => !added.has(m));
+  }, [eligiblePastMonths, form.pastDues]);
+
+  const currentMonthEstimatedDue = useMemo(() => {
+    if (form.currentMonthStatus === 'PAID' || form.currentMonthStatus === 'START_NEXT_MONTH') return 0;
+    if (form.currentMonthStatus === 'PARTIAL') {
+      return Math.max(0, Math.round(form.currentMonthPartialDue || 0));
+    }
+    return isPriorJoining ? Math.max(0, Math.round(form.monthlyRent || 0)) : admissionPreview.amount;
+  }, [form.currentMonthStatus, form.currentMonthPartialDue, form.monthlyRent, isPriorJoining, admissionPreview.amount]);
+
+  const pastMonthsEstimatedTotal = useMemo(() => {
+    if (!isPriorJoining || !form.hasPastDues) return 0;
+    return form.pastDues.reduce((sum, item) => sum + Math.max(0, Math.round(item.dueAmount || 0)), 0);
+  }, [isPriorJoining, form.hasPastDues, form.pastDues]);
+
+  const handleOnboardSubmit = async (opts?: { saveAndAddNext?: boolean }) => {
     if (submitting || onboardSubmitRef.current) return;
     if (form.monthlyRent < 1000) {
       showToast('Monthly rent must be at least ₹1,000', 'error');
       return;
     }
     if (
-      form.admissionType === 'BOOK_MIGRATION' &&
-      form.bookBillingOption === 'DUE_THIS_MONTH' &&
-      (!form.pendingAmountThisMonth || form.pendingAmountThisMonth < 1)
+      form.currentMonthStatus === 'PARTIAL' &&
+      (!form.currentMonthPartialDue || form.currentMonthPartialDue < 1)
     ) {
-      showToast('Enter pending rent due amount for this month (at least ₹1)', 'error');
+      showToast('Enter remaining unpaid balance for this month (at least ₹1)', 'error');
       return;
     }
+    const activePastDues =
+      isPriorJoining && form.hasPastDues
+        ? form.pastDues
+            .map((p) => ({
+              periodMonth: p.periodMonth,
+              dueAmount: Math.round(p.dueAmount || 0),
+              originalRentAmount: Math.round(form.monthlyRent || 0) || undefined,
+              note: p.note.trim() || undefined,
+            }))
+            .filter((p) => p.dueAmount > 0)
+        : [];
+
+    if (isPriorJoining && form.hasPastDues && activePastDues.length !== form.pastDues.length) {
+      showToast('Each added past due month must have an amount of at least ₹1', 'error');
+      return;
+    }
+
     const cleanPhone10 = normalizeFrontendPhone10(form.phone);
     const dupLocalTenant = tenants.find(
       (t) =>
@@ -615,22 +679,48 @@ export function TenantsPage() {
     setSubmitting(true);
     try {
       const onboardedName = form.name;
-      const { enquiryId, ...rest } = form;
-      const isBookMigration = form.admissionType === 'BOOK_MIGRATION';
+      const effectiveJoinDate =
+        showExactJoinDate || form.joiningMonth === currentYm
+          ? form.joinDate
+          : `${form.joiningMonth}-01`;
+      const isHistoricalMigration = isPriorJoining || activePastDues.length > 0;
+      const shouldSendWelcome = !isHistoricalMigration && form.sendWhatsappWelcome;
+
       const admitted = await apiFetch<{
         whatsappWelcome?: { status?: string; reason?: string; error?: string };
       }>('/api/tenants', {
         method: 'POST',
         body: JSON.stringify({
-          ...rest,
-          generateJoiningInvoice: !isBookMigration,
-          sendWhatsappWelcome: isBookMigration ? false : form.sendWhatsappWelcome,
+          name: form.name,
+          phone: form.phone,
+          email: form.email,
+          occupation: form.occupation,
+          companyOrCollege: form.companyOrCollege,
+          permanentAddress: form.permanentAddress,
+          emergencyContactName: form.emergencyContactName,
+          emergencyContactPhone: form.emergencyContactPhone,
+          idType: form.idType,
+          idNumberMasked: form.idNumberMasked,
+          idDocumentUrl: form.idDocumentUrl,
+          propertyId: form.propertyId,
+          bedId: form.bedId,
+          joiningMonth: form.joiningMonth,
+          joinDate: effectiveJoinDate,
+          monthlyRent: form.monthlyRent,
+          securityDeposit: form.securityDeposit,
+          currentMonthBilling: {
+            status: form.currentMonthStatus,
+            dueAmount:
+              form.currentMonthStatus === 'PARTIAL' ? form.currentMonthPartialDue : undefined,
+          },
+          pastDues: activePastDues,
+          sendWhatsappWelcome: shouldSendWelcome,
           idempotencyKey: admissionIdempotencyKey,
-          ...(enquiryId ? { enquiryId } : {}),
+          ...(form.enquiryId ? { enquiryId: form.enquiryId } : {}),
         }),
       });
       const waStatus = admitted?.whatsappWelcome?.status;
-      const waSuffix = isBookMigration
+      const waSuffix = isHistoricalMigration
         ? ''
         : waStatus === 'SENT'
           ? ' WhatsApp welcome message sent.'
@@ -638,29 +728,30 @@ export function TenantsPage() {
             ? ' WhatsApp welcome message queued.'
             : waStatus === 'FAILED'
               ? ' WhatsApp welcome delivery failed (can retry from profile).'
-              : form.sendWhatsappWelcome && admitted?.whatsappWelcome?.reason
+              : shouldSendWelcome && admitted?.whatsappWelcome?.reason
                 ? ` WhatsApp welcome skipped (${admitted.whatsappWelcome.reason}).`
                 : '';
-      const successMsg = isBookMigration
-        ? form.bookBillingOption === 'PAID_THIS_MONTH'
-          ? `${onboardedName} added! Current month marked Paid (₹0 due); auto-bills from next month.`
-          : form.bookBillingOption === 'DUE_THIS_MONTH'
-            ? `${onboardedName} added! Pending balance ₹${form.pendingAmountThisMonth.toLocaleString('en-IN')} saved (no WhatsApp alert sent).`
-            : `${onboardedName} added! Bed marked Occupied; automatic billing starts next month.`
-        : `${onboardedName} admitted! Rent invoice created as Unpaid.${waSuffix}`;
+
+      const totalSavedDue = currentMonthEstimatedDue + pastMonthsEstimatedTotal;
+      const successMsg = isHistoricalMigration
+        ? `${onboardedName} added! Total due ₹${totalSavedDue.toLocaleString('en-IN')} (${activePastDues.length} past ${activePastDues.length === 1 ? 'mo' : 'mos'}). Zero alerts sent.`
+        : `${onboardedName} added! ${form.currentMonthStatus === 'PAID' ? 'Current month marked Paid.' : form.currentMonthStatus === 'START_NEXT_MONTH' ? 'Billing starts next month.' : `Current due ₹${totalSavedDue.toLocaleString('en-IN')}.`}${waSuffix}`;
+
       showToast(successMsg);
-      setWizardOpen(false);
-      setStep(1);
-      setSearchInput('');
-      setDebouncedSearch('');
-      setActiveTabFilter('ALL');
-      setPropertyFilter('');
-      setPage(1);
-      setSearchParams({});
       const nextKey =
         typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `adm-${Date.now()}`;
       setAdmissionIdempotencyKey(nextKey);
       const resetToday = formatLocalYmd();
+      const resetYm = resetToday.slice(0, 7);
+      const keepPropId = form.propertyId || properties[0]?.id || 0;
+      const keepRent = form.monthlyRent || 6000;
+
+      setShowExactJoinDate(false);
+      setSpecificPastMonth('');
+      setPastDueRangeOpen(false);
+      setPastDueRangeFrom('');
+      setPastDueRangeTo('');
+
       setForm({
         enquiryId: undefined,
         name: '',
@@ -674,18 +765,33 @@ export function TenantsPage() {
         idType: 'Aadhaar',
         idNumberMasked: '',
         idDocumentUrl: '',
-        propertyId: properties[0]?.id || 0,
+        propertyId: keepPropId,
         bedId: 0,
+        joiningMonth: resetYm,
         joinDate: resetToday,
-        monthlyRent: 6000,
+        monthlyRent: keepRent,
         securityDeposit: 0,
-        admissionType: 'NEW_JOINING',
-        bookBillingOption: 'PAID_THIS_MONTH',
-        pendingAmountThisMonth: 0,
-        generateJoiningInvoice: true,
+        currentMonthStatus: 'UNPAID',
+        currentMonthPartialDue: 0,
+        hasPastDues: false,
+        pastDues: [],
         sendWhatsappWelcome: true,
       });
-      await loadTenants({ keepScroll: true });
+
+      if (opts?.saveAndAddNext) {
+        setStep(1);
+        setWizardOpen(true);
+      } else {
+        setWizardOpen(false);
+        setStep(1);
+        setSearchInput('');
+        setDebouncedSearch('');
+        setActiveTabFilter('ALL');
+        setPropertyFilter('');
+        setPage(1);
+        setSearchParams({});
+      }
+      await loadTenants({ keepScroll: !opts?.saveAndAddNext });
     } catch (err: any) {
       const conflict = parseDuplicateConflict(err);
       if (conflict) {
@@ -751,16 +857,37 @@ export function TenantsPage() {
   };
 
   const openRecordPaymentForTenant = useCallback(
-    async (t: TenantRow) => {
+    async (t: TenantRow, specificInvoiceId?: number) => {
       preserveScroll();
-      const baseTarget = t.openInvoice
+      const preloadedTargets: RecordPaymentTarget[] = (t.openInvoices ?? []).map((inv) => ({
+        invoiceId: inv.invoiceId,
+        tenantId: t.id,
+        invoiceNumber: inv.invoiceNumber,
+        tenantName: t.name,
+        roomNumber: t.roomNumber,
+        bedLabel: formatBedLabel(t.bedLabel),
+        periodLabel: inv.periodLabel,
+        periodYear: inv.periodYear,
+        periodMonth: inv.periodMonth,
+        totalAmount: inv.totalAmount,
+        paidAmount: inv.paidAmount,
+        balanceDue: inv.balanceDue,
+        tenantPhone: t.phone || undefined,
+        whatsappNotificationConsent: t.whatsappNotificationConsent,
+        whatsappOptedOut: Boolean(t.whatsappNotificationOptOutAt),
+      }));
+
+      const fallbackSingle = t.openInvoice
         ? {
             invoiceId: t.openInvoice.invoiceId,
+            tenantId: t.id,
             invoiceNumber: t.openInvoice.invoiceNumber,
             tenantName: t.name,
             roomNumber: t.roomNumber,
             bedLabel: formatBedLabel(t.bedLabel),
             periodLabel: t.openInvoice.periodLabel,
+            periodYear: t.openInvoice.periodYear,
+            periodMonth: t.openInvoice.periodMonth,
             totalAmount: t.openInvoice.totalAmount,
             paidAmount: t.openInvoice.paidAmount,
             balanceDue: t.openInvoice.balanceDue,
@@ -770,18 +897,32 @@ export function TenantsPage() {
           }
         : null;
 
-      if (baseTarget) {
-        setPayTargets([baseTarget]);
-        setActivePayTarget(baseTarget);
+      if (preloadedTargets.length > 0) {
+        const picked =
+          (specificInvoiceId
+            ? preloadedTargets.find((opt) => opt.invoiceId === specificInvoiceId)
+            : undefined) ?? preloadedTargets[0]!;
+        setPayTargets(preloadedTargets);
+        setActivePayTarget(picked);
+        setPayInitialFifo(!specificInvoiceId && preloadedTargets.length > 1);
+        return;
       }
 
-      if (!baseTarget || (t.openInvoiceCount ?? 0) > 1) {
+      if (fallbackSingle) {
+        setPayTargets([fallbackSingle]);
+        setActivePayTarget(fallbackSingle);
+        setPayInitialFifo(false);
+      }
+
+      if (!fallbackSingle || (t.openInvoiceCount ?? 0) > 1) {
         try {
           const invRes = await apiFetch<{
             invoices: Array<{
               id: number;
               invoiceNumber: string;
               periodLabel: string;
+              periodYear?: number;
+              periodMonth?: number;
               amount: number;
               paidAmount: number;
               balanceDue: number;
@@ -797,11 +938,14 @@ export function TenantsPage() {
             .filter((inv) => inv.balanceDue > 0)
             .map((inv) => ({
               invoiceId: inv.id,
+              tenantId: t.id,
               invoiceNumber: inv.invoiceNumber,
               tenantName: inv.tenantName || t.name,
               roomNumber: inv.roomNumber || t.roomNumber,
               bedLabel: formatBedLabel(inv.bedLabel || t.bedLabel),
               periodLabel: inv.periodLabel,
+              periodYear: inv.periodYear,
+              periodMonth: inv.periodMonth,
               totalAmount: inv.amount,
               paidAmount: inv.paidAmount,
               balanceDue: inv.balanceDue,
@@ -811,16 +955,21 @@ export function TenantsPage() {
               whatsappOptedOut: inv.whatsappOptedOut ?? Boolean(t.whatsappNotificationOptOutAt),
             }));
           if (openTargets.length > 0) {
+            const picked =
+              (specificInvoiceId
+                ? openTargets.find((opt) => opt.invoiceId === specificInvoiceId)
+                : undefined) ?? openTargets[0]!;
             setPayTargets(openTargets);
-            setActivePayTarget(openTargets[0]);
+            setActivePayTarget(picked);
+            setPayInitialFifo(!specificInvoiceId && openTargets.length > 1);
             return;
           }
-          if (!baseTarget) {
+          if (!fallbackSingle) {
             showToast('No unpaid billing invoice found for this resident.', 'info');
             navigate(`/dashboard/billing?search=${encodeURIComponent(t.name)}`);
           }
         } catch {
-          if (!baseTarget) {
+          if (!fallbackSingle) {
             navigate(`/dashboard/billing?search=${encodeURIComponent(t.name)}`);
           }
         }
@@ -834,10 +983,34 @@ export function TenantsPage() {
     preserveScroll();
     setRecordingPayment(true);
     try {
-      await apiFetch('/api/billing/payments', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      });
+      if (payload.useFifo && payload.tenantId) {
+        await apiFetch(`/api/billing/tenants/${payload.tenantId}/payments`, {
+          method: 'POST',
+          body: JSON.stringify({
+            amount: payload.amount,
+            method: payload.method,
+            reference: payload.reference,
+            paidAt: payload.paidAt,
+            notes: payload.notes,
+            idempotencyKey: payload.idempotencyKey,
+            sendWhatsappReceipt: payload.sendWhatsappReceipt,
+          }),
+        });
+      } else {
+        await apiFetch('/api/billing/payments', {
+          method: 'POST',
+          body: JSON.stringify({
+            invoiceId: payload.invoiceId,
+            amount: payload.amount,
+            method: payload.method,
+            reference: payload.reference,
+            paidAt: payload.paidAt,
+            notes: payload.notes,
+            idempotencyKey: payload.idempotencyKey,
+            sendWhatsappReceipt: payload.sendWhatsappReceipt,
+          }),
+        });
+      }
       showToast(`Payment of ${formatINR(payload.amount)} saved.`, 'success');
       setActivePayTarget(null);
       setPayTargets([]);
@@ -1272,6 +1445,14 @@ export function TenantsPage() {
                         </div>
                       </div>
 
+                      {/* Split Due Badges (Current Month vs Past Months Dues) */}
+                      <DueSplitBadges
+                        dueBreakdown={t.dueBreakdown}
+                        fallbackTotalDue={t.balanceDue}
+                        compact
+                        onRecordPayment={(invId) => void openRecordPaymentForTenant(t, invId)}
+                      />
+
                       {/* Row 3 (only if due > 0): Record payment + WhatsApp reminder */}
                       {hasDue && (
                         <div className="flex min-w-0 flex-wrap gap-2 border-t border-slate-100 pt-2.5 dark:border-white/10">
@@ -1368,6 +1549,14 @@ export function TenantsPage() {
                                   Moved out
                                 </span>
                               )}
+                            </div>
+                            <div className="mt-1.5">
+                              <DueSplitBadges
+                                dueBreakdown={t.dueBreakdown}
+                                fallbackTotalDue={t.balanceDue}
+                                compact
+                                onRecordPayment={(invId) => void openRecordPaymentForTenant(t, invId)}
+                              />
                             </div>
                           </td>
                           <td className="px-4 py-3.5">
@@ -1687,6 +1876,8 @@ export function TenantsPage() {
         <RecordPaymentModal
           target={activePayTarget}
           targets={payTargets.length > 1 ? payTargets : undefined}
+          openInvoicesForTenant={payTargets.length > 1 ? payTargets : undefined}
+          initialFifoMode={payInitialFifo}
           onSelectTarget={(invoiceId) => {
             const found = payTargets.find((opt) => opt.invoiceId === invoiceId);
             if (found) setActivePayTarget(found);
@@ -1717,13 +1908,7 @@ export function TenantsPage() {
             <div className="shrink-0 border-b border-slate-200 px-4 pb-3.5 pt-4 md:px-6 md:pb-4 md:pt-5 dark:border-white/10">
               <div className="flex items-center justify-between gap-3">
                 <h3 className="min-w-0 font-display text-lg font-semibold text-slate-900 dark:text-white">
-                  {form.admissionType === 'BOOK_MIGRATION'
-                    ? isTe
-                      ? 'ఇప్పటికే ఉంటున్న విద్యార్థి (రిజిస్టర్ నుండి)'
-                      : 'Add Staying Student (Book Migration)'
-                    : isTe
-                      ? 'కొత్త విద్యార్థిని చేర్చండి'
-                      : 'Onboard New Tenant'}
+                  {isTe ? 'నివాసిని చేర్చండి' : 'Add Resident'}
                 </h3>
                 <button
                   type="button"
@@ -1738,7 +1923,7 @@ export function TenantsPage() {
                 </button>
               </div>
               <p className="mt-2 text-xs font-medium text-slate-500 dark:text-slate-400">
-                Step {step} of 4 · {step === 1 ? 'Personal Details' : step === 2 ? 'KYC & Emergency Contact (Optional)' : step === 3 ? 'Bed Assignment' : form.admissionType === 'BOOK_MIGRATION' ? 'Rent & This Month Status' : 'Rent & Deposit'}
+                Step {step} of 4 · {step === 1 ? 'Personal Details' : step === 2 ? 'KYC & Emergency Contact (Optional)' : step === 3 ? 'Bed Assignment' : 'Joining Month, Rent & Dues'}
               </p>
               <div
                 role="progressbar"
@@ -1758,82 +1943,6 @@ export function TenantsPage() {
             <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overflow-x-hidden overscroll-contain px-4 py-4 md:px-6">
             {step === 1 && (
               <div className="space-y-4">
-                <div
-                  role="group"
-                  aria-label="Student admission mode"
-                  className="grid grid-cols-1 gap-2 sm:grid-cols-2"
-                >
-                  <button
-                    type="button"
-                    aria-pressed={form.admissionType === 'NEW_JOINING'}
-                    onClick={() =>
-                      setForm((prev) => ({
-                        ...prev,
-                        admissionType: 'NEW_JOINING',
-                        generateJoiningInvoice: true,
-                        sendWhatsappWelcome: true,
-                      }))
-                    }
-                    className={`flex min-h-[48px] flex-col items-start justify-center rounded-xl border px-3.5 py-2.5 text-left transition-colors ${
-                      form.admissionType === 'NEW_JOINING'
-                        ? 'border-[#065F46] bg-emerald-500/12 text-[#065F46] dark:border-emerald-400 dark:bg-emerald-500/15 dark:text-emerald-300'
-                        : 'border-slate-200 bg-slate-50/80 text-slate-700 hover:border-emerald-500/40 dark:border-slate-700/80 dark:bg-[#050A14] dark:text-slate-200'
-                    }`}
-                  >
-                    <span className="text-xs font-bold">
-                      {isTe ? 'కొత్త చేరిక (New Joining)' : 'New Joining'}
-                    </span>
-                    <span className="mt-0.5 text-[11px] opacity-85">
-                      {isTe ? 'ఈ రోజే కొత్తగా చేరుతున్న విద్యార్థి' : 'Checking in now with joining invoice'}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    aria-pressed={form.admissionType === 'BOOK_MIGRATION'}
-                    onClick={() =>
-                      setForm((prev) => ({
-                        ...prev,
-                        admissionType: 'BOOK_MIGRATION',
-                        generateJoiningInvoice: false,
-                        sendWhatsappWelcome: false,
-                      }))
-                    }
-                    className={`flex min-h-[48px] flex-col items-start justify-center rounded-xl border px-3.5 py-2.5 text-left transition-colors ${
-                      form.admissionType === 'BOOK_MIGRATION'
-                        ? 'border-[#065F46] bg-emerald-500/12 text-[#065F46] dark:border-emerald-400 dark:bg-emerald-500/15 dark:text-emerald-300'
-                        : 'border-slate-200 bg-slate-50/80 text-slate-700 hover:border-emerald-500/40 dark:border-slate-700/80 dark:bg-[#050A14] dark:text-slate-200'
-                    }`}
-                  >
-                    <span className="text-xs font-bold">
-                      {isTe ? 'ఇప్పటికే ఉంటున్నారు (బుక్ నుండి)' : 'Already Staying (From Book)'}
-                    </span>
-                    <span className="mt-0.5 text-[11px] opacity-85">
-                      {isTe ? 'డబుల్ బిల్ లేకుండా పుస్తకం నుండి మార్పు' : 'Book migration without double-billing'}
-                    </span>
-                  </button>
-                </div>
-
-                {form.admissionType === 'BOOK_MIGRATION' && (
-                  <div className="w-full min-w-0 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs leading-relaxed text-[#065F46] dark:border-emerald-400/30 dark:text-emerald-300">
-                    <span>
-                      {isTe
-                        ? 'పూర్తి రిజిస్టర్‌ను ఒకేసారి జోడించాలా? '
-                        : 'Moving an entire register at once? '}
-                    </span>
-                    <Link
-                      to={
-                        form.propertyId > 0
-                          ? `/dashboard/properties/${form.propertyId}/logbook`
-                          : '/dashboard/properties'
-                      }
-                      className="font-bold underline"
-                    >
-                      {isTe ? 'Existing Hostel Setup తెరవండి →' : 'Open Existing Hostel Setup →'}
-                    </Link>
-                  </div>
-                )}
-
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                 <div className="min-w-0 md:col-span-2">
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Full Name *</label>
@@ -1991,27 +2100,6 @@ export function TenantsPage() {
                       </option>
                     ))}
                   </Select>
-                  {(() => {
-                    const selectedProp = properties.find((p) => p.id === form.propertyId);
-                    if (selectedProp && selectedProp.automationEnabled === false) {
-                      return (
-                        <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
-                          {isOwner ? (
-                            <>
-                              Logbook setup is incomplete for this property. Complete{' '}
-                              <Link to={`/dashboard/properties/${selectedProp.id}/logbook`} className="font-semibold underline">
-                                Logbook Setup
-                              </Link>{' '}
-                              before admitting residents.
-                            </>
-                          ) : (
-                            <span>Logbook setup is incomplete for this property. Ask your hostel owner to activate it from Properties.</span>
-                          )}
-                        </div>
-                      );
-                    }
-                    return null;
-                  })()}
                 </div>
                 <div>
                   <div className="mb-2 flex items-center justify-between gap-2">
@@ -2190,8 +2278,37 @@ export function TenantsPage() {
               <div className="space-y-4">
                 <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
                   <div className="min-w-0">
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Move-In Date *</label>
-                    <input type="date" value={form.joinDate} onChange={(e) => setForm({ ...form, joinDate: e.target.value })} className="mt-1.5 h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3.5 text-base text-slate-900 focus:border-emerald-500 focus:outline-none md:text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100" />
+                    <label htmlFor="onboard-joining-month" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                      {isTe ? 'చేరిన నెల & సంవత్సరం *' : 'Joining Month & Year *'}
+                    </label>
+                    <input
+                      id="onboard-joining-month"
+                      type="month"
+                      max={currentYm}
+                      value={form.joiningMonth}
+                      onChange={(e) => {
+                        const nextYm = e.target.value || currentYm;
+                        const clampedYm = compareYearMonth(nextYm, currentYm) > 0 ? currentYm : nextYm;
+                        setForm((prev) => ({
+                          ...prev,
+                          joiningMonth: clampedYm,
+                          joinDate: clampedYm === currentYm ? todayStr : `${clampedYm}-01`,
+                          pastDues: prev.pastDues.filter(
+                            (p) => compareYearMonth(p.periodMonth, clampedYm) >= 0 && compareYearMonth(p.periodMonth, previousYm) <= 0
+                          ),
+                          hasPastDues:
+                            compareYearMonth(clampedYm, currentYm) < 0 ? prev.hasPastDues : false,
+                        }));
+                      }}
+                      className="mt-1.5 h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3.5 text-base text-slate-900 focus:border-emerald-500 focus:outline-none md:text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowExactJoinDate((v) => !v)}
+                      className="mt-1 text-[11px] font-medium text-emerald-700 hover:underline dark:text-emerald-400"
+                    >
+                      {showExactJoinDate ? 'Hide exact move-in date' : `Exact date: ${form.joinDate}`}
+                    </button>
                   </div>
                   <div className="min-w-0">
                     <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Monthly Rent (₹) *</label>
@@ -2205,12 +2322,10 @@ export function TenantsPage() {
                         setForm((prev) => ({
                           ...prev,
                           monthlyRent: nextRent,
-                          pendingAmountThisMonth:
-                            prev.admissionType === 'BOOK_MIGRATION' &&
-                            prev.bookBillingOption === 'DUE_THIS_MONTH' &&
-                            (prev.pendingAmountThisMonth === 0 || prev.pendingAmountThisMonth === prev.monthlyRent)
+                          currentMonthPartialDue:
+                            prev.currentMonthStatus === 'PARTIAL' && prev.currentMonthPartialDue === 0
                               ? Math.max(0, nextRent)
-                              : prev.pendingAmountThisMonth,
+                              : prev.currentMonthPartialDue,
                         }));
                       }}
                       className="mt-1.5 h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3.5 font-mono text-base text-slate-900 focus:border-emerald-500 focus:outline-none md:text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
@@ -2218,137 +2333,403 @@ export function TenantsPage() {
                   </div>
                   <div className="min-w-0">
                     <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Security Deposit (₹)</label>
-                    <input type="number" inputMode="numeric" min={0} value={form.securityDeposit} onChange={(e) => setForm({ ...form, securityDeposit: Number(e.target.value) })} className="mt-1.5 h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3.5 font-mono text-base text-slate-900 focus:border-emerald-500 focus:outline-none md:text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100" />
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      min={0}
+                      value={form.securityDeposit}
+                      onChange={(e) => setForm({ ...form, securityDeposit: Number(e.target.value) })}
+                      className="mt-1.5 h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3.5 font-mono text-base text-slate-900 focus:border-emerald-500 focus:outline-none md:text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    />
                   </div>
                 </div>
 
-                {form.admissionType === 'BOOK_MIGRATION' ? (
-                  <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5 dark:border-slate-800 dark:bg-slate-950">
+                {showExactJoinDate && (
+                  <div className="min-w-0">
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                      Exact Move-In Date
+                    </label>
+                    <input
+                      type="date"
+                      value={form.joinDate}
+                      onChange={(e) => {
+                        const val = e.target.value || todayStr;
+                        setForm((prev) => ({
+                          ...prev,
+                          joinDate: val,
+                          joiningMonth: val.slice(0, 7),
+                        }));
+                      }}
+                      className="mt-1.5 h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3.5 text-base text-slate-900 focus:border-emerald-500 focus:outline-none md:text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    />
+                  </div>
+                )}
+
+                {/* Current Month Billing Status */}
+                <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5 dark:border-slate-800 dark:bg-slate-950">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <p className="text-xs font-bold text-slate-900 dark:text-white">
-                        {isTe ? 'ఈ నెల అద్దె స్థితి (పుస్తకం ప్రకారం)' : 'How should this month be billed?'}
+                        {isTe ? `${formatYearMonthLabel(currentYm)} అద్దె స్థితి` : `Current Month (${formatYearMonthLabel(currentYm)})`}
                       </p>
                       <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                        {isTe
-                          ? 'రాబోయే నెల నుండి ఆటోమేటిక్ బిల్లింగ్ కొనసాగుతుంది.'
-                          : 'Next month onwards will auto-bill normally without double-charging this month.'}
+                        {isPriorJoining
+                          ? `Existing resident status for ${formatYearMonthLabel(currentYm)} — auto-bills from next month.`
+                          : `Due date: ${formatDateIN(admissionPreview.dueDate)} (${admissionPreview.isProRata ? `Pro-rata ${admissionPreview.billableDays}/${admissionPreview.totalDaysInMonth}d` : 'Full month'}).`}
                       </p>
                     </div>
+                  </div>
 
-                    <div role="radiogroup" aria-label="Book migration billing status" className="space-y-2.5">
-                      {(
-                        [
-                          {
-                            id: 'PAID_THIS_MONTH',
-                            title: isTe ? 'ఈ నెల అద్దె చెల్లించారు' : 'Paid for this month',
-                            desc: isTe
-                              ? 'ఈ నెల paid గా నమోదు చేసి ₹0 బాకీ ఉంచుతుంది; వచ్చే నెల నుండి బిల్ మొదలవుతుంది.'
-                              : 'Marks this month paid (₹0 due) and auto-bills starting next month.',
-                          },
-                          {
-                            id: 'DUE_THIS_MONTH',
-                            title: isTe ? 'ఈ నెల బాకీ / పెండింగ్ ఉంది' : 'Due / Pending this month',
-                            desc: isTe
-                              ? 'మీరు ఇచ్చిన బాకీ మొత్తానికి ఒక్క బిల్లు మాత్రమే క్రియేట్ అవుతుంది (WhatsApp అలర్ట్ పంపబడదు).'
-                              : 'Creates one pending bill for the due amount (no WhatsApp/email alerts sent now); auto-bills next month.',
-                          },
-                          {
-                            id: 'START_NEXT_MONTH',
-                            title: isTe ? 'వచ్చే నెల నుండి బిల్లింగ్ ప్రారంభించండి' : 'Start billing next month',
-                            desc: isTe
-                              ? 'ఇప్పుడే బెడ్ కేటాయించి ఈ నెల బిల్ వదిలేస్తుంది; వచ్చే నెల నుండి బిల్లింగ్ మొదలవుతుంది.'
-                              : 'Marks the bed occupied now, skips current-month billing, and starts normal cycle next month.',
-                          },
-                        ] as const
-                      ).map((opt) => {
-                        const active = form.bookBillingOption === opt.id;
-                        return (
-                          <label
-                            key={opt.id}
-                            className={`flex cursor-pointer items-start gap-3 rounded-xl border p-3 transition-colors ${
-                              active
-                                ? 'border-[#065F46] bg-emerald-500/10 dark:border-emerald-400 dark:bg-emerald-500/12'
-                                : 'border-slate-200 bg-white hover:border-emerald-500/40 dark:border-slate-800 dark:bg-[#0B1220]'
-                            }`}
-                          >
-                            <input
-                              type="radio"
-                              name="bookBillingOption"
-                              value={opt.id}
-                              checked={active}
-                              onChange={() =>
-                                setForm((prev) => ({
-                                  ...prev,
-                                  bookBillingOption: opt.id,
-                                  pendingAmountThisMonth:
-                                    opt.id === 'DUE_THIS_MONTH' && prev.pendingAmountThisMonth <= 0
-                                      ? prev.monthlyRent
-                                      : prev.pendingAmountThisMonth,
-                                }))
-                              }
-                              className="mt-0.5 h-4 w-4 accent-[#065F46]"
-                            />
-                            <span className="min-w-0 flex-1">
-                              <span className="block text-xs font-semibold text-slate-900 dark:text-white">
-                                {opt.title}
-                              </span>
-                              <span className="mt-0.5 block text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
-                                {opt.desc}
-                              </span>
-                            </span>
-                          </label>
-                        );
-                      })}
+                  <div className="grid grid-cols-2 gap-2">
+                    {(
+                      [
+                        {
+                          id: 'UNPAID',
+                          title: isTe ? 'చెల్లించలేదు (Unpaid)' : 'Unpaid',
+                          sub: formatINR(isPriorJoining ? form.monthlyRent : admissionPreview.amount),
+                        },
+                        {
+                          id: 'PARTIAL',
+                          title: isTe ? 'పాక్షిక బాకీ' : 'Partially Paid',
+                          sub: 'Enter balance due',
+                        },
+                        {
+                          id: 'PAID',
+                          title: isTe ? 'చెల్లించారు (Paid)' : 'Paid',
+                          sub: '₹0 due · Next mo auto',
+                        },
+                        {
+                          id: 'START_NEXT_MONTH',
+                          title: isTe ? 'వచ్చే నెల నుండి' : 'Start Next Month',
+                          sub: 'Skip this month',
+                        },
+                      ] as const
+                    ).map((opt) => {
+                      const active = form.currentMonthStatus === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() =>
+                            setForm((prev) => ({
+                              ...prev,
+                              currentMonthStatus: opt.id,
+                              currentMonthPartialDue:
+                                opt.id === 'PARTIAL' && prev.currentMonthPartialDue <= 0
+                                  ? Math.max(1, Math.round(prev.monthlyRent / 2))
+                                  : prev.currentMonthPartialDue,
+                            }))
+                          }
+                          className={`flex min-h-[48px] flex-col items-start justify-center rounded-xl border px-3 py-2 text-left transition-colors ${
+                            active
+                              ? 'border-[#065F46] bg-emerald-500/12 text-[#065F46] dark:border-emerald-400 dark:bg-emerald-500/15 dark:text-emerald-300'
+                              : 'border-slate-200 bg-white text-slate-800 hover:border-emerald-500/40 dark:border-slate-800 dark:bg-[#0B1220] dark:text-slate-200'
+                          }`}
+                        >
+                          <span className="text-xs font-semibold">{opt.title}</span>
+                          <span className="text-[11px] opacity-80">{opt.sub}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {form.currentMonthStatus === 'PARTIAL' && (
+                    <div className="min-w-0 pt-1">
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                        Remaining Unpaid Balance for {formatYearMonthLabel(currentYm)} (₹) *
+                      </label>
+                      <input
+                        type="number"
+                        inputMode="numeric"
+                        min={1}
+                        value={form.currentMonthPartialDue || ''}
+                        onChange={(e) =>
+                          setForm({ ...form, currentMonthPartialDue: Math.max(0, Number(e.target.value) || 0) })
+                        }
+                        placeholder="e.g., 2000"
+                        className="mt-1.5 h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3.5 font-mono text-base text-slate-900 focus:border-emerald-500 focus:outline-none md:text-sm dark:border-slate-700 dark:bg-[#050A14] dark:text-slate-100"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {/* Exception-Based Past Months Dues (only shown if joined before current month) */}
+                {isPriorJoining && (
+                  <div className="space-y-3 rounded-xl border border-orange-500/30 bg-orange-50/50 p-3.5 dark:border-orange-500/30 dark:bg-[#131822]">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-xs font-bold text-slate-900 dark:text-white">
+                          Any unpaid dues from before {formatYearMonthLabel(currentYm)}?
+                        </p>
+                        <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-400">
+                          {form.hasPastDues
+                            ? 'Add only months with unpaid balances. All other past months stay paid.'
+                            : 'Default: All past months assumed paid (₹0 due).'}
+                        </p>
+                      </div>
+                      <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-xs font-semibold dark:border-slate-700 dark:bg-slate-900">
+                        <button
+                          type="button"
+                          onClick={() => setForm((prev) => ({ ...prev, hasPastDues: false }))}
+                          className={`min-h-[32px] rounded-md px-3 py-1 ${
+                            !form.hasPastDues
+                              ? 'bg-emerald-600 text-white'
+                              : 'text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          No (All Paid)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setForm((prev) => ({ ...prev, hasPastDues: true }))}
+                          className={`min-h-[32px] rounded-md px-3 py-1 ${
+                            form.hasPastDues
+                              ? 'bg-orange-600 text-white'
+                              : 'text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          Yes, Add Dues
+                        </button>
+                      </div>
                     </div>
 
-                    {form.bookBillingOption === 'DUE_THIS_MONTH' && (
-                      <div className="min-w-0 pt-1">
-                        <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                          {isTe ? 'ఈ నెల బాకీ మొత్తం (₹) *' : 'Pending Amount This Month (₹) *'}
-                        </label>
-                        <input
-                          type="number"
-                          inputMode="numeric"
-                          min={1}
-                          value={form.pendingAmountThisMonth || ''}
-                          onChange={(e) =>
-                            setForm({ ...form, pendingAmountThisMonth: Math.max(0, Number(e.target.value) || 0) })
-                          }
-                          placeholder={String(form.monthlyRent)}
-                          className="mt-1.5 h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3.5 font-mono text-base text-slate-900 focus:border-emerald-500 focus:outline-none md:text-sm dark:border-slate-700 dark:bg-[#050A14] dark:text-slate-100"
-                        />
+                    {form.hasPastDues && (
+                      <div className="space-y-3 pt-1">
+                        {/* Quick-add chips +1 / +2 / +3 months */}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {[1, 2, 3].map((count) => {
+                            const available = eligiblePastMonths.slice(-count);
+                            if (available.length === 0) return null;
+                            return (
+                              <button
+                                key={count}
+                                type="button"
+                                onClick={() => {
+                                  const existingSet = new Set(form.pastDues.map((p) => p.periodMonth));
+                                  const additions = available
+                                    .filter((m) => !existingSet.has(m))
+                                    .map((m) => ({
+                                      periodMonth: m,
+                                      dueAmount: Math.max(1000, form.monthlyRent || 6000),
+                                      note: '',
+                                    }));
+                                  if (additions.length === 0) return;
+                                  setForm((prev) => ({
+                                    ...prev,
+                                    pastDues: [...prev.pastDues, ...additions].sort((a, b) =>
+                                      compareYearMonth(a.periodMonth, b.periodMonth)
+                                    ),
+                                  }));
+                                }}
+                                className="inline-flex min-h-[34px] items-center rounded-lg border border-orange-500/40 bg-white px-2.5 py-1 text-xs font-semibold text-orange-800 hover:bg-orange-500/10 dark:border-orange-500/40 dark:bg-slate-900 dark:text-orange-300"
+                              >
+                                + Last {count} {count === 1 ? 'month' : 'months'}
+                              </button>
+                            );
+                          })}
+                          <button
+                            type="button"
+                            onClick={() => setPastDueRangeOpen((v) => !v)}
+                            className="inline-flex min-h-[34px] items-center rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+                          >
+                            Bulk range
+                          </button>
+                        </div>
+
+                        {/* Specific month dropdown */}
+                        {unaddedPastMonths.length > 0 && (
+                          <div className="flex flex-wrap gap-2">
+                            <Select
+                              aria-label="Select specific past month"
+                              value={specificPastMonth}
+                              onChange={(e) => {
+                                const ym = e.target.value;
+                                if (!ym) return;
+                                setForm((prev) => ({
+                                  ...prev,
+                                  pastDues: [
+                                    ...prev.pastDues,
+                                    {
+                                      periodMonth: ym,
+                                      dueAmount: Math.max(1000, prev.monthlyRent || 6000),
+                                      note: '',
+                                    },
+                                  ].sort((a, b) => compareYearMonth(a.periodMonth, b.periodMonth)),
+                                }));
+                                setSpecificPastMonth('');
+                              }}
+                              className="min-h-[40px] min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                            >
+                              <option value="">+ Add specific month...</option>
+                              {[...unaddedPastMonths].reverse().map((m) => (
+                                <option key={m} value={m}>
+                                  {formatYearMonthLabel(m)}
+                                </option>
+                              ))}
+                            </Select>
+                          </div>
+                        )}
+
+                        {pastDueRangeOpen && eligiblePastMonths.length > 0 && (
+                          <div className="flex flex-wrap items-end gap-2 rounded-xl border border-slate-200 bg-white/80 p-2.5 text-xs dark:border-slate-700 dark:bg-slate-900/80">
+                            <div className="min-w-[110px] flex-1">
+                              <label className="block text-[11px] text-slate-500">From</label>
+                              <Select
+                                value={pastDueRangeFrom || eligiblePastMonths[0] || ''}
+                                onChange={(e) => setPastDueRangeFrom(e.target.value)}
+                                className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-white px-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                              >
+                                {eligiblePastMonths.map((m) => (
+                                  <option key={m} value={m}>{formatYearMonthLabel(m)}</option>
+                                ))}
+                              </Select>
+                            </div>
+                            <div className="min-w-[110px] flex-1">
+                              <label className="block text-[11px] text-slate-500">To</label>
+                              <Select
+                                value={pastDueRangeTo || previousYm}
+                                onChange={(e) => setPastDueRangeTo(e.target.value)}
+                                className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-white px-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                              >
+                                {eligiblePastMonths.map((m) => (
+                                  <option key={m} value={m}>{formatYearMonthLabel(m)}</option>
+                                ))}
+                              </Select>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const fromYm = pastDueRangeFrom || eligiblePastMonths[0]!;
+                                const toYm = pastDueRangeTo || previousYm;
+                                const monthsInRange = listYearMonthsRange(fromYm, toYm).filter((m) =>
+                                  eligiblePastMonths.includes(m)
+                                );
+                                const existingSet = new Set(form.pastDues.map((p) => p.periodMonth));
+                                const additions = monthsInRange
+                                  .filter((m) => !existingSet.has(m))
+                                  .map((m) => ({
+                                    periodMonth: m,
+                                    dueAmount: Math.max(1000, form.monthlyRent || 6000),
+                                    note: '',
+                                  }));
+                                setForm((prev) => ({
+                                  ...prev,
+                                  pastDues: [...prev.pastDues, ...additions].sort((a, b) =>
+                                    compareYearMonth(a.periodMonth, b.periodMonth)
+                                  ),
+                                }));
+                                setPastDueRangeOpen(false);
+                              }}
+                              className="inline-flex h-9 items-center rounded-lg bg-orange-600 px-3 font-semibold text-white hover:bg-orange-500"
+                            >
+                              Add Range
+                            </button>
+                          </div>
+                        )}
+
+                        {form.pastDues.length > 0 && (
+                          <div className="space-y-2">
+                            {form.pastDues.map((item) => (
+                              <div
+                                key={item.periodMonth}
+                                className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white p-2.5 dark:border-slate-800 dark:bg-[#0B1220]"
+                              >
+                                <span className="min-w-[82px] text-xs font-semibold text-slate-900 dark:text-white">
+                                  {formatYearMonthLabel(item.periodMonth)}
+                                </span>
+                                <div className="flex min-w-[110px] flex-1 items-center gap-1">
+                                  <span className="text-xs text-slate-500">₹</span>
+                                  <input
+                                    type="number"
+                                    inputMode="numeric"
+                                    min={1}
+                                    value={item.dueAmount || ''}
+                                    aria-label={`Due amount for ${formatYearMonthLabel(item.periodMonth)}`}
+                                    onChange={(e) => {
+                                      const val = Math.max(0, Number(e.target.value) || 0);
+                                      setForm((prev) => ({
+                                        ...prev,
+                                        pastDues: prev.pastDues.map((p) =>
+                                          p.periodMonth === item.periodMonth ? { ...p, dueAmount: val } : p
+                                        ),
+                                      }));
+                                    }}
+                                    className="h-9 w-full min-w-0 rounded-lg border border-slate-200 bg-white px-2.5 font-mono text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                                  />
+                                </div>
+                                <input
+                                  type="text"
+                                  placeholder="Note (opt)"
+                                  value={item.note}
+                                  onChange={(e) => {
+                                    const noteVal = e.target.value;
+                                    setForm((prev) => ({
+                                      ...prev,
+                                      pastDues: prev.pastDues.map((p) =>
+                                        p.periodMonth === item.periodMonth ? { ...p, note: noteVal } : p
+                                      ),
+                                    }));
+                                  }}
+                                  className="h-9 min-w-[100px] flex-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+                                />
+                                <button
+                                  type="button"
+                                  aria-label={`Remove ${formatYearMonthLabel(item.periodMonth)}`}
+                                  onClick={() =>
+                                    setForm((prev) => ({
+                                      ...prev,
+                                      pastDues: prev.pastDues.filter((p) => p.periodMonth !== item.periodMonth),
+                                    }))
+                                  }
+                                  className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-rose-500/10 hover:text-rose-500"
+                                >
+                                  <X className="h-4 w-4" />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
-                ) : (
-                  <>
-                    <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-xs dark:border-slate-800 dark:bg-slate-950">
-                      <div className="flex items-center justify-between">
-                        <span className="font-semibold text-slate-700 dark:text-slate-200">Joining Rent Invoice ({admissionPreview.isProRata ? `Pro-rata ${admissionPreview.billableDays}/${admissionPreview.totalDaysInMonth} days` : 'Full month'})</span>
-                        <span className="font-mono text-sm font-bold tabular-nums text-slate-900 dark:text-white">{formatINR(admissionPreview.amount)}</span>
-                      </div>
-                      <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">Due date: {formatDateIN(admissionPreview.dueDate)}{admissionPreview.gstRatePct > 0 ? ` · Includes ${admissionPreview.gstRatePct}% GST` : ''}</p>
-                      <p className="mt-3 rounded-md bg-amber-50 p-3 text-amber-900 dark:bg-amber-950/30 dark:text-amber-100">Admission creates an unpaid invoice. Record rent separately after admission so the payment can be reviewed and approved.</p>
-                      <div className="mt-3 flex items-center justify-between border-t border-slate-200 pt-3 dark:border-slate-800"><span className="text-slate-600 dark:text-slate-300">Amount paid at admission</span><span className="font-mono font-semibold text-slate-900 dark:text-white">{formatINR(0)} · Unpaid</span></div>
-                    </div>
+                )}
 
-                    <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-emerald-200 bg-emerald-50/60 p-3 text-xs dark:border-emerald-900/50 dark:bg-emerald-950/20">
-                      <input
-                        type="checkbox"
-                        checked={form.sendWhatsappWelcome}
-                        onChange={(e) => setForm({ ...form, sendWhatsappWelcome: e.target.checked })}
-                        className="mt-0.5 h-4 w-4 accent-[#065F46]"
-                      />
-                      <span>
-                        <span className="block font-semibold text-slate-900 dark:text-white">
-                          Send WhatsApp welcome message &amp; enable rent alerts
-                        </span>
-                        <span className="mt-0.5 block text-[11px] text-slate-600 dark:text-slate-300">
-                          Automatically sends the official joining confirmation message on admission and enables rent reminders &amp; payment receipts.
-                        </span>
+                {/* Live Summary Strip */}
+                <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3.5 text-xs dark:border-emerald-500/30 dark:bg-emerald-950/25">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-emerald-950 dark:text-emerald-200">
+                      Summary · {formatYearMonthLabel(currentYm)} ({formatINR(currentMonthEstimatedDue)})
+                      {pastMonthsEstimatedTotal > 0 ? ` + Past (${formatINR(pastMonthsEstimatedTotal)})` : ''}
+                    </span>
+                    <span className="font-mono text-sm font-bold text-emerald-900 dark:text-emerald-300">
+                      Total Due: {formatINR(currentMonthEstimatedDue + pastMonthsEstimatedTotal)}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-[11px] text-emerald-900/80 dark:text-emerald-200/80">
+                    {isPriorJoining || pastMonthsEstimatedTotal > 0
+                      ? 'Book migration mode: zero WhatsApp or email alerts will be sent on save.'
+                      : 'Regular check-in: billing stays idempotent per month with automatic next-month continuity.'}
+                  </p>
+                </div>
+
+                {!isPriorJoining && (
+                  <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-emerald-200 bg-emerald-50/60 p-3 text-xs dark:border-emerald-900/50 dark:bg-emerald-950/20">
+                    <input
+                      type="checkbox"
+                      checked={form.sendWhatsappWelcome}
+                      onChange={(e) => setForm({ ...form, sendWhatsappWelcome: e.target.checked })}
+                      className="mt-0.5 h-4 w-4 accent-[#065F46]"
+                    />
+                    <span>
+                      <span className="block font-semibold text-slate-900 dark:text-white">
+                        Send WhatsApp welcome message &amp; enable rent alerts
                       </span>
-                    </label>
-                  </>
+                      <span className="mt-0.5 block text-[11px] text-slate-600 dark:text-slate-300">
+                        Automatically sends the official joining confirmation message on admission and enables rent reminders &amp; payment receipts.
+                      </span>
+                    </span>
+                  </label>
                 )}
               </div>
             )}
@@ -2458,20 +2839,24 @@ export function TenantsPage() {
                   Continue
                 </button>
               ) : (
-                <button
-                  type="button"
-                  onClick={handleOnboardSubmit}
-                  disabled={submitting || !form.bedId}
-                  className="pg-btn-primary h-11 min-h-[44px] flex-1 px-5 py-2 text-sm disabled:opacity-50 md:flex-none"
-                >
-                  {submitting
-                    ? 'Saving...'
-                    : form.admissionType === 'BOOK_MIGRATION'
-                      ? isTe
-                        ? 'విద్యార్థిని సేవ్ చేయండి'
-                        : 'Save Staying Student'
-                      : 'Confirm & Assign Bed'}
-                </button>
+                <div className="flex flex-1 flex-wrap items-center justify-end gap-2 md:flex-none">
+                  <button
+                    type="button"
+                    onClick={() => void handleOnboardSubmit({ saveAndAddNext: true })}
+                    disabled={submitting || !form.bedId}
+                    className="pg-btn-secondary h-11 min-h-[44px] flex-1 px-4 py-2 text-xs font-semibold disabled:opacity-50 md:flex-none"
+                  >
+                    {submitting ? 'Saving...' : 'Save & Add Next'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleOnboardSubmit({ saveAndAddNext: false })}
+                    disabled={submitting || !form.bedId}
+                    className="pg-btn-primary h-11 min-h-[44px] flex-1 px-5 py-2 text-sm disabled:opacity-50 md:flex-none"
+                  >
+                    {submitting ? 'Saving...' : isTe ? 'విద్యార్థిని సేవ్ చేయండి' : 'Save Resident'}
+                  </button>
+                </div>
               )}
             </div>
           </div>
@@ -2555,25 +2940,6 @@ export function TenantsPage() {
             restoreScrollIfSaved();
           }}
           onComplete={async () => {
-            await loadTenants();
-          }}
-        />
-      )}
-
-      {historicalModalOpen && (
-        <AddHistoricalStayModal
-          properties={allHistoricalProperties}
-          defaultPropertyId={propertyFilter ? Number(propertyFilter) : undefined}
-          onClose={() => {
-            setHistoricalModalOpen(false);
-            if (searchParams.get('historical') === '1') {
-              const next = new URLSearchParams(searchParams);
-              next.delete('historical');
-              setSearchParams(next, { replace: true });
-            }
-          }}
-          onSaved={async (msg) => {
-            showToast(msg);
             await loadTenants();
           }}
         />

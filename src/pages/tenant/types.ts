@@ -1,4 +1,5 @@
 import type { OrganizationPaymentMethod } from '../../lib/upiPayment';
+import type { ResidentDueBreakdown } from '../../lib/billing';
 
 export type IdDocType = 'Aadhaar' | 'PAN' | 'Passport' | 'Driving License' | 'College ID';
 
@@ -11,6 +12,9 @@ export interface InvoiceItemRow {
 export interface TenantInvoiceRow {
   id: number;
   invoiceNumber: string;
+  source?: string;
+  isHistoricalImport?: boolean;
+  originalRentAmount?: number | null;
   periodLabel: string;
   periodStart: string;
   periodEnd: string;
@@ -165,5 +169,6 @@ export interface TenantOverviewResponse {
   notices: TenantNoticeRow[];
   moveOutRequests?: TenantMoveOutRequestRow[];
   pastStays?: PastStayRecord[];
+  dueBreakdown?: ResidentDueBreakdown | null;
 }
 

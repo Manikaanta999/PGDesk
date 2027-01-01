@@ -105,6 +105,8 @@ export async function enqueueRentReminders(asOfDate: string): Promise<number> {
       !isActiveHostelProperty(property) ||
       !tenant ||
       isHistoricalTenantRecord(tenant) ||
+      invoice.isHistoricalImport ||
+      invoice.source !== 'NORMAL' ||
       property.organizationId !== invoice.organizationId ||
       tenant.organizationId !== invoice.organizationId ||
       tenant.status === 'LEFT'

@@ -31,7 +31,7 @@ const [
   { addRoomBeds, setRoomCapacity, RoomCapacityError },
   { PLATFORM_ORG_SLUG },
   { PgDialect },
-  { AddHistoricalStayModal },
+  { DueSplitBadges },
 ] = await Promise.all([
   import('../db/schema.ts'),
   import('./historicalLogbookPolicy.ts'),
@@ -47,7 +47,7 @@ const [
   import('./roomCapacity.ts'),
   import('../lib/platformAuth.ts'),
   import('drizzle-orm/pg-core'),
-  import('../components/tenants/AddHistoricalStayModal.tsx'),
+  import('../components/billing/DueSplitBadges.tsx'),
 ]);
 
 function startServer(app: express.Express): Promise<{ server: Server; baseUrl: string }> {
@@ -831,23 +831,45 @@ test('Old/Closed hostels handlers enforce archive prerequisites, billing isolati
   }
 });
 
-test('AddHistoricalStayModal renders clear non-occupancy and non-billing historical notices', () => {
+test('DueSplitBadges renders separate current-month and past-dues indicators', () => {
   const html = renderToStaticMarkup(
-    React.createElement(AddHistoricalStayModal, {
-      properties: [
-        { id: 10, name: 'Main Boys Hostel', recordStatus: 'ACTIVE' },
-        { id: 11, name: 'Closed Annex', recordStatus: 'ARCHIVED' },
-      ],
-      defaultPropertyId: 11,
-      onClose: () => {},
-      onSaved: () => {},
+    React.createElement(DueSplitBadges, {
+      dueBreakdown: {
+        currentMonthYm: '2027-01',
+        currentMonthLabel: 'Jan 2027',
+        currentMonthDue: 6000,
+        currentMonthStatus: 'PENDING',
+        currentMonthDueDate: '2027-01-05',
+        currentMonthInvoiceId: 10,
+        pastMonthsDue: 3000,
+        pastMonthsCount: 2,
+        pastDuesBreakdown: [
+          {
+            invoiceId: 8,
+            invoiceNumber: 'INV-8',
+            periodMonth: '2026-11',
+            periodLabel: 'Nov 2026',
+            balanceDue: 1000,
+            amount: 1000,
+            paidAmount: 0,
+            originalRentAmount: 6000,
+            status: 'OVERDUE',
+            dueDate: '2026-11-05',
+            source: 'HISTORICAL_ARREAR',
+            isHistoricalImport: true,
+            isLegacyOpeningBalance: false,
+            note: null,
+          },
+        ],
+        totalDue: 9000,
+      },
+      showTotalLine: true,
     })
   );
 
-  assert.match(html, /Add Previous Stay \(Historical Logbook\)/);
-  assert.match(html, /Closed Annex · Archived/);
-  assert.match(html, /never occupy active beds/i);
-  assert.match(html, /Imported Historical Payments/i);
+  assert.match(html, /Jan Due: ₹6,000/);
+  assert.match(html, /Past Dues: ₹3,000 \(2 mos\)/);
+  assert.match(html, /Total ₹9,000/);
 });
 
 test('GET /api/billing/invoices excludes ARCHIVED properties, HISTORICAL_IMPORT stays/payments while keeping LIVE NORMAL and OPENING_BALANCE records', async () => {

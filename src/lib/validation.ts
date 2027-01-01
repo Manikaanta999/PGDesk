@@ -195,6 +195,24 @@ export const optionalIndianPhoneSchema = z
     return digits.length === 10 || (digits.length === 12 && digits.startsWith('91'));
   }, 'Enter a valid 10-digit Indian mobile number');
 
+export const yearMonthSchema = z
+  .string()
+  .trim()
+  .regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Use YYYY-MM format (e.g., 2026-10)');
+
+export const pastDueEntrySchema = z.object({
+  periodMonth: yearMonthSchema,
+  dueAmount: z.coerce.number().int().min(1, 'Past month due must be at least ₹1').max(500000),
+  originalRentAmount: z.coerce.number().int().min(1).max(500000).optional(),
+  note: z.string().trim().max(240).optional().default(''),
+});
+
+export const currentMonthBillingSchema = z.object({
+  status: z.enum(['UNPAID', 'PARTIAL', 'PAID', 'START_NEXT_MONTH']),
+  dueAmount: z.coerce.number().int().min(0).max(500000).optional(),
+  dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD format').optional(),
+});
+
 export const createTenantSchema = z
   .object({
     name: z.string().trim().min(2, 'Full name is required').max(120),
@@ -210,19 +228,30 @@ export const createTenantSchema = z
     permanentAddress: z.string().trim().max(300).optional().default(''),
     emergencyContactName: z.string().trim().max(80).optional().default(''),
     emergencyContactPhone: optionalIndianPhoneSchema,
-    joinDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD format'),
+    joiningMonth: yearMonthSchema.optional(),
+    joinDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD format').optional(),
     monthlyRent: z.coerce.number().int().min(1000).max(200000),
     securityDeposit: z.coerce.number().int().min(0).max(500000),
     admissionType: z.enum(['NEW_JOINING', 'BOOK_MIGRATION']).optional().default('NEW_JOINING'),
     bookBillingOption: z.enum(['PAID_THIS_MONTH', 'DUE_THIS_MONTH', 'START_NEXT_MONTH']).optional(),
     pendingAmountThisMonth: z.coerce.number().int().min(0).max(500000).optional(),
     paidAmountThisMonth: z.coerce.number().int().min(0).max(500000).optional(),
+    currentMonthBilling: currentMonthBillingSchema.optional(),
+    pastDues: z.array(pastDueEntrySchema).max(60).optional().default([]),
     generateJoiningInvoice: z.boolean().default(true),
     sendWhatsappWelcome: z.boolean().default(true),
     enquiryId: z.coerce.number().int().positive().optional().nullable(),
     idempotencyKey: z.string().trim().min(8).max(120),
   })
   .superRefine((val, ctx) => {
+    if (!val.joinDate && !val.joiningMonth) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Joining month or date is required.',
+        path: ['joiningMonth'],
+      });
+    }
+    const resolvedJoinMonth = val.joiningMonth ?? val.joinDate?.slice(0, 7) ?? '';
     if (val.idNumberMasked && val.idNumberMasked.trim().length > 0) {
       const check = validateMaskedIdNumber(val.idType, val.idNumberMasked);
       if (!check.valid) {
@@ -233,21 +262,47 @@ export const createTenantSchema = z
         });
       }
     }
-    if (val.admissionType === 'BOOK_MIGRATION') {
-      if (!val.bookBillingOption) {
+    if (val.currentMonthBilling) {
+      if (
+        val.currentMonthBilling.status === 'PARTIAL' &&
+        (!val.currentMonthBilling.dueAmount || val.currentMonthBilling.dueAmount < 1)
+      ) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          message: 'Choose how to handle this student’s current month rent.',
-          path: ['bookBillingOption'],
+          message: 'Enter the remaining unpaid balance for the current month (at least ₹1).',
+          path: ['currentMonthBilling', 'dueAmount'],
         });
-      } else if (val.bookBillingOption === 'DUE_THIS_MONTH' && (!val.pendingAmountThisMonth || val.pendingAmountThisMonth < 1)) {
+      }
+      if (
+        val.currentMonthBilling.status === 'UNPAID' &&
+        val.currentMonthBilling.dueAmount !== undefined &&
+        val.currentMonthBilling.dueAmount < 1
+      ) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          message: 'Enter the pending rent due amount for this month (at least ₹1).',
-          path: ['pendingAmountThisMonth'],
+          message: 'Current month unpaid due must be at least ₹1.',
+          path: ['currentMonthBilling', 'dueAmount'],
         });
       }
     }
+    const seenMonths = new Set<string>();
+    val.pastDues.forEach((entry, idx) => {
+      if (seenMonths.has(entry.periodMonth)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Duplicate past due month ${entry.periodMonth}.`,
+          path: ['pastDues', idx, 'periodMonth'],
+        });
+      }
+      seenMonths.add(entry.periodMonth);
+      if (resolvedJoinMonth && entry.periodMonth < resolvedJoinMonth) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Past due month ${entry.periodMonth} cannot be before joining month ${resolvedJoinMonth}.`,
+          path: ['pastDues', idx, 'periodMonth'],
+        });
+      }
+    });
   });
 
 const logbookDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD format');
@@ -376,6 +431,30 @@ export const recordPaymentSchema = z.object({
   notes: z.string().trim().max(240).optional(),
   idempotencyKey: z.string().trim().min(8).max(120),
   sendWhatsappReceipt: z.boolean().default(true),
+});
+
+export const recordTenantFifoPaymentSchema = z.object({
+  invoiceId: z.coerce.number().int().positive().optional(),
+  amount: z.coerce.number().int().min(1).max(1000000),
+  method: z.enum(['CASH', 'UPI', 'BANK', 'ONLINE']),
+  reference: z.string().trim().max(120).default(''),
+  paidAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  notes: z.string().trim().max(240).optional(),
+  idempotencyKey: z.string().trim().min(8).max(120),
+  sendWhatsappReceipt: z.boolean().default(true),
+});
+
+export const createPastDueArrearSchema = z.object({
+  periodMonth: yearMonthSchema,
+  dueAmount: z.coerce.number().int().min(1, 'Due amount must be at least ₹1').max(500000),
+  originalRentAmount: z.coerce.number().int().min(1).max(500000).optional(),
+  note: z.string().trim().max(240).optional().default(''),
+});
+
+export const updatePastDueArrearSchema = z.object({
+  dueAmount: z.coerce.number().int().min(1, 'Due amount must be at least ₹1').max(500000),
+  originalRentAmount: z.coerce.number().int().min(1).max(500000).optional(),
+  note: z.string().trim().max(240).optional(),
 });
 
 export const reversePaymentSchema = z.object({
