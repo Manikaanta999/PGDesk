@@ -781,11 +781,18 @@ export function validateUpiTransactionReference(reference: string | null | undef
       error: 'UTR / UPI transaction reference may only contain letters, numbers, and hyphens.',
     };
   }
+  if (/^\d+$/.test(canonical) && canonical.length !== 12) {
+    return {
+      valid: false,
+      normalized,
+      error: 'Enter the exact 12-digit UPI UTR number.',
+    };
+  }
   if (/^(.)\1+$/.test(canonical) || KNOWN_BOGUS_UTR_PATTERNS.has(canonical)) {
     return {
       valid: false,
       normalized,
-      error: 'Enter your genuine bank/UPI UTR reference number from the payment receipt.',
+      error: 'Enter your genuine 12-digit bank/UPI UTR reference number from the payment receipt.',
     };
   }
   return { valid: true, normalized };

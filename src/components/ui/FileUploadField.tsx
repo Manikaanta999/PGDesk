@@ -35,6 +35,7 @@ export interface FileUploadFieldProps {
   cleanupOnUnmount?: boolean;
   committed?: boolean;
   onBusyChange?: (busy: boolean) => void;
+  onFileSelected?: (file: File) => void;
 }
 
 type UploadStatus = 'idle' | 'uploading' | 'confirming' | 'error';
@@ -53,6 +54,7 @@ export const FileUploadField = forwardRef<FileUploadFieldHandle, FileUploadField
       cleanupOnUnmount = true,
       committed,
       onBusyChange,
+      onFileSelected,
     },
     ref
   ) {
@@ -238,6 +240,7 @@ export const FileUploadField = forwardRef<FileUploadFieldHandle, FileUploadField
       const selected = event.currentTarget.files?.[0];
       event.currentTarget.value = '';
       if (!selected) return;
+      onFileSelected?.(selected);
       void startUpload(selected);
     };
 

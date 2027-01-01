@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { Banknote, Copy, Download, ExternalLink, Eye, Landmark, QrCode, Smartphone, X } from 'lucide-react';
+import { Banknote, CheckCircle2, Copy, Download, ExternalLink, Eye, Landmark, Loader2, QrCode, ScanText, Smartphone, X } from 'lucide-react';
 import { FileUploadField, type FileUploadFieldHandle } from '../../components/ui/FileUploadField';
 import { AccessibleModal } from '../../components/ui/AccessibleModal';
 import { AuthorizedImage } from '../../components/ui/AuthorizedImage';
@@ -10,6 +10,7 @@ import { useLanguage } from '../../context/LanguageContext';
 import { useToast } from '../../context/ToastContext';
 import { apiFetch, downloadAuthorizedFile } from '../../lib/api';
 import { validateUpiTransactionReference } from '../../lib/billing';
+import { extractUtrFromImageFile } from '../../lib/upiOcr';
 import { createClientIdempotencyKey, type DuplicateConflictInfo, parseDuplicateConflict } from '../../lib/duplicateProtection';
 import { formatDateIN, formatINR } from '../../lib/format';
 import {
@@ -41,6 +42,10 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
   const [uploadingScreenshot, setUploadingScreenshot] = useState(false);
   const [submittingUpi, setSubmittingUpi] = useState(false);
   const upiInFlightRef = useRef(false);
+  const [ocrStatus, setOcrStatus] = useState<'idle' | 'scanning' | 'detected' | 'not_found'>('idle');
+  const [ocrAutoFilled, setOcrAutoFilled] = useState(false);
+  const ocrJobIdRef = useRef(0);
+  const utrEditedManuallyRef = useRef(false);
   const [upiConflict, setUpiConflict] = useState<DuplicateConflictInfo | null>(null);
   const screenshotUploadRef = useRef<FileUploadFieldHandle | null>(null);
   const [upiIdempotencyKey, setUpiIdempotencyKey] = useState('');
@@ -86,15 +91,45 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
     setUtrRef('');
     setUpiNotes('');
     setUpiScreenshotUrl('');
+    setOcrStatus('idle');
+    setOcrAutoFilled(false);
+    ocrJobIdRef.current += 1;
+    utrEditedManuallyRef.current = false;
     setUpiConflict(null);
     setUpiIdempotencyKey(createClientIdempotencyKey(`tu-${inv.id}`));
   };
 
   const closePayModal = () => {
     if (submittingUpi) return;
+    ocrJobIdRef.current += 1;
     screenshotUploadRef.current?.cancel();
     setUpiInv(null);
     setUpiScreenshotUrl('');
+    setOcrStatus('idle');
+    setOcrAutoFilled(false);
+    utrEditedManuallyRef.current = false;
+  };
+
+  const handleScreenshotSelected = async (file: File) => {
+    const jobId = ++ocrJobIdRef.current;
+    setOcrStatus('scanning');
+    const result = await extractUtrFromImageFile(file);
+    if (ocrJobIdRef.current !== jobId) return;
+
+    if (result.utr) {
+      setOcrStatus('detected');
+      setUtrRef((prev) => {
+        if (!utrEditedManuallyRef.current || prev.length < 12) {
+          setOcrAutoFilled(true);
+          setUpiConflict(null);
+          return result.utr!;
+        }
+        return prev;
+      });
+      showToast(`12-digit UTR (${result.utr}) captured from screenshot. Please verify.`);
+    } else {
+      setOcrStatus('not_found');
+    }
   };
 
   const handleCopyUpi = (vpa?: string | null) => {
@@ -112,6 +147,10 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
     const numericAmount = Math.round(Number(upiAmount));
     if (!Number.isFinite(numericAmount) || numericAmount < 1 || numericAmount > upiInv.balanceDue) {
       showToast(`Enter an amount between ₹1 and ${formatINR(upiInv.balanceDue)}.`, 'error');
+      return;
+    }
+    if (!/^\d{12}$/.test(utrRef)) {
+      showToast('Enter the exact 12-digit UPI UTR number (numbers only).', 'error');
       return;
     }
     const utrCheck = validateUpiTransactionReference(utrRef);
@@ -856,24 +895,86 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
                 )}
 
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  After paying <span className="font-mono font-semibold">{formatINR(effectiveQrAmount)}</span>, enter your 12-digit UTR and upload the payment screenshot below. Each UTR number and screenshot can only be used once.
+                  After paying <span className="font-mono font-semibold">{formatINR(effectiveQrAmount)}</span>, upload the payment screenshot below. The 12-digit UTR will auto-fill when readable; each UTR and screenshot can only be used once.
                 </p>
               </div>
             </div>
             <div className="mt-4 space-y-3">
               <div>
-                <label className="block text-xs font-medium">12-Digit UPI / UTR Reference *</label>
+                <FileUploadField
+                  ref={screenshotUploadRef}
+                  label="Payment Screenshot *"
+                  category="PAYMENT_PROOF"
+                  value={upiScreenshotUrl || null}
+                  onFileSelected={(file) => {
+                    void handleScreenshotSelected(file);
+                  }}
+                  onChange={(url) => {
+                    setUpiConflict(null);
+                    setUpiScreenshotUrl(url || '');
+                    if (!url) {
+                      ocrJobIdRef.current += 1;
+                      setOcrStatus('idle');
+                    }
+                  }}
+                  onBusyChange={setUploadingScreenshot}
+                  disabled={submittingUpi}
+                  helperText="Required: Upload your UPI receipt screenshot. Duplicate screenshots are rejected."
+                  allowRemove
+                />
+              </div>
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="tenant-upi-utr" className="block text-xs font-medium">
+                    12-Digit UPI UTR Number *
+                  </label>
+                  <span
+                    className={`font-mono text-[11px] font-semibold tabular-nums ${
+                      utrRef.length === 12
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {utrRef.length}/12 digits
+                  </span>
+                </div>
                 <input
+                  id="tenant-upi-utr"
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="off"
                   required
-                  minLength={6}
+                  minLength={12}
+                  maxLength={12}
+                  pattern="[0-9]{12}"
                   value={utrRef}
                   onChange={(e) => {
+                    utrEditedManuallyRef.current = true;
+                    setOcrAutoFilled(false);
                     setUpiConflict(null);
-                    setUtrRef(e.target.value);
+                    setUtrRef(e.target.value.replace(/\D/g, '').slice(0, 12));
                   }}
-                  placeholder="e.g., 631198442019"
-                  className={`${inputClass} font-mono text-base md:text-sm`}
+                  placeholder="Enter 12-digit UTR (e.g., 631198442019)"
+                  className={`${inputClass} font-mono tracking-wider text-base md:text-sm`}
                 />
+                {ocrStatus === 'scanning' && (
+                  <p className="mt-1 flex items-center gap-1.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                    <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                    <span>Reading 12-digit UTR from screenshot...</span>
+                  </p>
+                )}
+                {ocrStatus === 'detected' && ocrAutoFilled && (
+                  <p className="mt-1 flex items-center gap-1.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                    <CheckCircle2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>Auto-captured from screenshot — verify the 12 digits match your receipt.</span>
+                  </p>
+                )}
+                {ocrStatus === 'not_found' && (
+                  <p className="mt-1 flex items-center gap-1.5 text-[11px] text-amber-700 dark:text-amber-300">
+                    <ScanText className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>Could not auto-read UTR from screenshot — please type the 12-digit UTR manually.</span>
+                  </p>
+                )}
               </div>
               <div>
                 <label className="block text-xs font-medium">Notes (Optional)</label>
@@ -882,23 +983,6 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
                   onChange={(e) => setUpiNotes(e.target.value)}
                   placeholder="e.g., Paid from PhonePe"
                   className={inputClass}
-                />
-              </div>
-              <div>
-                <FileUploadField
-                  ref={screenshotUploadRef}
-                  label="Payment Screenshot *"
-                  category="PAYMENT_PROOF"
-                  value={upiScreenshotUrl || null}
-                  onChange={(url) => {
-                    setUpiConflict(null);
-                    setUpiScreenshotUrl(url || '');
-                    if (url) showToast('Payment screenshot uploaded');
-                  }}
-                  onBusyChange={setUploadingScreenshot}
-                  disabled={submittingUpi}
-                  helperText="Required: Upload your UPI payment receipt screenshot. Duplicate screenshots or reused UTRs are rejected."
-                  allowRemove
                 />
               </div>
             </div>

@@ -538,3 +538,23 @@ test('updateTenantProfileSchema validates profile updates and masked Aadhaar whe
   assert.equal(badPhone.success, false);
 });
 
+test('tenantUpiSubmissionSchema requires exact 12 digits when UTR reference is numeric', () => {
+  const valid = tenantUpiSubmissionSchema.safeParse({
+    invoiceId: 1,
+    amount: 5000,
+    reference: '631198442019',
+    idempotencyKey: 'tenant-utr-12digit-ok',
+  });
+  assert.equal(valid.success, true);
+
+  for (const shortOrLong of ['123456', '12345678901', '1234567890123', '000000000000']) {
+    const res = tenantUpiSubmissionSchema.safeParse({
+      invoiceId: 1,
+      amount: 5000,
+      reference: shortOrLong,
+      idempotencyKey: `tenant-utr-${shortOrLong}`,
+    });
+    assert.equal(res.success, false, `Expected ${shortOrLong} to fail validation`);
+  }
+});
+
