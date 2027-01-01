@@ -343,32 +343,66 @@ export function createPlatformDirectoryHostelsRouter(deps: PlatformDirectoryHost
             .slice(0, 6)
         : [];
 
+      const ALLOWED_GENDERS = ['BOYS', 'GIRLS', 'COED'] as const;
+      type AllowedGender = (typeof ALLOWED_GENDERS)[number];
+      const rawGenderParam =
+        typeof req.query.gender === 'string'
+          ? req.query.gender
+          : typeof req.query.genderType === 'string'
+            ? req.query.genderType
+            : '';
+      const parsedGenderTokens = rawGenderParam
+        .split(',')
+        .map((token) => token.trim().toUpperCase())
+        .filter((token) => token.length > 0 && token !== 'ALL');
+
+      const invalidGenders = parsedGenderTokens.filter(
+        (token) => !(ALLOWED_GENDERS as readonly string[]).includes(token)
+      );
+      if (invalidGenders.length > 0) {
+        return res.status(400).json({
+          error: `Invalid gender filter. Allowed values: ${ALLOWED_GENDERS.join(', ')}.`,
+        });
+      }
+
+      const validGenders = Array.from(new Set(parsedGenderTokens)) as AllowedGender[];
+      const genderWhere =
+        validGenders.length === 1
+          ? eq(schema.properties.genderType, validGenders[0]!)
+          : validGenders.length > 1
+            ? inArray(schema.properties.genderType, validGenders)
+            : undefined;
+
       const baseWhere = and(
         eq(schema.properties.listingOrigin, 'ADMIN_CURATED'),
         isNull(schema.properties.deletedAt),
         ne(schema.organizations.slug, PLATFORM_ORG_SLUG)
       );
 
-      const searchWhere =
-        searchTokens.length > 0
-          ? and(
-              baseWhere,
-              ...searchTokens.map((token) => {
-                const pattern = `%${token}%`;
-                return or(
-                  ilike(schema.properties.name, pattern),
-                  ilike(schema.properties.locality, pattern),
-                  ilike(schema.properties.city, pattern),
-                  ilike(schema.properties.address, pattern),
-                  ilike(schema.properties.slug, pattern),
-                  ilike(schema.properties.genderType, pattern),
-                  ilike(schema.properties.ownerClaimStatus, pattern),
-                  ilike(schema.properties.description, pattern),
-                  sql`${schema.properties.nearbyLandmarks}::text ILIKE ${pattern}`
-                );
-              })
-            )
-          : baseWhere;
+      const filterClauses = [baseWhere];
+      if (genderWhere) {
+        filterClauses.push(genderWhere);
+      }
+      if (searchTokens.length > 0) {
+        for (const token of searchTokens) {
+          const pattern = `%${token}%`;
+          filterClauses.push(
+            or(
+              ilike(schema.properties.name, pattern),
+              ilike(schema.properties.locality, pattern),
+              ilike(schema.properties.city, pattern),
+              ilike(schema.properties.address, pattern),
+              ilike(schema.properties.slug, pattern),
+              sql`${schema.properties.genderType}::text ILIKE ${pattern}`,
+              ilike(schema.properties.ownerClaimStatus, pattern),
+              ilike(schema.properties.description, pattern),
+              sql`${schema.properties.nearbyLandmarks}::text ILIKE ${pattern}`
+            )!
+          );
+        }
+      }
+
+      const searchWhere = filterClauses.length === 1 ? baseWhere : and(...filterClauses);
 
       const [curatedRows, totalCountRows, claimRows] = await Promise.all([
         database

@@ -18,10 +18,13 @@ export const createPool = () => {
       ...getDatabasePoolConfig(),
       max: 10,
       connectionTimeoutMillis: 15000,
-    });
-
-    global._postgresPool.on('connect', (client) => {
-      void client.query("SET TIME ZONE 'UTC'");
+      // Initialize UTC session timezone sequentially before pg-pool releases a new client
+      // to callers, preventing overlapping client.query() execution (pg@9 DeprecationWarning).
+      verify: (client, done) => {
+        client.query("SET TIME ZONE 'UTC'", (err) => {
+          done(err);
+        });
+      },
     });
 
     global._postgresPool.on('error', (err: unknown) => {

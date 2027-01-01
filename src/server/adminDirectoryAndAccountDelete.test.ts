@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import type { Server } from 'node:http';
 import { test } from 'node:test';
 import express from 'express';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { hashPassword } from '../lib/security.ts';
 import {
   adminCreateDirectoryHostelSchema,
@@ -695,6 +696,151 @@ test('Admin directory media endpoints scope uploads to hostel organizationId whi
       body: JSON.stringify({ photos: ['/src/assets/images/hero_pg_coliving_1794584162558.jpg'] }),
     });
     assert.equal(lockedMediaPatch.status, 409);
+  } finally {
+    await closeServer(server);
+  }
+});
+
+test('GET /api/platform/directory-hostels compiles enum filters and ::text ILIKE without 42883 or unawaited pool.on(connect) queries', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const dbIndexSource = fs.readFileSync(path.resolve(process.cwd(), 'src/db/index.ts'), 'utf8');
+  assert.doesNotMatch(
+    dbIndexSource,
+    /\.on\(\s*['"]connect['"][\s\S]*?client\.query\(/,
+    'Pool must not fire overlapping client.query() inside synchronous connect listener'
+  );
+  assert.match(dbIndexSource, /verify:\s*\(client,\s*done\)\s*=>/, 'Pool must initialize session timezone sequentially in verify hook');
+
+  const pgDialect = new PgDialect();
+  const capturedWhereSql: Array<{ sql: string; params: unknown[] }> = [];
+
+  const sampleRow = {
+    property: {
+      id: 91,
+      organizationId: 301,
+      name: 'Vignan Boys Hostel',
+      slug: 'vignan-boys-hostel',
+      address: 'Vadlamudi Main Rd',
+      locality: 'Vadlamudi',
+      city: 'Guntur',
+      genderType: 'BOYS',
+      nearbyLandmarks: ['Vignan University'],
+      amenities: ['WiFi'],
+      photos: [],
+      description: 'Boys PG near Vignan',
+      roomPricingSummary: [],
+      latitude: 16.23,
+      longitude: 80.55,
+      contactPhone: '',
+      isPublic: true,
+      listingOrigin: 'ADMIN_CURATED',
+      ownerClaimStatus: 'UNCLAIMED',
+      ownerConfiguredAt: null,
+      createdAt: new Date('2027-01-01T00:00:00Z'),
+    },
+    organizationName: 'Vignan Curated Org',
+    accountTier: 'LISTING_ONLY',
+    subscriptionStatus: 'ACTIVE',
+  };
+
+  const makeSelectChain = (captureWhere = false) => {
+    const chain: any = {
+      from: (tbl: unknown) => {
+        chain._tbl = tbl;
+        return chain;
+      },
+      innerJoin: () => chain,
+      where: (expr: any) => {
+        if (captureWhere && expr && chain._tbl === schema.properties) {
+          capturedWhereSql.push(pgDialect.sqlToQuery(expr));
+        }
+        return chain;
+      },
+      orderBy: () => chain,
+      limit: async () => {
+        if (chain._tbl === schema.properties) return [sampleRow];
+        return [];
+      },
+      then: (resolve: (val: any) => void, reject: (err: any) => void) => {
+        const rows = chain._selectCount ? [{ total: 1 }] : chain._tbl === schema.properties ? [sampleRow] : [];
+        return Promise.resolve(rows).then(resolve, reject);
+      },
+    };
+    return chain;
+  };
+
+  const fakeDb = {
+    select: (fields: any) => {
+      const hasCount = Boolean(fields && 'total' in fields);
+      const chain = makeSelectChain(!hasCount);
+      chain._selectCount = hasCount;
+      return chain;
+    },
+  } as unknown as typeof import('../db/index.ts').db;
+
+  const app = express();
+  app.use((req, _res, next) => {
+    (req as AuthRequest).user = {
+      id: 1,
+      organizationId: 1,
+      name: 'Platform Admin',
+      email: 'admin@pgmantra.in',
+      phone: null,
+      role: 'ADMIN',
+      assignedPropertyIds: [],
+    };
+    next();
+  });
+  app.use('/api/platform/directory-hostels', createPlatformDirectoryHostelsRouter({ database: fakeDb }));
+
+  const { server, baseUrl } = await startServer(app);
+  try {
+    // 1. No params
+    capturedWhereSql.length = 0;
+    const noParams = await fetch(`${baseUrl}/api/platform/directory-hostels/`);
+    assert.equal(noParams.status, 200);
+    const noParamsBody = (await noParams.json()) as { hostels: Array<{ name: string }> };
+    assert.equal(noParamsBody.hostels.length, 1);
+    assert.doesNotMatch(capturedWhereSql[0]?.sql || '', /ilike|~~\*/i);
+
+    // 2. Valid gender filters (single + comma-separated)
+    capturedWhereSql.length = 0;
+    const boysRes = await fetch(`${baseUrl}/api/platform/directory-hostels/?gender=boys`);
+    assert.equal(boysRes.status, 200);
+    assert.match(capturedWhereSql[0]?.sql || '', /"properties"\."gender_type"\s*=/);
+    assert.ok(capturedWhereSql[0]?.params.includes('BOYS'));
+    assert.doesNotMatch(capturedWhereSql[0]?.sql || '', /"properties"\."gender_type"\s+ilike/i);
+
+    capturedWhereSql.length = 0;
+    const multiGenderRes = await fetch(`${baseUrl}/api/platform/directory-hostels/?gender=GIRLS,COED`);
+    assert.equal(multiGenderRes.status, 200);
+    assert.match(capturedWhereSql[0]?.sql || '', /"properties"\."gender_type"\s+in/i);
+
+    // 3. Empty & ALL gender filters skip cleanly without querying invalid enum
+    capturedWhereSql.length = 0;
+    const emptyGenderRes = await fetch(`${baseUrl}/api/platform/directory-hostels/?gender=`);
+    assert.equal(emptyGenderRes.status, 200);
+    assert.doesNotMatch(capturedWhereSql[0]?.sql || '', /"properties"\."gender_type"/);
+
+    capturedWhereSql.length = 0;
+    const allGenderRes = await fetch(`${baseUrl}/api/platform/directory-hostels/?gender=ALL`);
+    assert.equal(allGenderRes.status, 200);
+    assert.doesNotMatch(capturedWhereSql[0]?.sql || '', /"properties"\."gender_type"/);
+
+    // 4. Invalid gender filter returns 400 and never queries DB
+    capturedWhereSql.length = 0;
+    const invalidGenderRes = await fetch(`${baseUrl}/api/platform/directory-hostels/?gender=INVALID_VALUE`);
+    assert.equal(invalidGenderRes.status, 400);
+    assert.equal(capturedWhereSql.length, 0);
+
+    // 5. Search query casts gender_type enum column explicitly to ::text before ILIKE
+    capturedWhereSql.length = 0;
+    const searchRes = await fetch(`${baseUrl}/api/platform/directory-hostels/?q=boys%20vadlamudi`);
+    assert.equal(searchRes.status, 200);
+    const searchSql = capturedWhereSql[0]?.sql || '';
+    assert.match(searchSql, /"properties"\."gender_type"::text\s+ILIKE/i);
+    assert.doesNotMatch(searchSql, /"properties"\."gender_type"\s+ilike/i);
   } finally {
     await closeServer(server);
   }
