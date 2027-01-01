@@ -12,12 +12,14 @@ import {
   Pencil,
   Plus,
   Search,
+  Shield,
   User,
   UserPlus,
   Wrench,
   X,
 } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
+import { formatManagementPurposeLabel, type ManagementPurpose } from '../../lib/bulkRoomWizard';
 import {
   buildBedTileAriaLabel,
   formatCompactBedCode,
@@ -54,6 +56,9 @@ export interface BedMapRoomItem {
   id: number;
   roomNumber: string;
   roomType: 'SINGLE' | 'DOUBLE' | 'TRIPLE' | 'DORM';
+  roomCategory?: 'RENTABLE' | 'MANAGEMENT';
+  managementPurpose?: ManagementPurpose | null;
+  managementNote?: string | null;
   isAc: boolean;
   attachedBath: boolean;
   rentPerBed: number;
@@ -76,6 +81,8 @@ export interface CompactPropertySwitcherItem {
   automationEnabled?: boolean;
   stats: {
     totalRooms: number;
+    rentableRooms?: number;
+    managementRoomsCount?: number;
     totalBeds: number;
     occupiedBeds: number;
     vacantBeds: number;
@@ -93,8 +100,10 @@ interface VisualBedMapSectionProps {
   onOpenEditHostel: () => void;
   onOpenAddFloor: () => void;
   onOpenAddRoom: (preferredFloorId?: number) => void;
+  onOpenBulkAddRooms?: () => void;
   onOpenEditRoom: (room: BedMapRoomItem) => void;
   onOpenRoomCapacity: (room: BedMapRoomItem) => void;
+  onOpenConvertRoomType?: (room: BedMapRoomItem) => void;
   onSelectBed: (bed: BedMapBedItem, room: BedMapRoomItem) => void;
 }
 
@@ -137,8 +146,10 @@ export function VisualBedMapSection({
   onOpenEditHostel,
   onOpenAddFloor,
   onOpenAddRoom,
+  onOpenBulkAddRooms,
   onOpenEditRoom,
   onOpenRoomCapacity,
+  onOpenConvertRoomType,
   onSelectBed,
 }: VisualBedMapSectionProps) {
   const { language } = useLanguage();
@@ -218,18 +229,29 @@ export function VisualBedMapSection({
     return () => window.removeEventListener('resize', updateFilterScrollCue);
   }, [updateFilterScrollCue, floors, language]);
 
+  const safeFloors: readonly BedMapFloorItem[] = Array.isArray(floors) ? floors : [];
+
   const liveCounts = useMemo(() => {
     let totalRooms = 0;
+    let rentableRooms = 0;
+    let managementRooms = 0;
     let totalBeds = 0;
     let vacant = 0;
     let occupied = 0;
     let reserved = 0;
     let maintenance = 0;
 
-    for (const f of floors) {
-      totalRooms += f.rooms.length;
-      for (const r of f.rooms) {
-        for (const b of r.beds) {
+    for (const f of safeFloors) {
+      const fRooms: readonly BedMapRoomItem[] = Array.isArray(f.rooms) ? f.rooms : [];
+      totalRooms += fRooms.length;
+      for (const r of fRooms) {
+        if (r.roomCategory === 'MANAGEMENT') {
+          managementRooms += 1;
+          continue;
+        }
+        rentableRooms += 1;
+        const rBeds: readonly BedMapBedItem[] = Array.isArray(r.beds) ? r.beds : [];
+        for (const b of rBeds) {
           totalBeds += 1;
           if (b.status === 'VACANT') vacant += 1;
           else if (b.status === 'OCCUPIED') occupied += 1;
@@ -239,26 +261,58 @@ export function VisualBedMapSection({
       }
     }
 
-    return { totalRooms, totalBeds, vacant, occupied, reserved, maintenance };
-  }, [floors]);
+    return {
+      totalRooms,
+      rentableRooms,
+      managementRooms,
+      totalBeds,
+      vacant,
+      occupied,
+      reserved,
+      maintenance,
+    };
+  }, [safeFloors]);
 
   const hasSearchQuery = searchQuery.trim().length > 0;
 
   // When searching by room # or student name, search across ALL floors so owners don't miss Room 304 while viewing 1st floor
   const visibleFloors = useMemo(() => {
-    if (hasSearchQuery || selectedFloorId === 'ALL') return floors;
-    const match = floors.find((f) => f.id === selectedFloorId);
-    return match ? [match] : floors;
-  }, [floors, selectedFloorId, hasSearchQuery]);
+    if (hasSearchQuery || selectedFloorId === 'ALL') return safeFloors;
+    const match = safeFloors.find((f) => f.id === selectedFloorId);
+    return match ? [match] : safeFloors;
+  }, [safeFloors, selectedFloorId, hasSearchQuery]);
 
   const visibleRoomsWithMatchingBeds = useMemo(() => {
     return visibleFloors.map((floor) => {
-      const items = floor.rooms
+      const floorRooms: readonly BedMapRoomItem[] = Array.isArray(floor.rooms) ? floor.rooms : [];
+      const items = floorRooms
         .map((room) => {
+          if (room.roomCategory === 'MANAGEMENT') {
+            if (statusFilter !== 'ALL') return null;
+            if (hasSearchQuery) {
+              const q = searchQuery.trim().toLowerCase();
+              const noteMatch = (room.managementNote || '').toLowerCase().includes(q);
+              const purposeMatch = formatManagementPurposeLabel(room.managementPurpose)
+                .toLowerCase()
+                .includes(q);
+              const roomMatch =
+                room.roomNumber.toLowerCase().includes(q) ||
+                `room ${room.roomNumber}`.toLowerCase().includes(q) ||
+                'management'.includes(q);
+              if (!roomMatch && !noteMatch && !purposeMatch) return null;
+            }
+            return {
+              room,
+              filteredBeds: [] as BedMapBedItem[],
+              matchedBedIds: new Set<number>(),
+            };
+          }
+
+          const roomBeds: readonly BedMapBedItem[] = Array.isArray(room.beds) ? room.beds : [];
           const statusMatchedBeds =
             statusFilter === 'ALL'
-              ? room.beds
-              : room.beds.filter((b) => b.status === statusFilter);
+              ? roomBeds
+              : roomBeds.filter((b) => b.status === statusFilter);
 
           if (!hasSearchQuery) {
             return {
@@ -415,6 +469,20 @@ export function VisualBedMapSection({
                   <BedDouble className="h-4 w-4 text-[#065F46] dark:text-emerald-400" aria-hidden="true" />
                   <span>{copy.addRoom}</span>
                 </button>
+                {onOpenBulkAddRooms && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMobileAddMenuOpen(false);
+                      onOpenBulkAddRooms();
+                    }}
+                    className="flex min-h-[44px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-semibold text-emerald-800 hover:bg-emerald-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:text-emerald-300 dark:hover:bg-emerald-950/50"
+                  >
+                    <Layers className="h-4 w-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                    <span>{copy.bulkAddRooms}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   role="menuitem"
@@ -468,11 +536,21 @@ export function VisualBedMapSection({
             <button
               type="button"
               onClick={() => onOpenAddRoom(preferredFloorForAdd)}
-              className="pg-btn-primary min-h-[38px] gap-1.5 px-3.5 py-1.5 text-xs"
+              className="pg-btn-secondary min-h-[38px] gap-1.5 px-3 py-1.5 text-xs"
             >
               <BedDouble className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{copy.addRoom}</span>
             </button>
+            {onOpenBulkAddRooms && (
+              <button
+                type="button"
+                onClick={onOpenBulkAddRooms}
+                className="pg-btn-primary min-h-[38px] gap-1.5 px-3.5 py-1.5 text-xs"
+              >
+                <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{copy.bulkAddRooms}</span>
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -550,6 +628,11 @@ export function VisualBedMapSection({
           <p className="truncate text-[11px] font-semibold text-slate-600 dark:text-slate-300">
             {copy.rooms}
           </p>
+          {liveCounts.managementRooms > 0 && (
+            <p className="truncate text-[10px] font-medium text-indigo-700 dark:text-indigo-300">
+              {liveCounts.rentableRooms} Rent · {liveCounts.managementRooms} {copy.managementShort}
+            </p>
+          )}
         </div>
         <div className="rounded-xl border border-slate-200 bg-slate-50 px-2 py-2 text-center dark:border-slate-800 dark:bg-[#050A14]">
           <p className="font-mono text-base font-bold tabular-nums text-slate-950 dark:text-white">
@@ -615,11 +698,13 @@ export function VisualBedMapSection({
 
         {/* Horizontal Floor Tabs */}
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-          {floors.map((floor) => {
-            const emptyOnFloor = floor.rooms.reduce(
-              (s, r) => s + r.beds.filter((b) => b.status === 'VACANT').length,
-              0
-            );
+          {safeFloors.map((floor) => {
+            const fRooms: readonly BedMapRoomItem[] = Array.isArray(floor.rooms) ? floor.rooms : [];
+            const emptyOnFloor = fRooms.reduce((s, r) => {
+              if (r.roomCategory === 'MANAGEMENT') return s;
+              const rBeds: readonly BedMapBedItem[] = Array.isArray(r.beds) ? r.beds : [];
+              return s + rBeds.filter((b) => b.status === 'VACANT').length;
+            }, 0);
             const isSelected = !hasSearchQuery && selectedFloorId === floor.id;
             return (
               <button
@@ -776,19 +861,27 @@ export function VisualBedMapSection({
                 ) : (
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
                     {items.map(({ room, filteredBeds, matchedBedIds }) => {
-                      const freeCount = room.beds.filter((b) => b.status === 'VACANT').length;
+                      const isManagement = room.roomCategory === 'MANAGEMENT';
+                      const safeBeds: readonly BedMapBedItem[] = Array.isArray(room.beds) ? room.beds : [];
+                      const freeCount = isManagement
+                        ? 0
+                        : safeBeds.filter((b) => b.status === 'VACANT').length;
                       const menuOpen = openRoomMenuId === room.id;
                       const gridColsClass =
-                        room.beds.length <= 2
+                        safeBeds.length <= 2
                           ? 'grid-cols-2'
-                          : room.beds.length === 4
+                          : safeBeds.length === 4
                             ? 'grid-cols-2 sm:grid-cols-2'
                             : 'grid-cols-3';
 
                       return (
                         <article
                           key={room.id}
-                          className="relative rounded-2xl border border-slate-200 bg-white p-3 transition-colors dark:border-slate-800 dark:bg-[#0B1220]"
+                          className={`relative rounded-2xl border p-3 transition-colors ${
+                            isManagement
+                              ? 'border-indigo-300/75 bg-indigo-50/45 dark:border-indigo-500/35 dark:bg-indigo-950/20'
+                              : 'border-slate-200 bg-white dark:border-slate-800 dark:bg-[#0B1220]'
+                          }`}
                         >
                           {/* Compact 1-Row Room Header with WCAG AA Contrast */}
                           <div className="flex items-center justify-between gap-1.5 pb-2.5">
@@ -797,12 +890,16 @@ export function VisualBedMapSection({
                                 <span className="font-mono text-[13px] font-bold text-slate-950 whitespace-nowrap dark:text-white">
                                   Room {room.roomNumber}
                                 </span>
-                                <span className="font-mono text-[11px] font-semibold text-slate-700 whitespace-nowrap dark:text-slate-200">
-                                  · {formatCompactRupee(room.rentPerBed)}
-                                </span>
+                                {!isManagement && (
+                                  <span className="font-mono text-[11px] font-semibold text-slate-700 whitespace-nowrap dark:text-slate-200">
+                                    · {formatCompactRupee(room.rentPerBed)}
+                                  </span>
+                                )}
                               </div>
                               <p className="truncate text-[11px] font-medium text-slate-600 dark:text-slate-300">
-                                {room.roomType} · {room.isAc ? 'AC' : 'Non-AC'}
+                                {isManagement
+                                  ? formatManagementPurposeLabel(room.managementPurpose)
+                                  : `${room.roomType} · ${room.isAc ? 'AC' : 'Non-AC'}`}
                               </p>
                             </div>
 
@@ -810,15 +907,22 @@ export function VisualBedMapSection({
                               className="relative flex shrink-0 items-center gap-1"
                               ref={menuOpen ? roomMenuWrapRef : undefined}
                             >
-                              <span
-                                className={`rounded-full px-2 py-0.5 font-mono text-[11px] font-bold tabular-nums ${
-                                  freeCount > 0
-                                    ? 'bg-emerald-500/20 text-emerald-900 dark:text-emerald-200'
-                                    : 'bg-slate-200 text-slate-800 dark:bg-white/15 dark:text-slate-100'
-                                }`}
-                              >
-                                {freeCount} {copy.free}
-                              </span>
+                              {isManagement ? (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-indigo-500/15 px-2 py-0.5 text-[11px] font-bold text-indigo-800 dark:text-indigo-200">
+                                  <Shield className="h-3 w-3" aria-hidden="true" />
+                                  {copy.managementShort}
+                                </span>
+                              ) : (
+                                <span
+                                  className={`rounded-full px-2 py-0.5 font-mono text-[11px] font-bold tabular-nums ${
+                                    freeCount > 0
+                                      ? 'bg-emerald-500/20 text-emerald-900 dark:text-emerald-200'
+                                      : 'bg-slate-200 text-slate-800 dark:bg-white/15 dark:text-slate-100'
+                                  }`}
+                                >
+                                  {freeCount} {copy.free}
+                                </span>
+                              )}
 
                               <button
                                 type="button"
@@ -833,7 +937,7 @@ export function VisualBedMapSection({
                               {menuOpen && (
                                 <div
                                   role="menu"
-                                  className="pg-modal-panel absolute top-11 right-0 z-30 w-44 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700/80 dark:bg-[#0B1220]"
+                                  className="pg-modal-panel absolute top-11 right-0 z-30 w-52 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700/80 dark:bg-[#0B1220]"
                                 >
                                   <button
                                     type="button"
@@ -845,27 +949,72 @@ export function VisualBedMapSection({
                                     className="flex min-h-[44px] w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-slate-800 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:text-slate-100 dark:hover:bg-white/10"
                                   >
                                     <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                                    <span>{copy.editRoom} ({formatINR(room.rentPerBed)})</span>
+                                    <span>
+                                      {isManagement
+                                        ? copy.editRoom
+                                        : `${copy.editRoom} (${formatINR(room.rentPerBed)})`}
+                                    </span>
                                   </button>
-                                  <button
-                                    type="button"
-                                    role="menuitem"
-                                    onClick={() => {
-                                      setOpenRoomMenuId(null);
-                                      onOpenRoomCapacity(room);
-                                    }}
-                                    className="flex min-h-[44px] w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-slate-800 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:text-slate-100 dark:hover:bg-white/10"
-                                  >
-                                    <Layers className="h-3.5 w-3.5" aria-hidden="true" />
-                                    <span>{copy.setCapacity} ({room.capacity})</span>
-                                  </button>
+                                  {!isManagement && (
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      onClick={() => {
+                                        setOpenRoomMenuId(null);
+                                        onOpenRoomCapacity(room);
+                                      }}
+                                      className="flex min-h-[44px] w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-slate-800 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:text-slate-100 dark:hover:bg-white/10"
+                                    >
+                                      <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+                                      <span>{copy.setCapacity} ({room.capacity})</span>
+                                    </button>
+                                  )}
+                                  {onOpenConvertRoomType && (
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      onClick={() => {
+                                        setOpenRoomMenuId(null);
+                                        onOpenConvertRoomType(room);
+                                      }}
+                                      className="flex min-h-[44px] w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-indigo-700 hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:text-indigo-300 dark:hover:bg-indigo-950/50"
+                                    >
+                                      <Shield className="h-3.5 w-3.5" aria-hidden="true" />
+                                      <span>
+                                        {isManagement
+                                          ? copy.convertToRentable
+                                          : copy.markAsManagement}
+                                      </span>
+                                    </button>
+                                  )}
                                 </div>
                               )}
                             </div>
                           </div>
 
-                          {/* Compact Square Blocks View vs Detailed List View */}
-                          {viewMode === 'grid' ? (
+                          {/* Management Room Non-Billable Placeholder OR Bed Blocks / List */}
+                          {isManagement ? (
+                            <div className="flex min-h-[88px] flex-col justify-between rounded-xl border border-indigo-300/60 bg-white/80 p-3 dark:border-indigo-500/30 dark:bg-slate-900/65">
+                              <div className="flex items-start gap-2">
+                                <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
+                                  <Shield className="h-4 w-4" aria-hidden="true" />
+                                </span>
+                                <div className="min-w-0">
+                                  <p className="truncate text-xs font-bold text-indigo-950 dark:text-indigo-100">
+                                    {copy.managementBadge} · {formatManagementPurposeLabel(room.managementPurpose)}
+                                  </p>
+                                  {room.managementNote && (
+                                    <p className="mt-0.5 truncate text-[11px] font-medium text-slate-700 dark:text-slate-300">
+                                      {room.managementNote}
+                                    </p>
+                                  )}
+                                </div>
+                              </div>
+                              <p className="mt-2 text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                                {copy.nonBillableHint}
+                              </p>
+                            </div>
+                          ) : viewMode === 'grid' ? (
                             <div className={`grid ${gridColsClass} gap-1.5`}>
                               {filteredBeds.map((bed, idx) => {
                                 const st = TILE_STYLES[bed.status];

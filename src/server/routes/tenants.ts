@@ -736,6 +736,21 @@ export function createAdmitTenantHandler(deps: HistoricalStayHandlersDeps = {}) 
       if (!bed) {
         throw new AdmissionHttpError(404, 'Selected bed not found in this property');
       }
+      const [bedRoom] = await tx
+        .select({
+          id: schema.rooms.id,
+          roomCategory: schema.rooms.roomCategory,
+          roomNumber: schema.rooms.roomNumber,
+        })
+        .from(schema.rooms)
+        .where(and(eq(schema.rooms.id, bed.roomId), eq(schema.rooms.organizationId, user.organizationId)))
+        .limit(1);
+      if (bedRoom?.roomCategory === 'MANAGEMENT') {
+        throw new AdmissionHttpError(
+          400,
+          `Room ${bedRoom.roomNumber} is a non-billable Management room and cannot be assigned to students.`
+        );
+      }
       if (bed.status === 'OCCUPIED' || bed.status === 'MAINTENANCE') {
         throw new AdmissionHttpError(
           409,
@@ -2605,6 +2620,21 @@ tenantsRouter.post('/:id/transfer', requireAuth, requireRole('OWNER', 'MANAGER')
       }
       if (target.propertyId !== targetBed.propertyId || target.status !== 'VACANT') {
         throw new AdmissionHttpError(409, 'The target bed is no longer available.');
+      }
+      const [targetRoom] = await tx
+        .select({
+          id: schema.rooms.id,
+          roomCategory: schema.rooms.roomCategory,
+          roomNumber: schema.rooms.roomNumber,
+        })
+        .from(schema.rooms)
+        .where(and(eq(schema.rooms.id, target.roomId), eq(schema.rooms.organizationId, user.organizationId)))
+        .limit(1);
+      if (targetRoom?.roomCategory === 'MANAGEMENT') {
+        throw new AdmissionHttpError(
+          400,
+          `Room ${targetRoom.roomNumber} is a non-billable Management room and cannot accept student transfers.`
+        );
       }
 
       const [existingOccupant] = await tx

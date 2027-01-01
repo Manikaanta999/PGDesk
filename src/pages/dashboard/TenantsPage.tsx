@@ -466,6 +466,7 @@ export function TenantsPage() {
         rooms: Array<{
           roomNumber: string;
           roomType: string;
+          roomCategory?: 'RENTABLE' | 'MANAGEMENT';
           rentPerBed: number;
           beds: Array<{
             id: number;
@@ -482,9 +483,10 @@ export function TenantsPage() {
       .then((res) => {
         setBedMapLoading(false);
         const opts: BedOption[] = [];
-        for (const f of res.floors) {
-          for (const r of f.rooms) {
-            for (const b of r.beds) {
+        for (const f of res.floors ?? []) {
+          for (const r of f.rooms ?? []) {
+            if (r.roomCategory === 'MANAGEMENT') continue;
+            for (const b of r.beds ?? []) {
               opts.push({
                 id: b.id,
                 bedLabel: b.bedLabel,

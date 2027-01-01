@@ -22,16 +22,19 @@ import {
   Phone,
   Plus,
   RotateCcw,
+  Shield,
   Trash2,
   UserPlus,
   Wrench,
   X,
 } from 'lucide-react';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
+import { BulkRoomSetupModal } from '../../components/properties/BulkRoomSetupModal';
 import { ExactLocationPinField } from '../../components/properties/ExactLocationPinField';
 import { HostelAmenitiesRulesEditor } from '../../components/properties/HostelAmenitiesRulesEditor';
 import { HostelMediaEditor } from '../../components/properties/HostelMediaEditor';
 import { VisualBedMapSection } from '../../components/properties/VisualBedMapSection';
+import { MANAGEMENT_PURPOSES, type ManagementPurpose } from '../../lib/bulkRoomWizard';
 import { AccessibleModal } from '../../components/ui/AccessibleModal';
 import { DuplicateConflictBanner } from '../../components/ui/DuplicateConflictBanner';
 import {
@@ -133,6 +136,8 @@ interface PropertyItem {
   automationEnabled: boolean;
   stats: {
     totalRooms: number;
+    rentableRooms?: number;
+    managementRoomsCount?: number;
     totalBeds: number;
     occupiedBeds: number;
     vacantBeds: number;
@@ -165,6 +170,9 @@ interface BedMapRoom {
   id: number;
   roomNumber: string;
   roomType: 'SINGLE' | 'DOUBLE' | 'TRIPLE' | 'DORM';
+  roomCategory?: 'RENTABLE' | 'MANAGEMENT';
+  managementPurpose?: ManagementPurpose | null;
+  managementNote?: string | null;
   isAc: boolean;
   attachedBath: boolean;
   rentPerBed: number;
@@ -287,26 +295,40 @@ export function PropertiesPage() {
   const [floorForm, setFloorForm] = useState({ name: '', floorNumber: 1 });
 
   const [showAddRoom, setShowAddRoom] = useState(false);
+  const [showBulkAddModal, setShowBulkAddModal] = useState(false);
   const [roomForm, setRoomForm] = useState({
     floorId: 0,
     roomNumber: '',
     roomType: 'DOUBLE' as 'SINGLE' | 'DOUBLE' | 'TRIPLE' | 'DORM',
+    roomCategory: 'RENTABLE' as 'RENTABLE' | 'MANAGEMENT',
+    managementPurpose: 'OWNER_STAY' as ManagementPurpose,
+    managementNote: '',
     isAc: true,
     attachedBath: true,
     rentPerBed: 6000,
     bedCount: 2,
   });
 
-  // Edit existing room attributes (AC/Non-AC, room number, rent, sharing type)
+  // Edit existing room attributes (AC/Non-AC, room number, rent, sharing type, or management purpose)
   const [editingRoom, setEditingRoom] = useState<BedMapRoom | null>(null);
   const [editRoomForm, setEditRoomForm] = useState({
     roomNumber: '',
     roomType: 'DOUBLE' as 'SINGLE' | 'DOUBLE' | 'TRIPLE' | 'DORM',
+    managementPurpose: 'OWNER_STAY' as ManagementPurpose,
+    managementNote: '',
     isAc: true,
     attachedBath: true,
     rentPerBed: 6000,
   });
   const [savingRoomEdit, setSavingRoomEdit] = useState(false);
+
+  // Convert between Rentable and Management room categories
+  const [convertRoomTarget, setConvertRoomTarget] = useState<BedMapRoom | null>(null);
+  const [convertSharing, setConvertSharing] = useState<number>(4);
+  const [convertRent, setConvertRent] = useState<number>(6000);
+  const [convertPurpose, setConvertPurpose] = useState<ManagementPurpose>('OWNER_STAY');
+  const [convertNote, setConvertNote] = useState<string>('');
+  const [convertingRoom, setConvertingRoom] = useState<boolean>(false);
 
   // Configure existing room capacity
   const [capacityRoom, setCapacityRoom] = useState<BedMapRoom | null>(null);
@@ -666,14 +688,27 @@ export function PropertiesPage() {
       return;
     }
 
+    const isMgmt = roomForm.roomCategory === 'MANAGEMENT';
     try {
       await addRoomLock.runLocked(async (idempotencyKey) => {
         await apiFetch(`/api/properties/${activePropId}/rooms`, {
           method: 'POST',
           headers: { 'Idempotency-Key': idempotencyKey },
-          body: JSON.stringify({ ...roomForm, floorId: effectiveFloorId, idempotencyKey }),
+          body: JSON.stringify({
+            ...roomForm,
+            floorId: effectiveFloorId,
+            bedCount: isMgmt ? 0 : roomForm.bedCount,
+            rentPerBed: isMgmt ? 0 : roomForm.rentPerBed,
+            managementPurpose: isMgmt ? roomForm.managementPurpose : undefined,
+            managementNote: isMgmt && roomForm.managementNote.trim() ? roomForm.managementNote.trim() : undefined,
+            idempotencyKey,
+          }),
         });
-        showToast(`Room ${roomForm.roomNumber} and beds added`);
+        showToast(
+          isMgmt
+            ? `Management room ${roomForm.roomNumber} added`
+            : `Room ${roomForm.roomNumber} and beds added`
+        );
         setShowAddRoom(false);
         await Promise.all([loadBedMap(activePropId), loadProperties()]);
       });
@@ -692,9 +727,19 @@ export function PropertiesPage() {
     if (!editingRoom || !activePropId || savingRoomEdit) return;
     setSavingRoomEdit(true);
     try {
+      const isMgmt = editingRoom.roomCategory === 'MANAGEMENT';
       await apiFetch(`/api/properties/rooms/${editingRoom.id}`, {
         method: 'PATCH',
-        body: JSON.stringify(editRoomForm),
+        body: JSON.stringify({
+          roomNumber: editRoomForm.roomNumber,
+          roomType: editRoomForm.roomType,
+          roomCategory: editingRoom.roomCategory ?? 'RENTABLE',
+          managementPurpose: isMgmt ? editRoomForm.managementPurpose : null,
+          managementNote: isMgmt ? editRoomForm.managementNote.trim() || null : null,
+          isAc: editRoomForm.isAc,
+          attachedBath: editRoomForm.attachedBath,
+          rentPerBed: isMgmt ? 0 : editRoomForm.rentPerBed,
+        }),
       });
       showToast(`Room ${editRoomForm.roomNumber} updated`);
       setEditingRoom(null);
@@ -703,6 +748,42 @@ export function PropertiesPage() {
       showToast(err.message || 'Failed to update room details', 'error');
     } finally {
       setSavingRoomEdit(false);
+    }
+  };
+
+  const handleConvertRoomCategory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!convertRoomTarget || !activePropId || convertingRoom) return;
+    const isCurrentlyMgmt = convertRoomTarget.roomCategory === 'MANAGEMENT';
+    setConvertingRoom(true);
+    try {
+      await apiFetch(`/api/properties/rooms/${convertRoomTarget.id}/type`, {
+        method: 'PATCH',
+        body: JSON.stringify(
+          isCurrentlyMgmt
+            ? {
+                roomCategory: 'RENTABLE',
+                sharingCapacity: convertSharing,
+                defaultMonthlyRent: convertRent,
+              }
+            : {
+                roomCategory: 'MANAGEMENT',
+                managementPurpose: convertPurpose,
+                managementNote: convertNote.trim() || null,
+              }
+        ),
+      });
+      showToast(
+        isCurrentlyMgmt
+          ? `Room ${convertRoomTarget.roomNumber} converted to Rentable (${convertSharing} beds)`
+          : `Room ${convertRoomTarget.roomNumber} marked as Management room`
+      );
+      setConvertRoomTarget(null);
+      await Promise.all([loadBedMap(activePropId), loadProperties()]);
+    } catch (err: any) {
+      showToast(err.message || 'Failed to convert room category', 'error');
+    } finally {
+      setConvertingRoom(false);
     }
   };
 
@@ -974,6 +1055,11 @@ export function PropertiesPage() {
                         <p className="font-mono text-sm font-bold text-slate-900 dark:text-white">
                           {p.stats.totalRooms}
                         </p>
+                        {(p.stats.managementRoomsCount ?? 0) > 0 && (
+                          <p className="text-[10px] font-medium text-indigo-600 dark:text-indigo-300">
+                            {p.stats.managementRoomsCount} Mgmt
+                          </p>
+                        )}
                       </div>
                       <div>
                         <p className="text-[11px] text-slate-500">Total Beds</p>
@@ -1121,11 +1207,14 @@ export function PropertiesPage() {
               }
               setShowAddRoom(true);
             }}
+            onOpenBulkAddRooms={() => setShowBulkAddModal(true)}
             onOpenEditRoom={(room) => {
               setEditingRoom(room);
               setEditRoomForm({
                 roomNumber: room.roomNumber,
                 roomType: room.roomType,
+                managementPurpose: (room.managementPurpose as ManagementPurpose) || 'OWNER_STAY',
+                managementNote: room.managementNote || '',
                 isAc: room.isAc,
                 attachedBath: room.attachedBath,
                 rentPerBed: room.rentPerBed,
@@ -1134,6 +1223,13 @@ export function PropertiesPage() {
             onOpenRoomCapacity={(room) => {
               setCapacityRoom(room);
               setCapacityDraft(room.capacity);
+            }}
+            onOpenConvertRoomType={(room) => {
+              setConvertRoomTarget(room);
+              setConvertPurpose((room.managementPurpose as ManagementPurpose) || 'OWNER_STAY');
+              setConvertNote(room.managementNote || '');
+              setConvertSharing(Math.max(1, Math.min(6, room.capacity || 4)));
+              setConvertRent(room.rentPerBed >= 1000 ? room.rentPerBed : 6000);
             }}
             onSelectBed={(bed, room) => {
               setBedNotesDraft(bed.notes || '');
@@ -1818,32 +1914,71 @@ export function PropertiesPage() {
                   className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                 />
               </div>
-              <div>
-                <label htmlFor="edit-room-sharing-type" className="block text-xs font-medium">Sharing Type</label>
-                <Select
-                  id="edit-room-sharing-type"
-                  aria-label="Sharing Type"
-                  value={editRoomForm.roomType}
-                  onChange={(e) => setEditRoomForm({ ...editRoomForm, roomType: e.target.value as any })}
-                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                >
-                  <option value="SINGLE">Single</option>
-                  <option value="DOUBLE">Double</option>
-                  <option value="TRIPLE">Triple</option>
-                  <option value="DORM">Dorm</option>
-                </Select>
-              </div>
-              <div className="sm:col-span-2">
-                <label className="block text-xs font-medium">Monthly Rent / Bed (₹) *</label>
-                <input
-                  type="number"
-                  required
-                  min={1000}
-                  value={editRoomForm.rentPerBed}
-                  onChange={(e) => setEditRoomForm({ ...editRoomForm, rentPerBed: Number(e.target.value) })}
-                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                />
-              </div>
+              {editingRoom.roomCategory === 'MANAGEMENT' ? (
+                <>
+                  <div>
+                    <label htmlFor="edit-mgmt-purpose" className="block text-xs font-medium">
+                      Management Purpose
+                    </label>
+                    <Select
+                      id="edit-mgmt-purpose"
+                      value={editRoomForm.managementPurpose}
+                      onChange={(e) =>
+                        setEditRoomForm({
+                          ...editRoomForm,
+                          managementPurpose: e.target.value as ManagementPurpose,
+                        })
+                      }
+                      className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    >
+                      {MANAGEMENT_PURPOSES.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.label}
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-medium">Occupant / Internal Note (Optional)</label>
+                    <input
+                      maxLength={120}
+                      placeholder="e.g. Ramesh – Warden"
+                      value={editRoomForm.managementNote}
+                      onChange={(e) => setEditRoomForm({ ...editRoomForm, managementNote: e.target.value })}
+                      className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    />
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div>
+                    <label htmlFor="edit-room-sharing-type" className="block text-xs font-medium">Sharing Type</label>
+                    <Select
+                      id="edit-room-sharing-type"
+                      aria-label="Sharing Type"
+                      value={editRoomForm.roomType}
+                      onChange={(e) => setEditRoomForm({ ...editRoomForm, roomType: e.target.value as any })}
+                      className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    >
+                      <option value="SINGLE">Single</option>
+                      <option value="DOUBLE">Double</option>
+                      <option value="TRIPLE">Triple</option>
+                      <option value="DORM">Dorm</option>
+                    </Select>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-medium">Monthly Rent / Bed (₹) *</label>
+                    <input
+                      type="number"
+                      required
+                      min={1000}
+                      value={editRoomForm.rentPerBed}
+                      onChange={(e) => setEditRoomForm({ ...editRoomForm, rentPerBed: Number(e.target.value) })}
+                      className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    />
+                  </div>
+                </>
+              )}
               <label className="flex items-center gap-2 text-xs">
                 <input
                   type="checkbox"
@@ -2328,12 +2463,20 @@ export function PropertiesPage() {
       {/* Add Room Modal with Bed Count Stepper (- / +) & Duplicate Previous Room */}
       {showAddRoom && (() => {
         const selectedFloorObj = floors.find((f) => f.id === roomForm.floorId);
-        const fallbackFloorWithRoom = [...floors].reverse().find((f) => f.rooms.length > 0);
+        const rentableOnSelected = (selectedFloorObj?.rooms ?? []).filter(
+          (r) => r.roomCategory !== 'MANAGEMENT'
+        );
+        const fallbackFloorWithRoom = [...floors]
+          .reverse()
+          .find((f) => (f.rooms ?? []).some((r) => r.roomCategory !== 'MANAGEMENT'));
+        const fallbackRentable = (fallbackFloorWithRoom?.rooms ?? []).filter(
+          (r) => r.roomCategory !== 'MANAGEMENT'
+        );
         const previousRoom =
-          selectedFloorObj && selectedFloorObj.rooms.length > 0
-            ? selectedFloorObj.rooms[selectedFloorObj.rooms.length - 1]
-            : fallbackFloorWithRoom
-              ? fallbackFloorWithRoom.rooms[fallbackFloorWithRoom.rooms.length - 1]
+          rentableOnSelected.length > 0
+            ? rentableOnSelected[rentableOnSelected.length - 1]
+            : fallbackRentable.length > 0
+              ? fallbackRentable[fallbackRentable.length - 1]
               : undefined;
         const suggestedNextNumber = previousRoom ? incrementRoomNumber(previousRoom.roomNumber) : '';
         const previewLabels = Array.from({ length: Math.max(1, Math.min(8, roomForm.bedCount)) }, (_, i) => `B${i + 1}`);
@@ -2352,16 +2495,17 @@ export function PropertiesPage() {
                 <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
                   Add Room &amp; Beds
                 </h3>
-                {previousRoom && (
+                {previousRoom && roomForm.roomCategory !== 'MANAGEMENT' && (
                   <button
                     type="button"
                     onClick={() =>
                       setRoomForm((prev) => ({
                         ...prev,
+                        roomCategory: 'RENTABLE',
                         roomNumber: incrementRoomNumber(previousRoom.roomNumber),
                         roomType: previousRoom.roomType,
                         bedCount: Math.max(1, Math.min(8, previousRoom.capacity || previousRoom.beds.length || 2)),
-                        rentPerBed: previousRoom.rentPerBed,
+                        rentPerBed: previousRoom.rentPerBed >= 1000 ? previousRoom.rentPerBed : 6000,
                         isAc: previousRoom.isAc,
                         attachedBath: previousRoom.attachedBath,
                       }))
@@ -2372,6 +2516,32 @@ export function PropertiesPage() {
                     <span>Duplicate Room {previousRoom.roomNumber} → {suggestedNextNumber}</span>
                   </button>
                 )}
+              </div>
+
+              <div className="mt-4 grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setRoomForm({ ...roomForm, roomCategory: 'RENTABLE' })}
+                  className={`min-h-[42px] rounded-xl border px-3 py-2 text-xs font-semibold transition-colors ${
+                    roomForm.roomCategory === 'RENTABLE'
+                      ? 'border-emerald-500 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200'
+                      : 'border-slate-200 text-slate-600 dark:border-slate-800 dark:text-slate-300'
+                  }`}
+                >
+                  Rentable Room
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRoomForm({ ...roomForm, roomCategory: 'MANAGEMENT' })}
+                  className={`inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors ${
+                    roomForm.roomCategory === 'MANAGEMENT'
+                      ? 'border-indigo-500 bg-indigo-500/15 text-indigo-800 dark:text-indigo-200'
+                      : 'border-slate-200 text-slate-600 dark:border-slate-800 dark:text-slate-300'
+                  }`}
+                >
+                  <Shield className="h-3.5 w-3.5" aria-hidden="true" />
+                  Management Room
+                </button>
               </div>
 
               <div className="mt-4 grid gap-3 sm:grid-cols-2">
@@ -2408,6 +2578,49 @@ export function PropertiesPage() {
                     className="mt-1 min-h-10 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-white/15 dark:bg-slate-950"
                   />
                 </div>
+                {roomForm.roomCategory === 'MANAGEMENT' ? (
+                  <>
+                    <div className="sm:col-span-2">
+                      <label htmlFor="add-room-mgmt-purpose" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                        Internal Purpose
+                      </label>
+                      <Select
+                        id="add-room-mgmt-purpose"
+                        value={roomForm.managementPurpose}
+                        onChange={(e) =>
+                          setRoomForm({
+                            ...roomForm,
+                            managementPurpose: e.target.value as ManagementPurpose,
+                          })
+                        }
+                        className="mt-1 min-h-10 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-white/15 dark:bg-slate-950"
+                      >
+                        {MANAGEMENT_PURPOSES.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.label}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label htmlFor="add-room-mgmt-note" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                        Occupant / Note (Optional)
+                      </label>
+                      <input
+                        id="add-room-mgmt-note"
+                        maxLength={120}
+                        placeholder="e.g. Ramesh – Warden"
+                        value={roomForm.managementNote}
+                        onChange={(e) => setRoomForm({ ...roomForm, managementNote: e.target.value })}
+                        className="mt-1 min-h-10 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-white/15 dark:bg-slate-950"
+                      />
+                    </div>
+                    <div className="rounded-xl border border-indigo-300/60 bg-indigo-50/60 px-3 py-2 text-xs text-indigo-900 sm:col-span-2 dark:border-indigo-500/30 dark:bg-indigo-950/30 dark:text-indigo-200">
+                      Non-billable internal room: 0 beds will be created and this room is excluded from occupancy and rent billing.
+                    </div>
+                  </>
+                ) : (
+                  <>
                 <div className="pointer-events-auto">
                   <label htmlFor="add-room-sharing-type" className="block text-xs font-medium text-slate-700 dark:text-slate-300">Sharing Type</label>
                   <Select
@@ -2482,6 +2695,8 @@ export function PropertiesPage() {
                     </div>
                   </div>
                 </div>
+                  </>
+                )}
 
                 <label className="flex min-h-[40px] items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300">
                   <input
@@ -2651,6 +2866,156 @@ export function PropertiesPage() {
         onConfirm={handleArchiveProperty}
         onCancel={() => setArchiveTarget(null)}
       />
+
+      {activeProperty && (
+        <BulkRoomSetupModal
+          open={showBulkAddModal}
+          propertyId={activeProperty.id}
+          propertyName={activeProperty.name}
+          existingRoomNumbers={(floors ?? []).flatMap((f) =>
+            (f.rooms ?? []).map((r) => r.roomNumber)
+          )}
+          onClose={() => setShowBulkAddModal(false)}
+          onCreated={async () => {
+            if (activePropId) {
+              await Promise.all([loadBedMap(activePropId), loadProperties()]);
+            }
+          }}
+        />
+      )}
+
+      {convertRoomTarget && (
+        <AccessibleModal
+          open
+          busy={convertingRoom}
+          onClose={() => setConvertRoomTarget(null)}
+          ariaLabel={`Convert Room ${convertRoomTarget.roomNumber}`}
+        >
+          <form
+            onSubmit={handleConvertRoomCategory}
+            className="pg-modal-panel max-h-[90dvh] w-full max-w-md overflow-y-auto overscroll-contain rounded-t-3xl border border-slate-200 bg-white p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-xl sm:rounded-2xl sm:p-6 dark:border-white/10 dark:bg-[#0B1220]"
+          >
+            <div className="flex items-center justify-between gap-2 pb-3">
+              <div className="flex items-center gap-2">
+                <Shield className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
+                  {convertRoomTarget.roomCategory === 'MANAGEMENT'
+                    ? `Convert Room ${convertRoomTarget.roomNumber} to Rentable`
+                    : `Mark Room ${convertRoomTarget.roomNumber} as Management`}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setConvertRoomTarget(null)}
+                aria-label="Close modal"
+                className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-white/10"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {convertRoomTarget.roomCategory === 'MANAGEMENT' ? (
+              <div className="space-y-3">
+                <p className="text-xs text-slate-600 dark:text-slate-300">
+                  Choose sharing capacity and monthly rent per bed. Beds will be auto-created for admissions and billing.
+                </p>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label htmlFor="convert-sharing" className="block text-xs font-medium">
+                      Sharing Capacity (Beds)
+                    </label>
+                    <Select
+                      id="convert-sharing"
+                      value={convertSharing}
+                      onChange={(e) => setConvertSharing(Number(e.target.value))}
+                      className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    >
+                      {[1, 2, 3, 4, 5, 6, 7, 8].map((cap) => (
+                        <option key={cap} value={cap}>
+                          {cap}-Sharing ({cap} bed{cap === 1 ? '' : 's'})
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+                  <div>
+                    <label htmlFor="convert-rent" className="block text-xs font-medium">
+                      Monthly Rent / Bed (₹)
+                    </label>
+                    <input
+                      id="convert-rent"
+                      type="number"
+                      min={1000}
+                      max={200000}
+                      required
+                      value={convertRent}
+                      onChange={(e) => setConvertRent(Number(e.target.value))}
+                      className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    />
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <p className="text-xs text-slate-600 dark:text-slate-300">
+                  Management rooms have 0 billable beds and are excluded from occupancy and rent billing. Existing beds must have no active students.
+                </p>
+                <div>
+                  <label htmlFor="convert-mgmt-purpose" className="block text-xs font-medium">
+                    Internal Purpose
+                  </label>
+                  <Select
+                    id="convert-mgmt-purpose"
+                    value={convertPurpose}
+                    onChange={(e) => setConvertPurpose(e.target.value as ManagementPurpose)}
+                    className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  >
+                    {MANAGEMENT_PURPOSES.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+                <div>
+                  <label htmlFor="convert-mgmt-note" className="block text-xs font-medium">
+                    Occupant / Note (Optional)
+                  </label>
+                  <input
+                    id="convert-mgmt-note"
+                    maxLength={120}
+                    placeholder="e.g. Ramesh – Warden"
+                    value={convertNote}
+                    onChange={(e) => setConvertNote(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={convertingRoom}
+                onClick={() => setConvertRoomTarget(null)}
+                className="pg-btn-secondary min-h-10 px-4 py-2 text-xs"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={convertingRoom}
+                className="pg-btn-primary min-h-10 px-4 py-2 text-xs disabled:opacity-60"
+              >
+                {convertingRoom
+                  ? 'Updating...'
+                  : convertRoomTarget.roomCategory === 'MANAGEMENT'
+                    ? `Create ${convertSharing} Beds & Make Rentable`
+                    : 'Mark as Management Room'}
+              </button>
+            </div>
+          </form>
+        </AccessibleModal>
+      )}
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}

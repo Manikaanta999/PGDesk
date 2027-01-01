@@ -280,8 +280,41 @@ export async function runBillingCycleForOrg(
   const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
   let createdCount = 0;
 
+  const managementRooms = await db
+    .select({ id: schema.rooms.id })
+    .from(schema.rooms)
+    .where(
+      and(
+        eq(schema.rooms.organizationId, org.id),
+        inArray(schema.rooms.propertyId, allowedIds),
+        eq(schema.rooms.roomCategory, 'MANAGEMENT')
+      )
+    );
+  const managementBedIds = new Set<number>(
+    managementRooms.length > 0
+      ? (
+          await db
+            .select({ id: schema.beds.id })
+            .from(schema.beds)
+            .where(
+              and(
+                eq(schema.beds.organizationId, org.id),
+                inArray(schema.beds.roomId, managementRooms.map((r) => r.id))
+              )
+            )
+        ).map((b) => b.id)
+      : []
+  );
+
   for (const tenant of activeTenants) {
-    if (tenant.status === 'LEFT' || tenant.monthlyRent === null || existingTenantIds.has(tenant.id)) continue;
+    if (
+      tenant.status === 'LEFT' ||
+      tenant.monthlyRent === null ||
+      existingTenantIds.has(tenant.id) ||
+      (tenant.bedId !== null && managementBedIds.has(tenant.bedId))
+    ) {
+      continue;
+    }
 
     const prop = propMap.get(tenant.propertyId);
     if (!prop) continue;

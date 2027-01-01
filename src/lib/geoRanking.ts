@@ -664,6 +664,7 @@ export function summarizeRoomsByType(
   rooms: ReadonlyArray<{
     id: number;
     roomType: string;
+    roomCategory?: string | null;
     rentPerBed: number;
     isAc: boolean;
   }>,
@@ -692,6 +693,7 @@ export function summarizeRoomsByType(
   >();
 
   for (const r of rooms) {
+    if (r.roomCategory === 'MANAGEMENT') continue;
     const rBeds = beds.filter((b) => b.roomId === r.id);
     const rVacant = rBeds.filter((b) => b.status === 'VACANT').length;
     const prev = byType.get(r.roomType);

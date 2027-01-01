@@ -71,6 +71,13 @@ async function changeCapacity(
       throw new RoomCapacityError(409, 'Archived or deleted hostels cannot add or modify rooms and beds.');
     }
 
+    if (room.roomCategory === 'MANAGEMENT') {
+      throw new RoomCapacityError(
+        400,
+        'Management (non-billable) rooms have 0 beds. Convert this room to Rentable first to configure beds.'
+      );
+    }
+
     const roomBeds = await tx
       .select()
       .from(schema.beds)
@@ -133,10 +140,12 @@ async function changeCapacity(
         const [bedCount] = await tx
           .select({ total: count() })
           .from(schema.beds)
+          .innerJoin(schema.rooms, eq(schema.beds.roomId, schema.rooms.id))
           .innerJoin(schema.properties, eq(schema.beds.propertyId, schema.properties.id))
           .where(
             and(
               eq(schema.beds.organizationId, input.organizationId),
+              eq(schema.rooms.roomCategory, 'RENTABLE'),
               isNull(schema.properties.deletedAt),
               eq(schema.properties.recordStatus, 'ACTIVE')
             )

@@ -150,28 +150,169 @@ export const createFloorSchema = z.object({
   idempotencyKey: z.string().trim().min(8).max(128).optional(),
 });
 
-export const createRoomSchema = z.object({
-  floorId: z.coerce.number().int().positive(),
-  roomNumber: z.string().trim().min(1, 'Room number is required').max(20),
-  roomType: z.enum(['SINGLE', 'DOUBLE', 'TRIPLE', 'DORM']),
-  isAc: z.boolean().default(false),
-  attachedBath: z.boolean().default(true),
-  rentPerBed: z.coerce.number().int().min(1000).max(200000),
-  bedCount: z.coerce.number().int().min(1).max(8).optional(),
-  idempotencyKey: z.string().trim().min(8).max(128).optional(),
-});
+export const managementPurposeSchema = z.enum([
+  'OWNER_STAY',
+  'WARDEN_STAFF',
+  'OFFICE',
+  'STORE',
+  'OTHER',
+]);
+
+export const createRoomSchema = z
+  .object({
+    floorId: z.coerce.number().int().positive(),
+    roomNumber: z.string().trim().min(1, 'Room number is required').max(20),
+    roomCategory: z.enum(['RENTABLE', 'MANAGEMENT']).optional().default('RENTABLE'),
+    managementPurpose: managementPurposeSchema.nullable().optional(),
+    managementNote: z.string().trim().max(120).nullable().optional(),
+    roomType: z.enum(['SINGLE', 'DOUBLE', 'TRIPLE', 'DORM']).optional().default('DOUBLE'),
+    isAc: z.boolean().default(false),
+    attachedBath: z.boolean().default(true),
+    rentPerBed: z.coerce.number().int().min(0).max(200000),
+    bedCount: z.coerce.number().int().min(0).max(8).optional(),
+    idempotencyKey: z.string().trim().min(8).max(128).optional(),
+  })
+  .superRefine((val, ctx) => {
+    if (val.roomCategory === 'RENTABLE') {
+      if (val.rentPerBed < 1000) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Minimum rent per bed for rentable rooms is ₹1,000.',
+          path: ['rentPerBed'],
+        });
+      }
+      if (val.bedCount !== undefined && val.bedCount < 1) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Rentable rooms require at least 1 bed.',
+          path: ['bedCount'],
+        });
+      }
+    }
+  });
 
 export const updateRoomCapacitySchema = z.object({
   capacity: z.coerce.number().int().min(1).max(8),
 });
 
-export const updateRoomSchema = z.object({
-  roomNumber: z.string().trim().min(1, 'Room number is required').max(20),
-  roomType: z.enum(['SINGLE', 'DOUBLE', 'TRIPLE', 'DORM']),
-  isAc: z.boolean(),
-  attachedBath: z.boolean(),
-  rentPerBed: z.coerce.number().int().min(1000, 'Minimum rent per bed is ₹1,000').max(200000),
-});
+export const updateRoomSchema = z
+  .object({
+    roomNumber: z.string().trim().min(1, 'Room number is required').max(20),
+    roomType: z.enum(['SINGLE', 'DOUBLE', 'TRIPLE', 'DORM']).optional().default('DOUBLE'),
+    roomCategory: z.enum(['RENTABLE', 'MANAGEMENT']).optional(),
+    managementPurpose: managementPurposeSchema.nullable().optional(),
+    managementNote: z.string().trim().max(120).nullable().optional(),
+    isAc: z.boolean(),
+    attachedBath: z.boolean(),
+    rentPerBed: z.coerce.number().int().min(0).max(200000),
+  })
+  .superRefine((val, ctx) => {
+    if (val.roomCategory !== 'MANAGEMENT' && val.rentPerBed < 1000) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Minimum rent per bed is ₹1,000',
+        path: ['rentPerBed'],
+      });
+    }
+  });
+
+export const bulkRoomSetupItemSchema = z
+  .object({
+    floorNumber: z.coerce.number().int().min(0).max(50),
+    floorLabel: z.string().trim().min(1).max(60).optional(),
+    roomNumber: z.string().trim().min(1, 'Room number is required').max(20),
+    roomCategory: z.enum(['RENTABLE', 'MANAGEMENT']).optional(),
+    roomType: z
+      .enum(['RENTABLE', 'MANAGEMENT', 'SINGLE', 'DOUBLE', 'TRIPLE', 'DORM'])
+      .optional(),
+    managementPurpose: managementPurposeSchema.nullable().optional(),
+    managementNote: z.string().trim().max(120).nullable().optional(),
+    sharingCapacity: z.coerce.number().int().min(0).max(8),
+    defaultMonthlyRent: z.coerce.number().int().min(0).max(200000).optional().default(0),
+    isAc: z.boolean().optional().default(false),
+    attachedBath: z.boolean().optional().default(true),
+  })
+  .superRefine((val, ctx) => {
+    const resolvedCategory =
+      val.roomCategory ??
+      (val.roomType === 'MANAGEMENT' ? 'MANAGEMENT' : 'RENTABLE');
+    if (resolvedCategory === 'MANAGEMENT') {
+      if (val.sharingCapacity !== 0) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Management room ${val.roomNumber} must have 0 billable beds.`,
+          path: ['sharingCapacity'],
+        });
+      }
+    } else {
+      if (val.sharingCapacity < 1) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Rentable room ${val.roomNumber} must have at least 1 bed.`,
+          path: ['sharingCapacity'],
+        });
+      }
+      if ((val.defaultMonthlyRent ?? 0) < 1000) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Rentable room ${val.roomNumber} requires monthly rent of at least ₹1,000.`,
+          path: ['defaultMonthlyRent'],
+        });
+      }
+    }
+  });
+
+export const bulkCreateRoomsSchema = z
+  .object({
+    rooms: z.array(bulkRoomSetupItemSchema).min(1, 'Add at least 1 room').max(500),
+    skipExisting: z.boolean().optional().default(true),
+    idempotencyKey: z.string().trim().min(8).max(128).optional(),
+  })
+  .superRefine((val, ctx) => {
+    const seen = new Set<string>();
+    for (const item of val.rooms) {
+      const key = item.roomNumber.trim().toLowerCase();
+      if (seen.has(key)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Duplicate room number "${item.roomNumber}" in bulk payload.`,
+          path: ['rooms'],
+        });
+        break;
+      }
+      seen.add(key);
+    }
+  });
+
+export const convertRoomCategorySchema = z
+  .object({
+    roomCategory: z.enum(['RENTABLE', 'MANAGEMENT']).optional(),
+    roomType: z.enum(['RENTABLE', 'MANAGEMENT']).optional(),
+    managementPurpose: managementPurposeSchema.nullable().optional(),
+    managementNote: z.string().trim().max(120).nullable().optional(),
+    sharingCapacity: z.coerce.number().int().min(1).max(8).optional(),
+    defaultMonthlyRent: z.coerce.number().int().min(1000).max(200000).optional(),
+    isAc: z.boolean().optional(),
+    attachedBath: z.boolean().optional(),
+  })
+  .superRefine((val, ctx) => {
+    const target = val.roomCategory ?? val.roomType;
+    if (!target) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Specify roomCategory ("RENTABLE" or "MANAGEMENT").',
+        path: ['roomCategory'],
+      });
+      return;
+    }
+    if (target === 'RENTABLE' && !val.sharingCapacity) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Specify sharingCapacity (1–8 beds) when converting to Rentable.',
+        path: ['sharingCapacity'],
+      });
+    }
+  });
 
 export const updateBedStatusSchema = z.object({
   status: z.enum(['VACANT', 'OCCUPIED', 'RESERVED', 'MAINTENANCE']),

@@ -396,6 +396,9 @@ export const rooms = pgTable(
       .references(() => floors.id)
       .notNull(),
     roomNumber: text('room_number').notNull(),
+    roomCategory: text('room_category').notNull().default('RENTABLE'),
+    managementPurpose: text('management_purpose'),
+    managementNote: text('management_note'),
     roomType: roomTypeEnum('room_type').notNull().default('DOUBLE'),
     isAc: boolean('is_ac').notNull().default(false),
     attachedBath: boolean('attached_bath').notNull().default(true),
@@ -407,10 +410,17 @@ export const rooms = pgTable(
     index('rooms_org_idx').on(table.organizationId),
     index('rooms_property_idx').on(table.propertyId),
     index('rooms_floor_idx').on(table.floorId),
+    index('rooms_category_idx').on(table.roomCategory),
     uniqueIndex('rooms_property_number_unique_idx').on(
       table.propertyId,
       sql`lower(trim(${table.roomNumber}))`
     ),
+    check('rooms_category_check', sql`${table.roomCategory} IN ('RENTABLE', 'MANAGEMENT')`),
+    check(
+      'rooms_management_purpose_check',
+      sql`${table.managementPurpose} IS NULL OR ${table.managementPurpose} IN ('OWNER_STAY', 'WARDEN_STAFF', 'OFFICE', 'STORE', 'OTHER')`
+    ),
+    check('rooms_rent_per_bed_check', sql`${table.rentPerBed} >= 0`),
   ]
 );
 

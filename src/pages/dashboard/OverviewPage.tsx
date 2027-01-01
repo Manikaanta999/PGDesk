@@ -152,6 +152,8 @@ interface DashboardResponse {
     vacantBeds: number;
     reservedBeds?: number;
     maintenanceBeds?: number;
+    rentableRooms?: number;
+    managementRoomsCount?: number;
     totalStudents?: number;
     collectedThisMonth: number;
     pendingThisMonth: number;
@@ -759,6 +761,11 @@ export function OverviewPage() {
                 <span className="mt-0.5 text-xs font-semibold leading-snug text-emerald-800 dark:text-emerald-200">
                   {copy.free}
                 </span>
+                {(data.kpis?.managementRoomsCount ?? 0) > 0 && (
+                  <span className="mt-0.5 truncate text-[10px] font-medium text-emerald-700/85 dark:text-emerald-300/85">
+                    {data.kpis?.rentableRooms ?? 0} Rentable · {data.kpis?.managementRoomsCount} Mgmt
+                  </span>
+                )}
               </Link>
 
               <Link

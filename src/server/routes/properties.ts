@@ -4,6 +4,8 @@ import { db, schema } from '../../db/index.ts';
 import { checkPlanBedLimit, checkPlanFeatureAccess, checkPlanPropertyLimit, checkPlanRoomLimit } from '../../lib/billing.ts';
 import {
   addRoomBedsSchema,
+  bulkCreateRoomsSchema,
+  convertRoomCategorySchema,
   createFloorSchema,
   createPropertySchema,
   createRoomSchema,
@@ -11,6 +13,10 @@ import {
   updateRoomSchema,
   updateBedStatusSchema,
 } from '../../lib/validation.ts';
+import {
+  formatFloorDisplayName,
+  inferRoomTypeFromSharing,
+} from '../../lib/bulkRoomWizard.ts';
 import {
   AuthRequest,
   canAccessProperty,
@@ -64,6 +70,10 @@ import {
 import { logServerError } from '../safeLogger.ts';
 
 export const propertiesRouter = Router();
+
+function naturalRoomCompare(a: string, b: string): number {
+  return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+}
 
 class BedUpdateError extends Error {
   constructor(
@@ -182,6 +192,10 @@ propertiesRouter.get('/', requireAuth, requireRole('OWNER', 'MANAGER'), async (r
     const enriched = visibleProps.map((p) => {
       const pBeds = allBeds.filter((b) => b.propertyId === p.id);
       const pRooms = allRooms.filter((r) => r.propertyId === p.id);
+      const rentableRoomIds = new Set(
+        pRooms.filter((r) => r.roomCategory !== 'MANAGEMENT').map((r) => r.id)
+      );
+      const rentableBeds = pBeds.filter((b) => rentableRoomIds.has(b.roomId));
       const split = splitPropertyMedia(Array.isArray(p.photos) ? p.photos : [], mediaMetaMap, false);
       const pricing = mergeRoomPricing(
         summarizeRoomsByType(pRooms, pBeds),
@@ -201,11 +215,13 @@ propertiesRouter.get('/', requireAuth, requireRole('OWNER', 'MANAGER'), async (r
         roomSummary: pricing.roomSummary,
         stats: {
           totalRooms: pRooms.length,
-          totalBeds: pBeds.length,
-          occupiedBeds: pBeds.filter((b) => b.status === 'OCCUPIED').length,
-          vacantBeds: pBeds.filter((b) => b.status === 'VACANT').length,
-          reservedBeds: pBeds.filter((b) => b.status === 'RESERVED').length,
-          maintenanceBeds: pBeds.filter((b) => b.status === 'MAINTENANCE').length,
+          rentableRooms: rentableRoomIds.size,
+          managementRoomsCount: pRooms.length - rentableRoomIds.size,
+          totalBeds: rentableBeds.length,
+          occupiedBeds: rentableBeds.filter((b) => b.status === 'OCCUPIED').length,
+          vacantBeds: rentableBeds.filter((b) => b.status === 'VACANT').length,
+          reservedBeds: rentableBeds.filter((b) => b.status === 'RESERVED').length,
+          maintenanceBeds: rentableBeds.filter((b) => b.status === 'MAINTENANCE').length,
           historicalStayCount: historicalCountByProp.get(p.id) ?? 0,
         },
       };
@@ -950,7 +966,17 @@ propertiesRouter.get('/:id/bed-map', requireAuth, requireRole('OWNER', 'MANAGER'
     const floorsWithRooms = propFloors.map((floor) => {
       const floorRooms = propRooms
         .filter((r) => r.floorId === floor.id)
+        .sort((a, b) => naturalRoomCompare(a.roomNumber, b.roomNumber))
         .map((room) => {
+          if (room.roomCategory === 'MANAGEMENT') {
+            return {
+              ...room,
+              capacity: 0,
+              occupiedBeds: 0,
+              availableBeds: 0,
+              beds: [],
+            };
+          }
           const roomBeds = propBeds
             .filter((b) => b.roomId === room.id)
             .map((bed) => {
@@ -1122,15 +1148,17 @@ propertiesRouter.post('/:id/rooms', requireAuth, requireRole('OWNER', 'MANAGER')
       return res.status(404).json({ error: 'Selected floor not found in this property' });
     }
 
-    const defaultBedCount =
-      parsed.data.bedCount ??
-      (parsed.data.roomType === 'SINGLE'
-        ? 1
-        : parsed.data.roomType === 'DOUBLE'
-          ? 2
-          : parsed.data.roomType === 'TRIPLE'
-            ? 3
-            : 4);
+    const isManagementRoom = parsed.data.roomCategory === 'MANAGEMENT';
+    const defaultBedCount = isManagementRoom
+      ? 0
+      : parsed.data.bedCount ??
+        (parsed.data.roomType === 'SINGLE'
+          ? 1
+          : parsed.data.roomType === 'DOUBLE'
+            ? 2
+            : parsed.data.roomType === 'TRIPLE'
+              ? 3
+              : 4);
 
     const result = await db.transaction(async (tx) => {
       await acquireAdvisoryLockIfSupported(tx, 'org-room-bed-limit', user.organizationId);
@@ -1189,29 +1217,33 @@ propertiesRouter.post('/:id/rooms', requireAuth, requireRole('OWNER', 'MANAGER')
         );
       }
 
-      const [bedCountRow] = await tx
-        .select({ total: count() })
-        .from(schema.beds)
-        .innerJoin(schema.properties, eq(schema.beds.propertyId, schema.properties.id))
-        .where(
-          and(
-            eq(schema.beds.organizationId, user.organizationId),
-            isNull(schema.properties.deletedAt),
-            eq(schema.properties.recordStatus, 'ACTIVE')
-          )
-        );
+      if (!isManagementRoom && defaultBedCount > 0) {
+        const [bedCountRow] = await tx
+          .select({ total: count() })
+          .from(schema.beds)
+          .innerJoin(schema.rooms, eq(schema.beds.roomId, schema.rooms.id))
+          .innerJoin(schema.properties, eq(schema.beds.propertyId, schema.properties.id))
+          .where(
+            and(
+              eq(schema.beds.organizationId, user.organizationId),
+              eq(schema.rooms.roomCategory, 'RENTABLE'),
+              isNull(schema.properties.deletedAt),
+              eq(schema.properties.recordStatus, 'ACTIVE')
+            )
+          );
 
-      const bedLimit = checkPlanBedLimit({
-        planTier: org?.planTier,
-        currentBeds: bedCountRow?.total ?? 0,
-        bedsToAdd: defaultBedCount,
-        subscription: org ?? null,
-      });
-      if (!bedLimit.allowed) {
-        throw new RoomCapacityError(
-          bedLimit.subscriptionBlocked ? 402 : 403,
-          bedLimit.message || 'Bed limit reached.'
-        );
+        const bedLimit = checkPlanBedLimit({
+          planTier: org?.planTier,
+          currentBeds: bedCountRow?.total ?? 0,
+          bedsToAdd: defaultBedCount,
+          subscription: org ?? null,
+        });
+        if (!bedLimit.allowed) {
+          throw new RoomCapacityError(
+            bedLimit.subscriptionBlocked ? 402 : 403,
+            bedLimit.message || 'Bed limit reached.'
+          );
+        }
       }
 
       const [room] = await tx
@@ -1221,26 +1253,32 @@ propertiesRouter.post('/:id/rooms', requireAuth, requireRole('OWNER', 'MANAGER')
           propertyId: propId,
           floorId: parsed.data.floorId,
           roomNumber: parsed.data.roomNumber,
-          roomType: parsed.data.roomType,
+          roomType: isManagementRoom ? 'SINGLE' : parsed.data.roomType,
+          roomCategory: isManagementRoom ? 'MANAGEMENT' : 'RENTABLE',
+          managementPurpose: isManagementRoom ? (parsed.data.managementPurpose ?? 'OWNER_STAY') : null,
+          managementNote: isManagementRoom ? (parsed.data.managementNote?.trim() || null) : null,
           isAc: parsed.data.isAc,
           attachedBath: parsed.data.attachedBath,
-          rentPerBed: parsed.data.rentPerBed,
+          rentPerBed: isManagementRoom ? 0 : parsed.data.rentPerBed,
         })
         .returning();
 
-      const beds = await tx
-        .insert(schema.beds)
-        .values(
-          Array.from({ length: defaultBedCount }, (_, index) => ({
-            organizationId: user.organizationId,
-            propertyId: propId,
-            floorId: parsed.data.floorId,
-            roomId: room.id,
-            bedLabel: bedLabelForNumber(index + 1),
-            status: 'VACANT' as const,
-          }))
-        )
-        .returning();
+      const beds =
+        !isManagementRoom && defaultBedCount > 0
+          ? await tx
+              .insert(schema.beds)
+              .values(
+                Array.from({ length: defaultBedCount }, (_, index) => ({
+                  organizationId: user.organizationId,
+                  propertyId: propId,
+                  floorId: parsed.data.floorId,
+                  roomId: room.id,
+                  bedLabel: bedLabelForNumber(index + 1),
+                  status: 'VACANT' as const,
+                }))
+              )
+              .returning()
+          : [];
 
       await recordAuditTx(tx, {
         organizationId: user.organizationId,
@@ -1364,14 +1402,26 @@ export function createRoomAndBedMutationHandlers(deps: PropertyAttachmentDeps = 
           return { kind: 'DUPLICATE_ROOM' as const, dupRoom };
         }
 
+        const isExistingManagement = existing.roomCategory === 'MANAGEMENT';
+        const nextPurpose = isExistingManagement
+          ? (parsed.data.managementPurpose ?? existing.managementPurpose ?? 'OWNER_STAY')
+          : null;
+        const nextNote = isExistingManagement
+          ? parsed.data.managementNote !== undefined
+            ? (parsed.data.managementNote?.trim() || null)
+            : existing.managementNote
+          : null;
+
         const [room] = await tx
           .update(schema.rooms)
           .set({
             roomNumber: parsed.data.roomNumber,
-            roomType: parsed.data.roomType,
+            roomType: isExistingManagement ? existing.roomType : parsed.data.roomType,
+            managementPurpose: nextPurpose,
+            managementNote: nextNote,
             isAc: parsed.data.isAc,
             attachedBath: parsed.data.attachedBath,
-            rentPerBed: parsed.data.rentPerBed,
+            rentPerBed: isExistingManagement ? 0 : parsed.data.rentPerBed,
             updatedAt: new Date(),
           })
           .where(eq(schema.rooms.id, existing.id))
@@ -1591,12 +1641,581 @@ export function createRoomAndBedMutationHandlers(deps: PropertyAttachmentDeps = 
     }
   };
 
-  return { updateRoomHandler, updateBedHandler };
+  const convertRoomCategoryHandler = async (req: AuthRequest, res: import('express').Response) => {
+    try {
+      const user = req.user!;
+      const roomId = Number(req.params.roomId);
+      if (!Number.isSafeInteger(roomId) || roomId < 1) {
+        return res.status(404).json({ error: 'Room not found' });
+      }
+      const parsed = convertRoomCategorySchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid room conversion payload' });
+      }
+      const targetCategory = (parsed.data.roomCategory ?? parsed.data.roomType)!;
+
+      const converted = await database.transaction(async (tx) => {
+        const [room] = await tx
+          .select()
+          .from(schema.rooms)
+          .where(and(eq(schema.rooms.id, roomId), eq(schema.rooms.organizationId, user.organizationId)))
+          .for('update')
+          .limit(1);
+        if (!room) throw new RoomCapacityError(404, 'Room not found.');
+        if (!canAccessProperty(user, room.propertyId)) throw new RoomCapacityError(403, 'Access denied.');
+
+        const [parentProperty] = await tx
+          .select({
+            id: schema.properties.id,
+            recordStatus: schema.properties.recordStatus,
+            deletedAt: schema.properties.deletedAt,
+          })
+          .from(schema.properties)
+          .where(
+            and(
+              eq(schema.properties.id, room.propertyId),
+              eq(schema.properties.organizationId, user.organizationId)
+            )
+          )
+          .for('update')
+          .limit(1);
+        if (!parentProperty || !isActiveHostelProperty(parentProperty)) {
+          throw new RoomCapacityError(409, 'Archived or closed hostels cannot change room categories.');
+        }
+
+        await acquireAdvisoryLockIfSupported(tx, 'org-room-bed-limit', user.organizationId);
+        await acquireAdvisoryLockIfSupported(tx, 'property-room', room.propertyId);
+
+        const roomBeds = await tx
+          .select()
+          .from(schema.beds)
+          .where(and(eq(schema.beds.roomId, room.id), eq(schema.beds.organizationId, user.organizationId)))
+          .orderBy(asc(schema.beds.id))
+          .for('update');
+        const bedIds = roomBeds.map((b) => b.id);
+
+        if (targetCategory === 'MANAGEMENT') {
+          const hasOccupiedBed = roomBeds.some((b) => b.status === 'OCCUPIED');
+          const activeTenants =
+            bedIds.length > 0
+              ? await tx
+                  .select({ id: schema.tenants.id })
+                  .from(schema.tenants)
+                  .where(
+                    and(
+                      inArray(schema.tenants.bedId, bedIds),
+                      eq(schema.tenants.organizationId, user.organizationId),
+                      isNull(schema.tenants.deletedAt),
+                      inArray(schema.tenants.status, ['ACTIVE', 'NOTICE'])
+                    )
+                  )
+              : [];
+          if (hasOccupiedBed || activeTenants.length > 0) {
+            throw new RoomCapacityError(
+              400,
+              'Cannot mark an occupied room as a Management room. Please vacate or shift active students first.'
+            );
+          }
+
+          if (bedIds.length > 0) {
+            // Detach historical LEFT/soft-deleted tenant references so bed deletion never violates FKs
+            await tx
+              .update(schema.tenants)
+              .set({ bedId: null, updatedAt: new Date() })
+              .where(
+                and(
+                  inArray(schema.tenants.bedId, bedIds),
+                  eq(schema.tenants.organizationId, user.organizationId)
+                )
+              );
+            await tx
+              .delete(schema.beds)
+              .where(
+                and(
+                  inArray(schema.beds.id, bedIds),
+                  eq(schema.beds.organizationId, user.organizationId)
+                )
+              );
+          }
+
+          const [updatedRoom] = await tx
+            .update(schema.rooms)
+            .set({
+              roomCategory: 'MANAGEMENT',
+              managementPurpose: parsed.data.managementPurpose ?? room.managementPurpose ?? 'OWNER_STAY',
+              managementNote:
+                parsed.data.managementNote !== undefined
+                  ? (parsed.data.managementNote?.trim() || null)
+                  : room.managementNote,
+              rentPerBed: 0,
+              updatedAt: new Date(),
+            })
+            .where(eq(schema.rooms.id, room.id))
+            .returning();
+
+          await auditTxWriter(tx, {
+            organizationId: user.organizationId,
+            propertyId: room.propertyId,
+            actorUserId: user.id,
+            actorName: user.name,
+            actorRole: user.role,
+            action: 'ROOM_CATEGORY_CONVERTED',
+            module: 'ROOM',
+            eventCategory: 'UPDATE',
+            entityType: 'ROOM',
+            entityId: room.id,
+            previousValue: { roomCategory: room.roomCategory, bedCount: roomBeds.length },
+            newValue: {
+              roomCategory: 'MANAGEMENT',
+              managementPurpose: updatedRoom.managementPurpose,
+              bedCount: 0,
+            },
+            metadata: {
+              propertyId: room.propertyId,
+              roomNumber: room.roomNumber,
+              managementPurpose: updatedRoom.managementPurpose,
+            },
+          });
+
+          return { room: updatedRoom, beds: [] as typeof roomBeds };
+        }
+
+        // Convert to RENTABLE
+        if (room.roomCategory === 'RENTABLE' && roomBeds.length > 0) {
+          return { room, beds: roomBeds };
+        }
+
+        const sharingCapacity = parsed.data.sharingCapacity ?? 1;
+        const rentPerBed = parsed.data.defaultMonthlyRent ?? 6000;
+        const [org] = await tx
+          .select()
+          .from(schema.organizations)
+          .where(eq(schema.organizations.id, user.organizationId))
+          .limit(1);
+        const [bedCountRow] = await tx
+          .select({ total: count() })
+          .from(schema.beds)
+          .innerJoin(schema.rooms, eq(schema.beds.roomId, schema.rooms.id))
+          .innerJoin(schema.properties, eq(schema.beds.propertyId, schema.properties.id))
+          .where(
+            and(
+              eq(schema.beds.organizationId, user.organizationId),
+              eq(schema.rooms.roomCategory, 'RENTABLE'),
+              isNull(schema.properties.deletedAt),
+              eq(schema.properties.recordStatus, 'ACTIVE')
+            )
+          );
+        const bedLimit = checkPlanBedLimit({
+          planTier: org?.planTier,
+          currentBeds: bedCountRow?.total ?? 0,
+          bedsToAdd: sharingCapacity,
+          subscription: org ?? null,
+        });
+        if (!bedLimit.allowed) {
+          throw new RoomCapacityError(
+            bedLimit.subscriptionBlocked ? 402 : 403,
+            bedLimit.message || 'Bed limit reached.'
+          );
+        }
+
+        const [updatedRoom] = await tx
+          .update(schema.rooms)
+          .set({
+            roomCategory: 'RENTABLE',
+            roomType: inferRoomTypeFromSharing(sharingCapacity),
+            managementPurpose: null,
+            managementNote: null,
+            rentPerBed,
+            isAc: parsed.data.isAc ?? room.isAc,
+            attachedBath: parsed.data.attachedBath ?? room.attachedBath,
+            updatedAt: new Date(),
+          })
+          .where(eq(schema.rooms.id, room.id))
+          .returning();
+
+        const createdBeds = await tx
+          .insert(schema.beds)
+          .values(
+            Array.from({ length: sharingCapacity }, (_, idx) => ({
+              organizationId: user.organizationId,
+              propertyId: room.propertyId,
+              floorId: room.floorId,
+              roomId: room.id,
+              bedLabel: bedLabelForNumber(idx + 1),
+              status: 'VACANT' as const,
+            }))
+          )
+          .returning();
+
+        await auditTxWriter(tx, {
+          organizationId: user.organizationId,
+          propertyId: room.propertyId,
+          actorUserId: user.id,
+          actorName: user.name,
+          actorRole: user.role,
+          action: 'ROOM_CATEGORY_CONVERTED',
+          module: 'ROOM',
+          eventCategory: 'UPDATE',
+          entityType: 'ROOM',
+          entityId: room.id,
+          previousValue: { roomCategory: room.roomCategory, bedCount: roomBeds.length },
+          newValue: { roomCategory: 'RENTABLE', bedCount: createdBeds.length, rentPerBed },
+          metadata: {
+            propertyId: room.propertyId,
+            roomNumber: room.roomNumber,
+            sharingCapacity,
+            rentPerBed,
+          },
+        });
+
+        return { room: updatedRoom, beds: createdBeds };
+      });
+
+      return res.json(converted);
+    } catch (err) {
+      if (err instanceof RoomCapacityError) {
+        return res.status(err.status).json({ error: err.message });
+      }
+      logServerError('properties.room_category_convert_failed', err, {
+        req,
+        res,
+        actorId: req.user?.id,
+        organizationId: req.user?.organizationId,
+      });
+      return res.status(500).json({ error: 'Failed to update room type' });
+    }
+  };
+
+  return { updateRoomHandler, updateBedHandler, convertRoomCategoryHandler };
+}
+
+export function createBulkRoomsHandler(deps: PropertyAttachmentDeps = {}) {
+  const database = deps.database ?? db;
+  const auditTxWriter = deps.auditTxWriter ?? recordAuditTx;
+
+  return async (req: AuthRequest, res: import('express').Response) => {
+    try {
+      const user = req.user!;
+      const propId = Number(req.params.id);
+      if (!Number.isSafeInteger(propId) || propId < 1) {
+        return res.status(404).json({ error: 'Property not found' });
+      }
+      if (!canAccessProperty(user, propId)) {
+        return res.status(403).json({ error: 'Access denied' });
+      }
+      const parsed = bulkCreateRoomsSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid bulk room payload' });
+      }
+
+      const result = await database.transaction(async (tx) => {
+        await acquireAdvisoryLockIfSupported(tx, 'org-room-bed-limit', user.organizationId);
+        await acquireAdvisoryLockIfSupported(tx, 'property-floor', propId);
+        await acquireAdvisoryLockIfSupported(tx, 'property-room', propId);
+
+        const [prop] = await tx
+          .select({ id: schema.properties.id, recordStatus: schema.properties.recordStatus })
+          .from(schema.properties)
+          .where(
+            and(
+              eq(schema.properties.id, propId),
+              eq(schema.properties.organizationId, user.organizationId),
+              isNull(schema.properties.deletedAt)
+            )
+          )
+          .for('update')
+          .limit(1);
+        if (!prop) {
+          throw new RoomCapacityError(404, 'Property not found.');
+        }
+        if (!isActiveHostelProperty(prop)) {
+          throw new RoomCapacityError(409, 'Archived or closed hostels cannot add active rooms or beds.');
+        }
+
+        const existingFloors = await tx
+          .select()
+          .from(schema.floors)
+          .where(and(eq(schema.floors.propertyId, propId), eq(schema.floors.organizationId, user.organizationId)))
+          .for('update');
+        const floorByNumber = new Map(existingFloors.map((f) => [f.floorNumber, f]));
+
+        const existingRooms = await tx
+          .select({ id: schema.rooms.id, roomNumber: schema.rooms.roomNumber })
+          .from(schema.rooms)
+          .where(and(eq(schema.rooms.propertyId, propId), eq(schema.rooms.organizationId, user.organizationId)))
+          .for('update');
+        const existingRoomByKey = new Map(
+          existingRooms.map((r) => [normalizeComparableText(r.roomNumber), r])
+        );
+
+        const skippedRoomNumbers: string[] = [];
+        const itemsToCreate: typeof parsed.data.rooms = [];
+        const seenPayloadKeys = new Set<string>();
+
+        for (const item of parsed.data.rooms) {
+          const key = normalizeComparableText(item.roomNumber);
+          if (seenPayloadKeys.has(key)) continue;
+          seenPayloadKeys.add(key);
+
+          const existingDup = existingRoomByKey.get(key);
+          if (existingDup) {
+            if (parsed.data.skipExisting) {
+              skippedRoomNumbers.push(item.roomNumber);
+              continue;
+            }
+            return { kind: 'DUPLICATE_ROOM' as const, dupRoom: existingDup };
+          }
+          itemsToCreate.push(item);
+        }
+
+        if (itemsToCreate.length === 0) {
+          return {
+            kind: 'OK' as const,
+            createdFloorsCount: 0,
+            createdRoomsCount: 0,
+            createdBedsCount: 0,
+            managementRoomsCount: 0,
+            skippedRoomNumbers,
+            createdRoomIds: [] as number[],
+          };
+        }
+
+        const neededFloors = new Map<number, string>();
+        for (const item of itemsToCreate) {
+          if (!floorByNumber.has(item.floorNumber) && !neededFloors.has(item.floorNumber)) {
+            neededFloors.set(
+              item.floorNumber,
+              item.floorLabel?.trim() || formatFloorDisplayName(item.floorNumber)
+            );
+          }
+        }
+
+        let createdFloorsCount = 0;
+        if (neededFloors.size > 0) {
+          const floorValues = [...neededFloors.entries()]
+            .sort(([a], [b]) => a - b)
+            .map(([floorNumber, name]) => ({
+              organizationId: user.organizationId,
+              propertyId: propId,
+              floorNumber,
+              name,
+            }));
+          const insertedFloors = await tx.insert(schema.floors).values(floorValues).returning();
+          createdFloorsCount = insertedFloors.length;
+          for (const f of insertedFloors) {
+            floorByNumber.set(f.floorNumber, f);
+          }
+        }
+
+        const [org] = await tx
+          .select()
+          .from(schema.organizations)
+          .where(eq(schema.organizations.id, user.organizationId))
+          .limit(1);
+        const [roomCountRow] = await tx
+          .select({ total: count() })
+          .from(schema.rooms)
+          .innerJoin(schema.properties, eq(schema.rooms.propertyId, schema.properties.id))
+          .where(
+            and(
+              eq(schema.rooms.organizationId, user.organizationId),
+              isNull(schema.properties.deletedAt),
+              eq(schema.properties.recordStatus, 'ACTIVE')
+            )
+          );
+        const roomLimit = checkPlanRoomLimit({
+          planTier: org?.planTier,
+          currentRooms: roomCountRow?.total ?? 0,
+          roomsToAdd: itemsToCreate.length,
+          subscription: org ?? null,
+        });
+        if (!roomLimit.allowed) {
+          throw new RoomCapacityError(
+            roomLimit.subscriptionBlocked ? 402 : 403,
+            roomLimit.message || 'Room limit reached.'
+          );
+        }
+
+        const totalBedsToAdd = itemsToCreate.reduce((sum, item) => {
+          const cat =
+            item.roomCategory ??
+            (item.roomType === 'MANAGEMENT' ? 'MANAGEMENT' : 'RENTABLE');
+          return sum + (cat === 'MANAGEMENT' ? 0 : item.sharingCapacity);
+        }, 0);
+
+        if (totalBedsToAdd > 0) {
+          const [bedCountRow] = await tx
+            .select({ total: count() })
+            .from(schema.beds)
+            .innerJoin(schema.rooms, eq(schema.beds.roomId, schema.rooms.id))
+            .innerJoin(schema.properties, eq(schema.beds.propertyId, schema.properties.id))
+            .where(
+              and(
+                eq(schema.beds.organizationId, user.organizationId),
+                eq(schema.rooms.roomCategory, 'RENTABLE'),
+                isNull(schema.properties.deletedAt),
+                eq(schema.properties.recordStatus, 'ACTIVE')
+              )
+            );
+          const bedLimit = checkPlanBedLimit({
+            planTier: org?.planTier,
+            currentBeds: bedCountRow?.total ?? 0,
+            bedsToAdd: totalBedsToAdd,
+            subscription: org ?? null,
+          });
+          if (!bedLimit.allowed) {
+            throw new RoomCapacityError(
+              bedLimit.subscriptionBlocked ? 402 : 403,
+              bedLimit.message || 'Bed limit reached.'
+            );
+          }
+        }
+
+        const roomValues = itemsToCreate.map((item) => {
+          const floor = floorByNumber.get(item.floorNumber)!;
+          const cat =
+            item.roomCategory ??
+            (item.roomType === 'MANAGEMENT' ? 'MANAGEMENT' : 'RENTABLE');
+          const isMgmt = cat === 'MANAGEMENT';
+          return {
+            organizationId: user.organizationId,
+            propertyId: propId,
+            floorId: floor.id,
+            roomNumber: item.roomNumber.trim(),
+            roomType: isMgmt ? ('SINGLE' as const) : inferRoomTypeFromSharing(item.sharingCapacity),
+            roomCategory: isMgmt ? ('MANAGEMENT' as const) : ('RENTABLE' as const),
+            managementPurpose: isMgmt ? (item.managementPurpose ?? 'OWNER_STAY') : null,
+            managementNote: isMgmt ? (item.managementNote?.trim() || null) : null,
+            isAc: item.isAc ?? false,
+            attachedBath: item.attachedBath ?? true,
+            rentPerBed: isMgmt ? 0 : item.defaultMonthlyRent,
+          };
+        });
+
+        const insertedRooms = await tx.insert(schema.rooms).values(roomValues).returning();
+        const itemByRoomNumber = new Map(
+          itemsToCreate.map((item) => [normalizeComparableText(item.roomNumber), item])
+        );
+
+        const bedsToInsert: Array<{
+          organizationId: number;
+          propertyId: number;
+          floorId: number;
+          roomId: number;
+          bedLabel: string;
+          status: 'VACANT';
+        }> = [];
+        let managementRoomsCount = 0;
+
+        for (const room of insertedRooms) {
+          if (room.roomCategory === 'MANAGEMENT') {
+            managementRoomsCount += 1;
+            continue;
+          }
+          const src = itemByRoomNumber.get(normalizeComparableText(room.roomNumber));
+          const cap = src?.sharingCapacity ?? 0;
+          for (let i = 1; i <= cap; i++) {
+            bedsToInsert.push({
+              organizationId: user.organizationId,
+              propertyId: propId,
+              floorId: room.floorId,
+              roomId: room.id,
+              bedLabel: bedLabelForNumber(i),
+              status: 'VACANT',
+            });
+          }
+        }
+
+        let createdBedsCount = 0;
+        const CHUNK_SIZE = 250;
+        for (let offset = 0; offset < bedsToInsert.length; offset += CHUNK_SIZE) {
+          const chunk = bedsToInsert.slice(offset, offset + CHUNK_SIZE);
+          const insertedBeds = await tx.insert(schema.beds).values(chunk).returning({ id: schema.beds.id });
+          createdBedsCount += insertedBeds.length;
+        }
+
+        await auditTxWriter(tx, {
+          organizationId: user.organizationId,
+          propertyId: propId,
+          actorUserId: user.id,
+          actorName: user.name,
+          actorRole: user.role,
+          action: 'BULK_ROOMS_CREATED',
+          module: 'ROOM',
+          eventCategory: 'CREATE',
+          entityType: 'PROPERTY',
+          entityId: propId,
+          idempotencyKey: parsed.data.idempotencyKey
+            ? `bulk-rooms:${propId}:${parsed.data.idempotencyKey}`
+            : undefined,
+          metadata: {
+            propertyId: propId,
+            createdFloorsCount,
+            createdRoomsCount: insertedRooms.length,
+            createdBedsCount,
+            managementRoomsCount,
+            skippedCount: skippedRoomNumbers.length,
+          },
+        });
+
+        return {
+          kind: 'OK' as const,
+          createdFloorsCount,
+          createdRoomsCount: insertedRooms.length,
+          createdBedsCount,
+          managementRoomsCount,
+          skippedRoomNumbers,
+          createdRoomIds: insertedRooms.map((r) => r.id),
+        };
+      });
+
+      if (result.kind === 'DUPLICATE_ROOM') {
+        return res.status(409).json(
+          buildConflictPayload({
+            error: `Room ${result.dupRoom.roomNumber} already exists in this hostel.`,
+            code: 'DUPLICATE_ROOM',
+            conflictRecord: {
+              entityType: 'ROOM',
+              id: result.dupRoom.id,
+              label: `Room ${result.dupRoom.roomNumber}`,
+              viewUrl: `/dashboard/properties?propertyId=${propId}`,
+            },
+          })
+        );
+      }
+
+      const { kind: _kind, ...payload } = result;
+      return res.status(201).json(payload);
+    } catch (err) {
+      if (err instanceof RoomCapacityError) {
+        return res.status(err.status).json({ error: err.message });
+      }
+      if (isPgUniqueViolation(err)) {
+        return res.status(409).json(
+          buildConflictPayload({
+            error: 'One or more room numbers already exist in this hostel.',
+            code: 'DUPLICATE_ROOM',
+          })
+        );
+      }
+      logServerError('properties.bulk_rooms_create_failed', err, {
+        req,
+        res,
+        actorId: req.user?.id,
+        organizationId: req.user?.organizationId,
+      });
+      return res.status(500).json({ error: 'Failed to bulk-create rooms' });
+    }
+  };
 }
 
 const roomAndBedHandlers = createRoomAndBedMutationHandlers();
+const bulkRoomsHandler = createBulkRoomsHandler();
 
+propertiesRouter.post('/:id/rooms/bulk', requireAuth, requireRole('OWNER', 'MANAGER'), bulkRoomsHandler);
 propertiesRouter.patch('/rooms/:roomId', requireAuth, requireRole('OWNER', 'MANAGER'), roomAndBedHandlers.updateRoomHandler);
+propertiesRouter.patch('/rooms/:roomId/type', requireAuth, requireRole('OWNER', 'MANAGER'), roomAndBedHandlers.convertRoomCategoryHandler);
+propertiesRouter.patch('/rooms/:roomId/category', requireAuth, requireRole('OWNER', 'MANAGER'), roomAndBedHandlers.convertRoomCategoryHandler);
 
 propertiesRouter.patch('/rooms/:roomId/capacity', requireAuth, requireRole('OWNER', 'MANAGER'),  async (req: AuthRequest, res) => {
   try {

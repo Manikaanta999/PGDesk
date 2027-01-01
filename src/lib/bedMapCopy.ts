@@ -12,10 +12,16 @@ export interface BedMapCopy {
   allFloors: string;
   addFloor: string;
   addRoom: string;
+  bulkAddRooms: string;
   addMenuLabel: string;
   editHostel: string;
   editRoom: string;
   setCapacity: string;
+  markAsManagement: string;
+  convertToRentable: string;
+  managementBadge: string;
+  nonBillableHint: string;
+  managementShort: string;
   blocksView: string;
   listView: string;
   searchPlaceholder: string;
@@ -65,10 +71,16 @@ const BED_MAP_COPY: Record<LanguageCode, BedMapCopy> = {
     allFloors: 'All',
     addFloor: '+ Floor',
     addRoom: 'Add Room & Beds',
+    bulkAddRooms: 'Bulk Add Floors / Rooms',
     addMenuLabel: '+ Add',
     editHostel: 'Edit Hostel',
     editRoom: 'Edit Room',
     setCapacity: 'Set Beds',
+    markAsManagement: 'Mark as Management Room',
+    convertToRentable: 'Convert to Rentable Room',
+    managementBadge: 'Management',
+    nonBillableHint: 'Non-billable internal room • 0 billable beds',
+    managementShort: 'Mgmt',
     blocksView: 'Blocks',
     listView: 'List',
     searchPlaceholder: 'Search room # or student name...',
@@ -115,11 +127,17 @@ const BED_MAP_COPY: Record<LanguageCode, BedMapCopy> = {
     free: 'ఖాళీ',
     allFloors: 'అన్నీ',
     addFloor: '+ ఫ్లోర్',
-    addRoom: 'గది చేర్చు',
+    addRoom: 'ఒక గది చేర్చు',
+    bulkAddRooms: 'బల్క్ గదులు / ఫ్లోర్లు చేర్చు',
     addMenuLabel: '+ చేర్చు',
     editHostel: 'హాస్టల్ మార్చు',
     editRoom: 'గది మార్చు',
     setCapacity: 'బెడ్ల సంఖ్య',
+    markAsManagement: 'మేనేజ్‌మెంట్ గదిగా మార్చు',
+    convertToRentable: 'అద్దె గదిగా మార్చు',
+    managementBadge: 'మేనేజ్‌మెంట్',
+    nonBillableHint: 'బిల్లు లేని అంతర్గత గది • 0 బెడ్లు',
+    managementShort: 'నిర్వహణ',
     blocksView: 'బ్లాక్స్',
     listView: 'లిస్ట్',
     searchPlaceholder: 'గది # లేదా పేరు వెతకండి...',

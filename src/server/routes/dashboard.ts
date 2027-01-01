@@ -66,6 +66,8 @@ export function createDashboardRouter(deps: DashboardRouterDeps = {}) {
           vacantBeds: 0,
           reservedBeds: 0,
           maintenanceBeds: 0,
+          rentableRooms: 0,
+          managementRoomsCount: 0,
           totalStudents: 0,
           collectedThisMonth: 0,
           pendingThisMonth: 0,
@@ -154,11 +156,18 @@ export function createDashboardRouter(deps: DashboardRouterDeps = {}) {
           .orderBy(desc(schema.payments.createdAt)),
       ]);
 
-    const totalBeds = allBeds.length;
-    const occupiedBeds = allBeds.filter((b) => b.status === 'OCCUPIED').length;
-    const vacantBeds = allBeds.filter((b) => b.status === 'VACANT').length;
-    const reservedBeds = allBeds.filter((b) => b.status === 'RESERVED').length;
-    const maintenanceBeds = allBeds.filter((b) => b.status === 'MAINTENANCE').length;
+    const rentableRoomIds = new Set(
+      allRooms.filter((r) => r.roomCategory !== 'MANAGEMENT').map((r) => r.id)
+    );
+    const rentableRooms = rentableRoomIds.size;
+    const managementRoomsCount = allRooms.length - rentableRooms;
+    const rentableBeds = allBeds.filter((b) => rentableRoomIds.has(b.roomId));
+
+    const totalBeds = rentableBeds.length;
+    const occupiedBeds = rentableBeds.filter((b) => b.status === 'OCCUPIED').length;
+    const vacantBeds = rentableBeds.filter((b) => b.status === 'VACANT').length;
+    const reservedBeds = rentableBeds.filter((b) => b.status === 'RESERVED').length;
+    const maintenanceBeds = rentableBeds.filter((b) => b.status === 'MAINTENANCE').length;
     const occupancyPct = totalBeds > 0 ? Math.round((occupiedBeds / totalBeds) * 100) : 0;
     const totalStudents = allTenants.filter(
       (t) => !isHistoricalTenantRecord(t) && (t.status === 'ACTIVE' || t.status === 'NOTICE')
@@ -405,7 +414,7 @@ export function createDashboardRouter(deps: DashboardRouterDeps = {}) {
     }
 
     const maintenanceBedsList = allBeds
-      .filter((b) => b.status === 'MAINTENANCE')
+      .filter((b) => b.status === 'MAINTENANCE' && rentableRoomIds.has(b.roomId))
       .map((b) => {
         const room = roomMap.get(b.roomId);
         const prop = propMap.get(b.propertyId);
@@ -496,6 +505,8 @@ export function createDashboardRouter(deps: DashboardRouterDeps = {}) {
         vacantBeds,
         reservedBeds,
         maintenanceBeds,
+        rentableRooms,
+        managementRoomsCount,
         totalStudents,
         collectedThisMonth,
         pendingThisMonth,
