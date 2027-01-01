@@ -29,9 +29,15 @@ type EmailProviderChannel = 'resend' | 'webhook';
 
 type ProviderAttempt =
   | { kind: 'accepted'; messageId?: string }
-  | { kind: 'rejected'; status: number }
-  | { kind: 'retryable'; status: number }
-  | { kind: 'ambiguous'; reason: 'timeout' | 'network' | 'server' | 'malformed'; status?: number };
+  | { kind: 'rejected'; status: number; providerErrorName?: string; providerErrorMessage?: string }
+  | { kind: 'retryable'; status: number; providerErrorName?: string; providerErrorMessage?: string }
+  | {
+      kind: 'ambiguous';
+      reason: 'timeout' | 'network' | 'server' | 'malformed';
+      status?: number;
+      providerErrorName?: string;
+      providerErrorMessage?: string;
+    };
 
 export type OutboxEmailResult =
   | { kind: 'accepted'; channel: EmailProviderChannel; messageId?: string }
@@ -109,12 +115,63 @@ function getResendMessageId(value: unknown): string | undefined {
   return value.id;
 }
 
-function classifyHttpFailure(status: number): ProviderAttempt {
-  if (status === 429) return { kind: 'retryable', status };
-  if (status >= 400 && status < 500 && status !== 408 && status !== 409) {
-    return { kind: 'rejected', status };
+function sanitizeProviderErrorText(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const cleaned = raw.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return cleaned ? cleaned.slice(0, 200) : undefined;
+}
+
+async function readProviderErrorDetails(
+  response: Response
+): Promise<{ providerErrorName?: string; providerErrorMessage?: string }> {
+  try {
+    const rawText = await response.text();
+    if (!rawText) return {};
+    try {
+      const parsed = JSON.parse(rawText) as {
+        name?: unknown;
+        message?: unknown;
+        error?: unknown;
+      };
+      const nestedError =
+        typeof parsed?.error === 'object' && parsed.error !== null
+          ? (parsed.error as { name?: unknown; message?: unknown })
+          : null;
+      const providerErrorName = sanitizeProviderErrorText(parsed?.name ?? nestedError?.name);
+      const providerErrorMessage = sanitizeProviderErrorText(
+        parsed?.message ??
+          nestedError?.message ??
+          (typeof parsed?.error === 'string' ? parsed.error : undefined)
+      );
+      if (providerErrorName || providerErrorMessage) {
+        return {
+          ...(providerErrorName ? { providerErrorName } : {}),
+          ...(providerErrorMessage ? { providerErrorMessage } : {}),
+        };
+      }
+    } catch {
+      // Fall back to sanitized plain-text snippet
+    }
+    const fallback = sanitizeProviderErrorText(rawText);
+    return fallback ? { providerErrorMessage: fallback } : {};
+  } catch {
+    return {};
   }
-  return { kind: 'ambiguous', reason: 'server', status };
+}
+
+function classifyHttpFailure(
+  status: number,
+  details?: { providerErrorName?: string; providerErrorMessage?: string }
+): ProviderAttempt {
+  const extra = {
+    ...(details?.providerErrorName ? { providerErrorName: details.providerErrorName } : {}),
+    ...(details?.providerErrorMessage ? { providerErrorMessage: details.providerErrorMessage } : {}),
+  };
+  if (status === 429) return { kind: 'retryable', status, ...extra };
+  if (status >= 400 && status < 500 && status !== 408 && status !== 409) {
+    return { kind: 'rejected', status, ...extra };
+  }
+  return { kind: 'ambiguous', reason: 'server', status, ...extra };
 }
 
 async function sendWithResend(
@@ -144,8 +201,8 @@ async function sendWithResend(
 
       if (!response.ok) {
         const status = response.status;
-        await response.body?.cancel();
-        return classifyHttpFailure(status);
+        const details = await readProviderErrorDetails(response);
+        return classifyHttpFailure(status, details);
       }
 
       let payload: unknown;
@@ -193,8 +250,12 @@ async function sendWithWebhook(
         }),
         signal,
       });
+      if (!response.ok) {
+        const details = await readProviderErrorDetails(response);
+        return classifyHttpFailure(response.status, details);
+      }
       await response.body?.cancel();
-      return response.ok ? { kind: 'accepted' } : classifyHttpFailure(response.status);
+      return { kind: 'accepted' };
     });
   } catch (error) {
     if (error instanceof EmailRequestTimeoutError) {
@@ -208,17 +269,27 @@ function logProviderAttemptFailure(
   channel: EmailProviderChannel,
   attempt: Exclude<ProviderAttempt, { kind: 'accepted' }>
 ): void {
+  const detailContext = {
+    ...(attempt.providerErrorName ? { providerErrorName: attempt.providerErrorName } : {}),
+    ...(attempt.providerErrorMessage ? { providerErrorMessage: attempt.providerErrorMessage } : {}),
+  };
   if (attempt.kind === 'rejected') {
     logServerError('mailer.provider_rejected', undefined, {
-      context: { channel, kind: attempt.kind, httpStatus: attempt.status },
+      context: { channel, kind: attempt.kind, httpStatus: attempt.status, ...detailContext },
     });
   } else if (attempt.kind === 'retryable') {
     logServerError('mailer.provider_retryable', undefined, {
-      context: { channel, kind: attempt.kind, httpStatus: attempt.status },
+      context: { channel, kind: attempt.kind, httpStatus: attempt.status, ...detailContext },
     });
   } else {
     logServerError('mailer.provider_ambiguous', undefined, {
-      context: { channel, kind: attempt.kind, reason: attempt.reason, httpStatus: attempt.status },
+      context: {
+        channel,
+        kind: attempt.kind,
+        reason: attempt.reason,
+        httpStatus: attempt.status,
+        ...detailContext,
+      },
     });
   }
 }
@@ -234,7 +305,18 @@ function toOutboxResult(
       ...(attempt.messageId !== undefined ? { messageId: attempt.messageId } : {}),
     };
   }
-  return { ...attempt, channel };
+  if (attempt.kind === 'rejected') {
+    return { kind: 'rejected', channel, status: attempt.status };
+  }
+  if (attempt.kind === 'retryable') {
+    return { kind: 'retryable', channel, status: attempt.status };
+  }
+  return {
+    kind: 'ambiguous',
+    channel,
+    reason: attempt.reason,
+    ...(attempt.status !== undefined ? { status: attempt.status } : {}),
+  };
 }
 
 function logDeliveryUnavailable(): void {

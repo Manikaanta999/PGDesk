@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, asc, desc, eq, inArray, isNull, ne } from 'drizzle-orm';
+import { and, asc, count, desc, eq, ilike, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import { Response, Router } from 'express';
 import { z } from 'zod';
 import { db, schema } from '../../db/index.ts';
@@ -33,6 +33,7 @@ import {
 } from '../../lib/validation.ts';
 import { AuthRequest } from '../../middleware/auth.ts';
 import { recordAuditTx } from '../audit.ts';
+import { EmailDailyQuotaExceededError } from '../emailQuota.ts';
 import { emailTemplates } from '../emailTemplates.ts';
 import { validateEmailForAccountFlow } from '../emailValidation.ts';
 import {
@@ -42,6 +43,11 @@ import {
   InvitationConflictError,
   revokeInvitation,
 } from '../invitations.ts';
+import {
+  extractEmailDomain,
+  isEmailDeliveryConfigured,
+  resolveEmailFromAddress,
+} from '../mailer.ts';
 import { loadUploadedMediaMetaMap, splitPropertyMedia } from '../propertyMediaDb.ts';
 import { loadPropertyReviewMetaMap } from '../propertyReviewMeta.ts';
 import { logServerError } from '../safeLogger.ts';
@@ -327,7 +333,44 @@ export function createPlatformDirectoryHostelsRouter(deps: PlatformDirectoryHost
 
   router.get('/', async (req: AuthRequest, res: Response) => {
     try {
-      const [curatedRows, claimRows] = await Promise.all([
+      const rawQuery = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+      const searchTokens = rawQuery
+        ? rawQuery
+            .toLowerCase()
+            .split(/\s+/)
+            .map((token) => token.replace(/[%_\\]/g, '').trim())
+            .filter(Boolean)
+            .slice(0, 6)
+        : [];
+
+      const baseWhere = and(
+        eq(schema.properties.listingOrigin, 'ADMIN_CURATED'),
+        isNull(schema.properties.deletedAt),
+        ne(schema.organizations.slug, PLATFORM_ORG_SLUG)
+      );
+
+      const searchWhere =
+        searchTokens.length > 0
+          ? and(
+              baseWhere,
+              ...searchTokens.map((token) => {
+                const pattern = `%${token}%`;
+                return or(
+                  ilike(schema.properties.name, pattern),
+                  ilike(schema.properties.locality, pattern),
+                  ilike(schema.properties.city, pattern),
+                  ilike(schema.properties.address, pattern),
+                  ilike(schema.properties.slug, pattern),
+                  ilike(schema.properties.genderType, pattern),
+                  ilike(schema.properties.ownerClaimStatus, pattern),
+                  ilike(schema.properties.description, pattern),
+                  sql`${schema.properties.nearbyLandmarks}::text ILIKE ${pattern}`
+                );
+              })
+            )
+          : baseWhere;
+
+      const [curatedRows, totalCountRows, claimRows] = await Promise.all([
         database
           .select({
             property: schema.properties,
@@ -340,15 +383,17 @@ export function createPlatformDirectoryHostelsRouter(deps: PlatformDirectoryHost
             schema.organizations,
             eq(schema.properties.organizationId, schema.organizations.id)
           )
-          .where(
-            and(
-              eq(schema.properties.listingOrigin, 'ADMIN_CURATED'),
-              isNull(schema.properties.deletedAt),
-              ne(schema.organizations.slug, PLATFORM_ORG_SLUG)
-            )
-          )
+          .where(searchWhere)
           .orderBy(desc(schema.properties.createdAt), desc(schema.properties.id))
-          .limit(200),
+          .limit(searchTokens.length > 0 ? 250 : 500),
+        database
+          .select({ total: count() })
+          .from(schema.properties)
+          .innerJoin(
+            schema.organizations,
+            eq(schema.properties.organizationId, schema.organizations.id)
+          )
+          .where(baseWhere),
         database
           .select({
             claim: schema.hostelClaimRequests,
@@ -366,12 +411,15 @@ export function createPlatformDirectoryHostelsRouter(deps: PlatformDirectoryHost
           .limit(150),
       ]);
 
+      const totalHostels = Number(totalCountRows[0]?.total ?? curatedRows.length);
+
       const mediaMetaMap = await loadUploadedMediaMetaMap(
         curatedRows.map(({ property }) => (Array.isArray(property.photos) ? property.photos : [])),
         database
       );
 
       return res.json({
+        totalHostels,
         hostels: curatedRows.map(({ property, accountTier, subscriptionStatus }) => {
           const media = splitPropertyMedia(
             Array.isArray(property.photos) ? property.photos : [],
@@ -1210,6 +1258,16 @@ export function createPlatformDirectoryHostelsRouter(deps: PlatformDirectoryHost
         return res.status(409).json({ error: 'This hostel has already been claimed by an owner.' });
       }
 
+      const [priorOrg] = await database
+        .select({
+          accountTier: schema.organizations.accountTier,
+          email: schema.organizations.email,
+          phone: schema.organizations.phone,
+        })
+        .from(schema.organizations)
+        .where(eq(schema.organizations.id, prop.organizationId))
+        .limit(1);
+
       await database
         .update(schema.organizations)
         .set({
@@ -1249,6 +1307,8 @@ export function createPlatformDirectoryHostelsRouter(deps: PlatformDirectoryHost
           role: 'OWNER',
           token: invitation.token,
           organizationName: prop.name,
+          organizationId: prop.organizationId,
+          actorUserId: actor.id,
           customEmail,
         });
       } catch (err) {
@@ -1259,13 +1319,50 @@ export function createPlatformDirectoryHostelsRouter(deps: PlatformDirectoryHost
           actorName: actor.name,
           actorRole: 'ADMIN',
           reason: 'Handover activation email delivery failed',
-        });
+        }).catch(() => {});
+        await database
+          .update(schema.invitations)
+          .set({ idempotencyKey: 'delivery-failed' })
+          .where(
+            and(
+              eq(schema.invitations.id, invitation.invitation.id),
+              eq(schema.invitations.organizationId, prop.organizationId)
+            )
+          )
+          .catch(() => {});
+        if (priorOrg) {
+          await database
+            .update(schema.organizations)
+            .set({
+              accountTier: priorOrg.accountTier,
+              email: priorOrg.email,
+              phone: priorOrg.phone,
+              updatedAt: new Date(),
+            })
+            .where(eq(schema.organizations.id, prop.organizationId))
+            .catch(() => {});
+        }
         logServerError('platform.directory_activation_email_failed', err, {
           req,
           res,
           actorId: actor.id,
           organizationId: prop.organizationId,
+          context: {
+            propertyId: prop.id,
+            claimId: parsed.data.claimId ?? null,
+            hasResendKey: Boolean(process.env.RESEND_API_KEY?.trim()),
+            hasEmailWebhook: Boolean(process.env.EMAIL_WEBHOOK_URL?.trim()),
+            fromDomain: extractEmailDomain(resolveEmailFromAddress()),
+            requireEmailVerificationFlag: process.env.REQUIRE_EMAIL_VERIFICATION ?? 'unset',
+            emailDeliveryConfigured: isEmailDeliveryConfigured(),
+          },
         });
+        if (err instanceof EmailDailyQuotaExceededError) {
+          return res.status(429).json({
+            error: err.message,
+            code: err.code,
+          });
+        }
         return res.status(503).json({
           error: 'Could not send activation email right now. Please verify email configuration.',
         });

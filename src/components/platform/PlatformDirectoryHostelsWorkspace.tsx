@@ -147,11 +147,14 @@ const inputClass =
 export function PlatformDirectoryHostelsWorkspace() {
   const { showToast } = useToast();
   const [hostels, setHostels] = useState<DirectoryHostelRow[]>([]);
+  const [totalHostels, setTotalHostels] = useState<number>(0);
   const [claims, setClaims] = useState<HostelClaimRequestRow[]>([]);
   const [pendingReviews, setPendingReviews] = useState<PendingHeldReviewRow[]>([]);
   const [loading, setLoading] = useState(true);
+  const [searchingHostels, setSearchingHostels] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [activeTab, setActiveTab] = useState<'hostels' | 'claims' | 'reviews'>('hostels');
 
   // Create Hostel Form
@@ -238,19 +241,27 @@ export function PlatformDirectoryHostelsWorkspace() {
     accepted: Array<{ name: string; locality: string; city: string; genderType: string }>;
   } | null>(null);
 
-  const loadData = useCallback(async () => {
+  const debouncedSearchRef = useRef('');
+  debouncedSearchRef.current = debouncedSearch;
+  const didMountSearchRef = useRef(false);
+
+  const loadData = useCallback(async (qOverride?: string) => {
     setLoading(true);
     try {
+      const q = (qOverride ?? debouncedSearchRef.current).trim();
+      const qs = q ? `?q=${encodeURIComponent(q)}` : '';
       const [res, heldRes] = await Promise.all([
         apiFetch<{
+          totalHostels?: number;
           hostels: DirectoryHostelRow[];
           claimRequests: HostelClaimRequestRow[];
-        }>('/api/platform/directory-hostels'),
+        }>(`/api/platform/directory-hostels${qs}`),
         apiFetch<{ reviews: PendingHeldReviewRow[] }>(
           '/api/platform/directory-hostels/reviews/pending'
         ).catch(() => ({ reviews: [] })),
       ]);
       setHostels(res.hostels);
+      setTotalHostels(typeof res.totalHostels === 'number' ? res.totalHostels : res.hostels.length);
       setClaims(res.claimRequests);
       setPendingReviews(heldRes.reviews);
       setError(null);
@@ -260,6 +271,45 @@ export function PlatformDirectoryHostelsWorkspace() {
       setLoading(false);
     }
   }, []);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(search.trim());
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [search]);
+
+  useEffect(() => {
+    if (!didMountSearchRef.current) {
+      didMountSearchRef.current = true;
+      return;
+    }
+    let cancelled = false;
+    const fetchSearch = async () => {
+      setSearchingHostels(true);
+      try {
+        const qs = debouncedSearch ? `?q=${encodeURIComponent(debouncedSearch)}` : '';
+        const res = await apiFetch<{
+          totalHostels?: number;
+          hostels: DirectoryHostelRow[];
+        }>(`/api/platform/directory-hostels${qs}`);
+        if (!cancelled) {
+          setHostels(res.hostels);
+          if (typeof res.totalHostels === 'number') {
+            setTotalHostels(res.totalHostels);
+          }
+        }
+      } catch {
+        // Keep current loaded list if background search fails transiently
+      } finally {
+        if (!cancelled) setSearchingHostels(false);
+      }
+    };
+    void fetchSearch();
+    return () => {
+      cancelled = true;
+    };
+  }, [debouncedSearch]);
 
   const handleBulkPreviewOrImport = async (dryRun: boolean) => {
     if (!bulkCsvText.trim() || bulkBusy) {
@@ -751,14 +801,28 @@ export function PlatformDirectoryHostelsWorkspace() {
   };
 
   const pendingClaimsCount = claims.filter((c) => c.status === 'PENDING').length;
+  const searchTokens = search
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean);
   const filteredHostels = hostels.filter((h) => {
-    if (!search.trim()) return true;
-    const q = search.trim().toLowerCase();
-    return (
-      h.name.toLowerCase().includes(q) ||
-      h.locality.toLowerCase().includes(q) ||
-      h.city.toLowerCase().includes(q)
-    );
+    if (searchTokens.length === 0) return true;
+    const haystack = [
+      h.name,
+      h.locality,
+      h.city,
+      h.address,
+      h.slug,
+      h.genderType,
+      h.ownerClaimStatus,
+      h.description,
+      ...(Array.isArray(h.nearbyLandmarks) ? h.nearbyLandmarks : []),
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    return searchTokens.every((token) => haystack.includes(token));
   });
 
   return (
@@ -808,7 +872,7 @@ export function PlatformDirectoryHostelsWorkspace() {
                 : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
             }`}
           >
-            Curated Hostels ({hostels.length})
+            Curated Hostels ({totalHostels || hostels.length})
           </button>
           <button
             type="button"
@@ -846,15 +910,25 @@ export function PlatformDirectoryHostelsWorkspace() {
         </div>
 
         {activeTab === 'hostels' && (
-          <div className="relative w-full sm:w-72">
+          <div className="relative w-full sm:w-80">
             <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search hostel, locality, city..."
-              className="pg-input min-h-[40px] w-full py-2 pr-3 pl-9 text-sm"
+              placeholder="Search name, area, landmark, city..."
+              className="pg-input min-h-[40px] w-full py-2 pr-9 pl-9 text-sm"
             />
+            {search.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setSearch('')}
+                aria-label="Clear curated hostel search"
+                className="absolute top-1/2 right-1.5 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-white/10 dark:hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -871,11 +945,28 @@ export function PlatformDirectoryHostelsWorkspace() {
         <PageSkeleton variant="cards" rows={4} label="Loading directory hostels" />
       ) : activeTab === 'hostels' ? (
         filteredHostels.length === 0 ? (
-          <EmptyState
-            icon={<Building2 className="h-5 w-5" />}
-            title="No curated area hostels added yet"
-            description="Click “Add Area Hostel” to list local hostels so students see real results in that area."
-          />
+          search.trim() ? (
+            <EmptyState
+              icon={<Search className="h-5 w-5" />}
+              title={searchingHostels ? 'Searching curated hostels...' : 'No matching curated hostels'}
+              description={`No curated hostels matched "${search.trim()}". Try fewer keywords or clear search.`}
+              action={
+                <button
+                  type="button"
+                  onClick={() => setSearch('')}
+                  className="pg-btn-secondary min-h-[38px] px-4 py-2 text-xs"
+                >
+                  Clear search
+                </button>
+              }
+            />
+          ) : (
+            <EmptyState
+              icon={<Building2 className="h-5 w-5" />}
+              title="No curated area hostels added yet"
+              description="Click “Add Area Hostel” to list local hostels so students see real results in that area."
+            />
+          )
         ) : (
           <div className="grid gap-4 md:grid-cols-2">
             {filteredHostels.map((h) => {
