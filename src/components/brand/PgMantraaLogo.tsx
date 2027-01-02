@@ -1,3 +1,7 @@
+import { useContext, useRef } from 'react';
+import { LanguageContext } from '../../context/LanguageContext';
+import { ToastContext } from '../../context/ToastContext';
+
 export interface PgMantraaLogoProps {
   variant?: 'full' | 'icon-only';
   size?: 'sm' | 'md' | 'lg' | 'xl';
@@ -28,8 +32,9 @@ const BADGE_SIZE_CLASSES = {
 } as const;
 
 /**
- * Official PGMantra logo component rendering the uploaded Light & Dark mode
- * square, circular, and transparent lockup image assets across all pages.
+ * Official PGMantra logo component rendering Light & Dark mode lockup assets,
+ * including a subtle 5-click "Paper Register" nod that briefly tints the canvas
+ * for 3 seconds and shows a bilingual toast.
  */
 export function PgMantraaLogo({
   variant = 'full',
@@ -37,6 +42,11 @@ export function PgMantraaLogo({
   shape = 'auto',
   className = '',
 }: PgMantraaLogoProps) {
+  const { showToast } = useContext(ToastContext);
+  const { language } = useContext(LanguageContext);
+  const clickTimestampsRef = useRef<number[]>([]);
+  const revertTimerRef = useRef<number | null>(null);
+
   let lightSrc = '/images/brand/logo-light.webp';
   let darkSrc = '/images/brand/logo-dark.webp';
   let sizeClass: string = FULL_HEIGHT_CLASSES[size];
@@ -58,8 +68,37 @@ export function PgMantraaLogo({
   const shapeRadius =
     shape === 'circle' ? 'rounded-full' : shape === 'square' ? 'rounded-2xl shadow-sm' : '';
 
+  const handleLogoTap = () => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const now = Date.now();
+    const recent = clickTimestampsRef.current.filter((t) => now - t <= 2500);
+    recent.push(now);
+    clickTimestampsRef.current = recent;
+
+    if (recent.length >= 5) {
+      clickTimestampsRef.current = [];
+      document.documentElement.classList.add('pg-ledger-paper-nod');
+      if (revertTimerRef.current !== null) {
+        window.clearTimeout(revertTimerRef.current);
+      }
+      revertTimerRef.current = window.setTimeout(() => {
+        document.documentElement.classList.remove('pg-ledger-paper-nod');
+        revertTimerRef.current = null;
+      }, 3000);
+      showToast(
+        language === 'te'
+          ? 'కాగితపు రిజిస్టర్‌ను వదిలేసినందుకు సంతోషంగా ఉంది.'
+          : 'Glad we left the paper register behind.',
+        'info'
+      );
+    }
+  };
+
   return (
-    <span className={`inline-flex shrink-0 items-center justify-center ${className}`}>
+    <span
+      onClick={handleLogoTap}
+      className={`inline-flex shrink-0 items-center justify-center ${className}`}
+    >
       <img
         src={lightSrc}
         alt="PGMantra"

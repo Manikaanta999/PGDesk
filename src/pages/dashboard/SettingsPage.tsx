@@ -17,6 +17,7 @@ import {
 import { AccountSettingsPanel } from '../../components/account/AccountSettingsPanel';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { WhatsAppIntegrationCard } from '../../components/settings/WhatsAppIntegrationCard';
+import { isFestivalThemesEnabled, setFestivalThemesEnabled } from '../../lib/festivals';
 import { AccessibleModal } from '../../components/ui/AccessibleModal';
 import { AuthorizedImage } from '../../components/ui/AuthorizedImage';
 import { ErrorRetryCard } from '../../components/ui/ErrorRetryCard';
@@ -40,7 +41,9 @@ import {
 
 export function SettingsPage() {
   const { user, organization, refreshSession } = useAuth();
-  const { tHeading } = useLanguage();
+  const { tHeading, language } = useLanguage();
+  const isTe = language === 'te';
+  const [seasonalAccentsEnabled, setSeasonalAccentsEnabled] = useState(() => isFestivalThemesEnabled());
   const { showToast } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -1177,6 +1180,38 @@ export function SettingsPage() {
 
             {isOwner && (
               <>
+                <div className="pg-card-static flex flex-wrap items-center justify-between gap-3 p-5">
+                  <div>
+                    <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-white">
+                      {isTe ? 'పండుగ శుభాకాంక్షలు & సీజనల్ థీమ్స్' : 'Seasonal accents & wishes'}
+                    </h2>
+                    <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                      {isTe
+                        ? 'పండుగ రోజుల్లో హెడర్ బ్యాక్‌డ్రాప్ మరియు శుభాకాంక్షల బ్యాడ్జ్‌ను చూపించు (సూచికలను తగ్గించవచ్చు).'
+                        : 'Show quiet, non-overlapping seasonal header accents and festival wishes (turn off anytime for shared warden tablets).'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={seasonalAccentsEnabled}
+                    onClick={() => {
+                      const next = !seasonalAccentsEnabled;
+                      setSeasonalAccentsEnabled(next);
+                      setFestivalThemesEnabled(next);
+                      showToast(next ? 'Seasonal accents turned ON.' : 'Seasonal accents turned OFF.');
+                    }}
+                    className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors ${
+                      seasonalAccentsEnabled ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-slate-700'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                        seasonalAccentsEnabled ? 'translate-x-6' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
                 <WhatsAppIntegrationCard />
                 <div className="grid gap-6 lg:grid-cols-2">
                   <div className="pg-card-static p-6">

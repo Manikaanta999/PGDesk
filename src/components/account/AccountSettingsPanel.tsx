@@ -22,6 +22,10 @@ import { useToast } from '../../context/ToastContext';
 import { apiFetch } from '../../lib/api';
 import { formatDateIN, formatIndianPhone } from '../../lib/format';
 import {
+  isFestivalThemesEnabled,
+  setFestivalThemesEnabled,
+} from '../../lib/festivals';
+import {
   NotificationPrefsShape,
   sanitizeNotificationPrefs,
   validatePasswordChangeInput,
@@ -221,6 +225,7 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
   const [notifPrefs, setNotifPrefs] = useState<NotificationPrefsShape>(sanitizeNotificationPrefs(null));
   const [savingNotifs, setSavingNotifs] = useState(false);
   const [rentReminderConsent, setRentReminderConsent] = useState({ email: false, whatsapp: false });
+  const [seasonalAccentsEnabled, setSeasonalAccentsEnabled] = useState(() => isFestivalThemesEnabled());
   const [savingConsent, setSavingConsent] = useState(false);
 
   // Sessions
@@ -1520,6 +1525,26 @@ export function AccountSettingsPanel({ initialSection = 'profile' }: AccountSett
                 type="checkbox"
                 checked={notifPrefs.complaintUpdates}
                 onChange={(e) => setNotifPrefs({ ...notifPrefs, complaintUpdates: e.target.checked })}
+                className="h-4 w-4 accent-teal-700"
+              />
+            </label>
+
+            <label className="flex cursor-pointer items-center justify-between gap-4 py-3.5">
+              <div>
+                <p className="font-medium text-slate-900 dark:text-white">Seasonal accents &amp; wishes</p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Show subtle festival header accents and bilingual wishes on festival days.
+                </p>
+              </div>
+              <input
+                type="checkbox"
+                checked={seasonalAccentsEnabled}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  setSeasonalAccentsEnabled(next);
+                  setFestivalThemesEnabled(next);
+                  showToast(next ? 'Seasonal accents enabled.' : 'Seasonal accents hidden.');
+                }}
                 className="h-4 w-4 accent-teal-700"
               />
             </label>

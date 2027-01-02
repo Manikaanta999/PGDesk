@@ -31,6 +31,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { PgMantraaLogo } from '../brand/PgMantraaLogo';
+import { FestivalAmbientLayer } from '../common/FestivalAmbientLayer';
 import { SeoHead } from '../seo/SeoHead';
 import { AuthorizedImage } from '../ui/AuthorizedImage';
 import { LanguageSwitcher } from '../ui/LanguageSwitcher';
@@ -414,8 +415,9 @@ export function DashboardLayout({
 
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col lg:min-h-0">
-        <header className="sticky top-0 z-30 flex flex-col gap-2.5 border-b border-slate-200/80 bg-white/95 px-3 py-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-6 sm:py-3 md:backdrop-blur-lg dark:border-white/10 dark:bg-[#030712]/95">
-          <div className="flex min-w-0 flex-1 items-center justify-between gap-1.5 sm:gap-2">
+        <header className="sticky top-0 z-30 flex flex-col gap-2.5 overflow-hidden border-b border-slate-200/80 bg-white/95 px-3 py-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-6 sm:py-3 md:backdrop-blur-lg dark:border-white/10 dark:bg-[#030712]/95">
+          <FestivalAmbientLayer />
+          <div className="relative z-10 flex min-w-0 flex-1 items-center justify-between gap-1.5 sm:gap-2">
             <div className="min-w-0 flex-1">
               {breadcrumb && (
                 <p
@@ -530,7 +532,7 @@ export function DashboardLayout({
           </div>
 
           <div
-            className={`${actions && !hideActionsOnMobile ? 'flex' : 'hidden sm:flex'} w-full flex-wrap items-center gap-2 sm:w-auto sm:shrink-0 sm:justify-end`}
+            className={`relative z-10 ${actions && !hideActionsOnMobile ? 'flex' : 'hidden sm:flex'} w-full flex-wrap items-center gap-2 sm:w-auto sm:shrink-0 sm:justify-end`}
           >
             {inlineHeaderControl && <div className="hidden sm:block">{inlineHeaderControl}</div>}
             {actions}

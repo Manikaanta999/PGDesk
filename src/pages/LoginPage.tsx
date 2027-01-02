@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { AlertCircle, ArrowLeft, ArrowRight, Eye, EyeOff, LogOut, Moon, Sun } from 'lucide-react';
 import { LanguageSwitcher } from '../components/ui/LanguageSwitcher';
 import { PgMantraaLogo } from '../components/brand/PgMantraaLogo';
+import { FestivalAmbientLayer } from '../components/common/FestivalAmbientLayer';
 import { FestivalWishBanner } from '../components/common/FestivalWishBanner';
 import { SeoHead } from '../components/seo/SeoHead';
 import { useAuth } from '../context/AuthContext';
@@ -300,7 +301,10 @@ export function LoginPage() {
     'mt-1 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 dark:border-slate-700 dark:bg-[#09121B] dark:text-slate-100 dark:placeholder:text-slate-400 dark:focus:border-emerald-500 dark:focus:ring-emerald-500/20';
 
   return (
-    <div className="pg-canvas-grid flex min-h-screen flex-col justify-center px-4 py-12">
+    <div className="pg-canvas-grid relative flex min-h-screen flex-col justify-center overflow-x-clip px-4 py-12">
+      <div className="pointer-events-none absolute inset-x-0 top-0 h-36 overflow-hidden">
+        <FestivalAmbientLayer />
+      </div>
       <SeoHead
         title="Sign In | PGMantra"
         description="Sign in to your PGMantra owner, manager, or student resident account."
@@ -359,11 +363,11 @@ export function LoginPage() {
           </div>
         )}
 
-        <div className="pg-card-static mt-4 p-7 sm:p-8">
-          <div className="mb-4 flex justify-center">
+        <div className="relative z-10 pg-card-static mt-4 p-7 sm:p-8">
+          <div className="mb-3 flex flex-col items-center gap-2.5">
             <PgMantraaLogo shape="circle" size="xl" />
+            <FestivalWishBanner variant="subtle" />
           </div>
-          <FestivalWishBanner variant="subtle" className="mb-4" />
           {authError && (
             <div
               role="alert"

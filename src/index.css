@@ -167,10 +167,24 @@
   }
 }
 
+/* Initial-load-only stagger helper (45ms per card) */
+.pg-stagger-item {
+  animation: pg-fade-up 210ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* Brief 3-second warm paper-ledger Easter egg nod triggered by 5 logo clicks */
+.pg-ledger-paper-nod body {
+  background-color: #fbf7eb !important;
+  transition: background-color 220ms ease-out;
+}
+.dark.pg-ledger-paper-nod body {
+  background-color: #16130d !important;
+}
+
 @keyframes pg-fade-up {
   from {
     opacity: 0;
-    transform: translateY(8px);
+    transform: translateY(6px);
   }
   to {
     opacity: 1;
@@ -190,7 +204,7 @@
 @keyframes pg-stage-in {
   from {
     opacity: 0;
-    transform: translateY(6px) scale(0.99);
+    transform: translateY(4px) scale(0.992);
   }
   to {
     opacity: 1;
@@ -201,7 +215,7 @@
 @keyframes pg-modal-in {
   from {
     opacity: 0;
-    transform: scale(0.98) translateY(6px);
+    transform: scale(0.985) translateY(5px);
   }
   to {
     opacity: 1;
@@ -240,95 +254,48 @@
 }
 
 @keyframes pg-festival-drift-up {
-  0% {
-    transform: translate3d(0, 108vh, 0) rotate(-6deg) scale(0.92);
-    opacity: 0;
-  }
-  12% {
-    opacity: 0.92;
+  0%, 100% {
+    transform: translate3d(0, 10px, 0) rotate(-3deg);
+    opacity: 0.72;
   }
   50% {
-    transform: translate3d(18px, 48vh, 0) rotate(8deg) scale(1.06);
-    opacity: 0.85;
-  }
-  88% {
-    opacity: 0.9;
-  }
-  100% {
-    transform: translate3d(-12px, -12vh, 0) rotate(-5deg) scale(0.95);
-    opacity: 0;
+    transform: translate3d(8px, -12px, 0) rotate(4deg);
+    opacity: 1;
   }
 }
 
 @keyframes pg-festival-drift-down {
-  0% {
-    transform: translate3d(0, -10vh, 0) rotate(0deg) scale(0.9);
-    opacity: 0;
-  }
-  12% {
-    opacity: 0.92;
+  0%, 100% {
+    transform: translate3d(0, -8px, 0) rotate(-4deg);
+    opacity: 0.72;
   }
   50% {
-    transform: translate3d(22px, 50vh, 0) rotate(140deg) scale(1.08);
-    opacity: 0.85;
-  }
-  88% {
-    opacity: 0.88;
-  }
-  100% {
-    transform: translate3d(-16px, 108vh, 0) rotate(280deg) scale(0.95);
-    opacity: 0;
+    transform: translate3d(8px, 10px, 0) rotate(6deg);
+    opacity: 1;
   }
 }
 
 @keyframes pg-festival-float-gentle {
   0%, 100% {
-    transform: translate3d(0, 0, 0) scale(0.84) rotate(-6deg);
-    opacity: 0.45;
+    transform: translate3d(0, 0, 0) scale(0.94);
+    opacity: 0.72;
   }
   50% {
-    transform: translate3d(6px, -14px, 0) scale(1.22) rotate(8deg);
-    opacity: 0.98;
-  }
-}
-
-@keyframes pg-festival-burst-fall {
-  0% {
-    transform: translate3d(0, -14vh, 0) rotate(0deg) scale(0.7);
-    opacity: 0;
-  }
-  12% {
+    transform: translate3d(0, -6px, 0) scale(1.06);
     opacity: 1;
-    transform: translate3d(6px, 8vh, 0) rotate(60deg) scale(1.12);
-  }
-  75% {
-    opacity: 0.95;
-  }
-  100% {
-    transform: translate3d(-24px, 95vh, 0) rotate(420deg) scale(0.9);
-    opacity: 0;
-  }
-}
-
-@keyframes pg-festival-banner-shimmer {
-  0% {
-    transform: translateX(-120%);
-  }
-  100% {
-    transform: translateX(220%);
   }
 }
 
 .pg-festival-drift-up {
   animation-name: pg-festival-drift-up;
-  animation-timing-function: linear;
+  animation-timing-function: ease-in-out;
   animation-iteration-count: infinite;
   will-change: transform, opacity;
 }
 
 .pg-festival-drift-down {
   animation-name: pg-festival-drift-down;
-  animation-timing-function: linear;
+  animation-timing-function: ease-in-out;
   animation-iteration-count: infinite;
   will-change: transform, opacity;
 }
@@ -340,15 +307,8 @@
   will-change: transform, opacity;
 }
 
-.pg-festival-burst-fall {
-  animation-name: pg-festival-burst-fall;
-  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
-  animation-fill-mode: forwards;
-  will-change: transform, opacity;
-}
-
-.pg-festival-shimmer {
-  animation: pg-festival-banner-shimmer 4.5s ease-in-out infinite;
+.pg-festival-paused * {
+  animation-play-state: paused !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -371,13 +331,13 @@
 
 @layer components {
   .pg-animate-fade-up {
-    animation: pg-fade-up 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
+    animation: pg-fade-up 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
   }
   .pg-page-enter {
-    animation: pg-page-enter 140ms ease-out;
+    animation: pg-page-enter 160ms ease-out;
   }
   .pg-stage-enter {
-    animation: pg-stage-in 180ms cubic-bezier(0.16, 1, 0.3, 1);
+    animation: pg-stage-in 200ms cubic-bezier(0.16, 1, 0.3, 1);
   }
   .pg-reveal,
   .pg-reveal-in {
@@ -386,11 +346,11 @@
   }
   .pg-modal-panel {
     pointer-events: auto;
-    animation: pg-modal-in 170ms cubic-bezier(0.16, 1, 0.3, 1);
+    animation: pg-modal-in 190ms cubic-bezier(0.16, 1, 0.3, 1);
   }
   @media (max-width: 767px) {
     .pg-modal-panel {
-      animation: pg-page-enter 130ms ease-out;
+      animation: pg-page-enter 160ms ease-out;
     }
   }
   .pg-float-slow {

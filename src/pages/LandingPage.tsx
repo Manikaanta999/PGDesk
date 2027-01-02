@@ -26,6 +26,7 @@ import {
   X,
 } from 'lucide-react';
 import { DemoRequestForm } from '../components/public/DemoRequestForm';
+import { FestivalAmbientLayer } from '../components/common/FestivalAmbientLayer';
 import { FestivalWishBanner } from '../components/common/FestivalWishBanner';
 import { HeroDeviceShowcase } from '../components/public/HeroDeviceShowcase';
 import { PublicFooter } from '../components/public/PublicFooter';
@@ -85,9 +86,18 @@ export function LandingPage() {
   const [listings, setListings] = useState<PublicPropertyCard[]>([]);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const initialStaggerPlayedRef = useRef(false);
+  const [staggerOnMount, setStaggerOnMount] = useState(true);
   const { language, tHeading } = useLanguage();
   const navigate = useNavigate();
   const location = useLocation();
+
+  useEffect(() => {
+    if (initialStaggerPlayedRef.current) return;
+    initialStaggerPlayedRef.current = true;
+    const timer = window.setTimeout(() => setStaggerOnMount(false), 600);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   const copy = LANDING_HOME_COPY[language] ?? LANDING_HOME_COPY.en;
 
@@ -240,9 +250,11 @@ export function LandingPage() {
 
       {/* SCREEN 1: GLASSMORPHIC HERO (FIRST-TIME & RETURNING EXPERIENCE) */}
       <section className="relative overflow-hidden border-b border-white/60 py-7 sm:py-12 dark:border-white/10">
-        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-          <FestivalWishBanner variant="landing" className="mb-4" />
-          {/* Top Switchers: Role Pill + Returning/Overview Mode Toggle + Telugu Voice */}
+        <div className="pointer-events-none absolute inset-x-0 top-0 h-32 sm:h-40 overflow-hidden">
+          <FestivalAmbientLayer />
+        </div>
+        <div className="relative z-10 mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+          {/* Top Switchers: Role Pill + Returning/Overview Mode Toggle + Inline Seasonal Pill + Telugu Voice */}
           <div className="mb-6 flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex flex-wrap items-center gap-2.5">
               <div
@@ -306,6 +318,7 @@ export function LandingPage() {
                   </button>
                 </div>
               )}
+              <FestivalWishBanner variant="landing" />
             </div>
 
             <button
@@ -326,7 +339,7 @@ export function LandingPage() {
             {/* Hero Left Column */}
             <div className="lg:col-span-6">
               {heroMode === 'RETURNING' ? (
-                <div className="pg-stage-enter space-y-5">
+                <div className={`${staggerOnMount ? 'pg-stage-enter' : ''} space-y-5`}>
                   <div className="inline-flex items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-1 text-xs font-semibold text-[#065F46] backdrop-blur-md dark:text-emerald-300">
                     <Sparkles className="h-3.5 w-3.5 text-emerald-500" />
                     <span>
@@ -486,7 +499,7 @@ export function LandingPage() {
                   </div>
                 </div>
               ) : role === 'OWNER' ? (
-                <div className="pg-stage-enter">
+                <div className={staggerOnMount ? 'pg-stage-enter' : undefined}>
                   <div className="inline-flex items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-1 text-xs font-semibold text-[#065F46] backdrop-blur-md dark:border-emerald-400/30 dark:text-emerald-400">
                     <span className="h-2 w-2 rounded-full bg-[#065F46] dark:bg-emerald-500" />
                     <span>{copy.searchKicker} · India</span>
@@ -578,7 +591,7 @@ export function LandingPage() {
                   </div>
                 </div>
               ) : (
-                <div className="pg-stage-enter">
+                <div className={staggerOnMount ? 'pg-stage-enter' : undefined}>
                   <div className="inline-flex items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-1 text-xs font-semibold text-[#065F46] backdrop-blur-md dark:text-emerald-300">
                     <span className="h-2 w-2 rounded-full bg-emerald-500" />
                     <span>Verified Hostels &amp; Resident Portal · India</span>
@@ -623,6 +636,7 @@ export function LandingPage() {
                   </div>
                 </div>
               )}
+              <FestivalWishBanner variant="landing" />
             </div>
 
             {/* Hero Right Column: Layered Glassmorphic Tablet & Floating Mobile Preview */}

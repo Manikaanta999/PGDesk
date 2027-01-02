@@ -1,5 +1,5 @@
 import { Select } from '../../components/ui/Select';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Bar,
@@ -329,8 +329,11 @@ function loadAcknowledgedAlertIds(): Set<string> {
 export function OverviewPage() {
   const { user, organization, refreshSession, logout } = useAuth();
   const { language, tHeading } = useLanguage();
+  const isTe = language === 'te';
   const copy = getOverviewUiCopy(language);
   const { showToast } = useToast();
+  const initialStaggerDoneRef = useRef(false);
+  const [staggerCards, setStaggerCards] = useState(true);
 
   const [data, setData] = useState<DashboardResponse | null>(null);
   const [inboxAlerts, setInboxAlerts] = useState<InboxAlertRow[]>([]);
@@ -396,6 +399,36 @@ export function OverviewPage() {
   useEffect(() => {
     void loadDashboard();
   }, [loadDashboard]);
+
+  // Initial-load-only card stagger guard
+  useEffect(() => {
+    if (!data || initialStaggerDoneRef.current) return;
+    initialStaggerDoneRef.current = true;
+    const timer = window.setTimeout(() => setStaggerCards(false), 500);
+    return () => window.clearTimeout(timer);
+  }, [data]);
+
+  // 100% rentable occupancy calm milestone toast (once per browser session)
+  useEffect(() => {
+    if (!data || !user || typeof window === 'undefined') return;
+    const totalRentable = data.kpis.totalBeds ?? 0;
+    const vacant = data.kpis.vacantBeds ?? 0;
+    if (totalRentable <= 0 || vacant !== 0) return;
+
+    const scopeKey = `pgmantra_full_house_shown_${user.organizationId}_${selectedPropertyId || 'all'}`;
+    try {
+      if (window.sessionStorage.getItem(scopeKey) === '1') return;
+      window.sessionStorage.setItem(scopeKey, '1');
+    } catch {
+      return;
+    }
+    showToast(
+      isTe
+        ? 'హౌస్ ఫుల్ — అన్ని అద్దె బెడ్‌లు భర్తీ అయ్యాయి.'
+        : 'Full house — all rentable beds occupied.',
+      'success'
+    );
+  }, [data, user, selectedPropertyId, isTe, showToast]);
 
   const acknowledgeAlertIds = useCallback((ids: ReadonlyArray<string>) => {
     if (ids.length === 0) return;
@@ -774,23 +807,35 @@ export function OverviewPage() {
         </div>
       ) : (
         <div className="space-y-3.5 sm:space-y-4">
-          <FestivalWishBanner
-            variant="owner"
-            hostelName={
-              selectedPropertyId
-                ? safeProperties.find((p) => String(p.id) === selectedPropertyId)?.name
-                : safeProperties.length === 1
-                  ? safeProperties[0]?.name
-                  : undefined
-            }
-          />
-          {/* 1. Hostel Selector + Hero KPI Strip (2x2 on mobile, 4-up on desktop) */}
+          {/* 1. Hostel Selector + Inline Seasonal Pill + Hero KPI Strip (2x2 on mobile, 4-up on desktop) */}
           <section aria-label="Hostel Status Summary">
-            <div className="mb-2.5 flex justify-end">{hostelFilterControl}</div>
+            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <FestivalWishBanner
+                  variant="owner"
+                  hostelName={
+                    selectedPropertyId
+                      ? safeProperties.find((p) => String(p.id) === selectedPropertyId)?.name
+                      : safeProperties.length === 1
+                        ? safeProperties[0]?.name
+                        : undefined
+                  }
+                />
+              </div>
+              <div className="ml-auto shrink-0">{hostelFilterControl}</div>
+            </div>
             <div className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4">
               <Link
                 to="/dashboard/tenants"
-                className="pg-card-static flex min-h-[84px] min-w-0 flex-col items-center justify-center px-3 py-3 text-center transition-colors hover:border-emerald-500/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                title={
+                  (data.kpis?.managementRoomsCount ?? 0) > 0
+                    ? isTe
+                      ? 'మేనేజ్‌మెంట్ గదులు బిల్లింగ్ మరియు ఆక్యుపెన్సీలో లెక్కించబడవు.'
+                      : 'Management rooms are excluded from billing & occupancy.'
+                    : undefined
+                }
+                style={staggerCards ? { animationDelay: '0ms' } : undefined}
+                className={`pg-card-static ${staggerCards ? 'pg-stagger-item ' : ''}flex min-h-[84px] min-w-0 flex-col items-center justify-center px-3 py-3 text-center transition-colors hover:border-emerald-500/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500`}
               >
                 <Users className="h-4.5 w-4.5 text-[#065F46] dark:text-emerald-400" aria-hidden="true" />
                 <span className="mt-1.5 font-mono text-base font-bold tabular-nums text-slate-950 sm:text-lg dark:text-white">
@@ -803,7 +848,15 @@ export function OverviewPage() {
 
               <Link
                 to="/dashboard/properties?tab=rooms"
-                className="flex min-h-[84px] min-w-0 flex-col items-center justify-center rounded-2xl border border-emerald-500/35 bg-emerald-50/75 px-3 py-3 text-center transition-colors hover:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:border-emerald-500/35 dark:bg-emerald-950/35"
+                title={
+                  (data.kpis?.managementRoomsCount ?? 0) > 0 || data.kpis.vacantBeds === 0
+                    ? isTe
+                      ? 'మేనేజ్‌మెంట్ గదులు బిల్లింగ్ మరియు ఆక్యుపెన్సీలో లెక్కించబడవు.'
+                      : 'Management rooms are excluded from billing & occupancy.'
+                    : undefined
+                }
+                style={staggerCards ? { animationDelay: '45ms' } : undefined}
+                className={`${staggerCards ? 'pg-stagger-item ' : ''}flex min-h-[84px] min-w-0 flex-col items-center justify-center rounded-2xl border border-emerald-500/35 bg-emerald-50/75 px-3 py-3 text-center transition-colors hover:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:border-emerald-500/35 dark:bg-emerald-950/35`}
               >
                 <BedDouble className="h-4.5 w-4.5 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
                 <span className="mt-1.5 font-mono text-base font-bold tabular-nums text-emerald-900 sm:text-lg dark:text-emerald-300">
@@ -812,16 +865,29 @@ export function OverviewPage() {
                 <span className="mt-0.5 text-xs font-semibold leading-snug text-emerald-800 dark:text-emerald-200">
                   {copy.free}
                 </span>
-                {(data.kpis?.managementRoomsCount ?? 0) > 0 && (
-                  <span className="mt-0.5 truncate text-[10px] font-medium text-emerald-700/85 dark:text-emerald-300/85">
-                    {data.kpis?.rentableRooms ?? 0} Rentable · {data.kpis?.managementRoomsCount} Mgmt
+                {(data.kpis?.managementRoomsCount ?? 0) > 0 ? (
+                  <span
+                    className="mt-0.5 inline-flex items-center gap-1 truncate text-[10px] font-medium text-emerald-700/85 dark:text-emerald-300/85"
+                    title={
+                      isTe
+                        ? 'మేనేజ్‌మెంట్ గదులు బిల్లింగ్ మరియు ఆక్యుపెన్సీలో లెక్కించబడవు.'
+                        : 'Management rooms are excluded from billing & occupancy.'
+                    }
+                  >
+                    <Info className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                    <span>{data.kpis?.rentableRooms ?? 0} Rentable · {data.kpis?.managementRoomsCount} Mgmt</span>
                   </span>
-                )}
+                ) : data.kpis.vacantBeds === 0 && data.kpis.totalBeds > 0 ? (
+                  <span className="mt-0.5 truncate text-[10px] font-semibold text-emerald-800/90 dark:text-emerald-300/90">
+                    {isTe ? '100% భర్తీ' : '100% full'}
+                  </span>
+                ) : null}
               </Link>
 
               <Link
                 to="/dashboard/billing"
-                className={`flex min-h-[84px] min-w-0 flex-col items-center justify-center rounded-2xl border px-3 py-3 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                style={staggerCards ? { animationDelay: '90ms' } : undefined}
+                className={`${staggerCards ? 'pg-stagger-item ' : ''}flex min-h-[84px] min-w-0 flex-col items-center justify-center rounded-2xl border px-3 py-3 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                   data.kpis.pendingThisMonth > 0
                     ? 'border-rose-400/50 bg-rose-50/75 dark:border-rose-500/35 dark:bg-rose-950/30'
                     : 'pg-card-static'
@@ -856,7 +922,8 @@ export function OverviewPage() {
 
               <Link
                 to="/dashboard/complaints?status=OPEN"
-                className={`flex min-h-[84px] min-w-0 flex-col items-center justify-center rounded-2xl border px-3 py-3 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                style={staggerCards ? { animationDelay: '135ms' } : undefined}
+                className={`${staggerCards ? 'pg-stagger-item ' : ''}flex min-h-[84px] min-w-0 flex-col items-center justify-center rounded-2xl border px-3 py-3 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                   data.kpis.openComplaints > 0
                     ? 'border-amber-400/60 bg-amber-50/75 dark:border-amber-500/40 dark:bg-amber-950/30'
                     : 'pg-card-static'

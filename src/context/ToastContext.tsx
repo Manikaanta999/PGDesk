@@ -11,7 +11,7 @@ interface ToastContextValue {
   showToast: (message: string, type?: 'success' | 'error' | 'info') => void;
 }
 
-const ToastContext = createContext<ToastContextValue>({ showToast: () => {} });
+export const ToastContext = createContext<ToastContextValue>({ showToast: () => {} });
 
 export function ToastProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);

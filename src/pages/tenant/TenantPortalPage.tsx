@@ -35,6 +35,7 @@ import { AccountSettingsPanel } from '../../components/account/AccountSettingsPa
 import { AboutPgMantraContent } from '../../components/about/AboutPgMantraContent';
 import { PgMantraaLogo } from '../../components/brand/PgMantraaLogo';
 import { DueSplitBadges } from '../../components/billing/DueSplitBadges';
+import { FestivalAmbientLayer } from '../../components/common/FestivalAmbientLayer';
 import { FestivalWishBanner } from '../../components/common/FestivalWishBanner';
 import { AccessibleModal } from '../../components/ui/AccessibleModal';
 import { AuthorizedImage } from '../../components/ui/AuthorizedImage';
@@ -475,8 +476,9 @@ export function TenantPortalPage() {
         robots="noindex,nofollow"
       />
       {/* Compact Header (non-sticky on mobile so bottom bar stays within sticky height budget) */}
-      <header className="border-b border-slate-200/80 bg-white/80 backdrop-blur-xl lg:sticky lg:top-0 lg:z-20 dark:border-white/10 dark:bg-[#030712]/85">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-3 py-2.5 sm:px-6 sm:py-3">
+      <header className="relative overflow-hidden border-b border-slate-200/80 bg-white/80 backdrop-blur-xl lg:sticky lg:top-0 lg:z-20 dark:border-white/10 dark:bg-[#030712]/85">
+        <FestivalAmbientLayer />
+        <div className="relative z-10 mx-auto flex max-w-6xl items-center justify-between gap-2 px-3 py-2.5 sm:px-6 sm:py-3">
           <Link to="/" className="flex shrink-0 items-center gap-2 whitespace-nowrap">
             <span className="sm:hidden">
               <PgMantraaLogo variant="icon-only" size="sm" />
@@ -1179,17 +1181,19 @@ export function TenantPortalPage() {
         ) : (
           /* STUDENT HOME SCREEN (ACTIVE STAY) */
           <div className="space-y-6">
-            <FestivalWishBanner
-              variant="student"
-              hostelName={data.property?.name || data.organization?.name}
-            />
             {/* Current Hostel, Room & Bed Card */}
             <div className="pg-card-static p-5 sm:p-6">
               <div className="flex flex-col justify-between gap-4 md:flex-row md:items-center">
-                <div>
-                  <p className="text-xs font-semibold text-[#065F46] dark:text-emerald-400">
-                    {tHeading('heading.pageTenantDashboard')} · {getStudentOccupancyLabel(activeTenant.status)}
-                  </p>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="text-xs font-semibold text-[#065F46] dark:text-emerald-400">
+                      {tHeading('heading.pageTenantDashboard')} · {getStudentOccupancyLabel(activeTenant.status)}
+                    </p>
+                    <FestivalWishBanner
+                      variant="student"
+                      hostelName={data.property?.name || data.organization?.name}
+                    />
+                  </div>
                   <h1 className="mt-1 font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
                     Hello, {displayName}
                   </h1>

@@ -15,16 +15,24 @@ import { FestivalWishBanner } from '../components/common/FestivalWishBanner.tsx'
 import { LanguageProvider } from '../context/LanguageContext.tsx';
 
 test('IST date resolution resolves fixed annual festivals correctly across UTC/IST boundaries', () => {
-  // 2027-01-02T18:29:00Z is 2027-01-02T23:59:00+05:30 (still New Year window)
+  // 2027-01-02T18:29:00Z is 2027-01-02T23:59:00+05:30 (Peak New Year window)
   const nyLate = resolveActiveFestival({ now: new Date('2027-01-02T18:29:00.000Z') });
   assert.equal(nyLate?.id, 'new_year');
   assert.equal(nyLate?.year, 2027);
-  assert.match(nyLate?.resolvedWishOwnerEn ?? '', /Happy New Year 2027/);
-  assert.match(nyLate?.resolvedWishOwnerTe ?? '', /నూతన సంవత్సర శుభాకాంక్షలు 2027/);
+  assert.equal(nyLate?.isPeakDay, true);
+  assert.match(nyLate?.resolvedWishOwnerEn ?? '', /Steady occupancy and on-time collections in 2027/);
+  assert.match(nyLate?.resolvedWishOwnerTe ?? '', /2027లో నిరంతర ఆక్యుపెన్సీ మరియు సమయానికి అద్దె వసూళ్లు/);
+  assert.match(nyLate?.resolvedWishStudentEn ?? '', /comfortable stay and clear rent records/);
 
-  // 2027-01-02T18:35:00Z is 2027-01-03T00:05:00+05:30 (no festival)
-  const jan3 = resolveActiveFestival({ now: new Date('2027-01-02T18:35:00.000Z') });
-  assert.equal(jan3, null);
+  // 2027-01-03T06:00:00Z is trailing day of New Year window
+  const nyTrailing = resolveActiveFestival({ now: new Date('2027-01-03T06:00:00.000Z') });
+  assert.equal(nyTrailing?.id, 'new_year');
+  assert.equal(nyTrailing?.isPeakDay, false);
+  assert.equal(nyTrailing?.quietLabelEn, '2027 · New Year');
+
+  // 2027-01-04T06:00:00Z is outside festival window
+  const jan4 = resolveActiveFestival({ now: new Date('2027-01-04T06:00:00.000Z') });
+  assert.equal(jan4, null);
 
   assert.equal(
     resolveActiveFestival({ now: new Date('2027-01-14T06:00:00.000Z') })?.id,
@@ -107,7 +115,7 @@ test('?previewFestival=<id> activates only when allowPreview is true and formats
   });
   assert.ok(waEn.startsWith('https://wa.me/?text='));
   assert.match(decodeURIComponent(waEn), /Sri Sai Boys Hostel/);
-  assert.match(decodeURIComponent(waEn), /Happy Diwali/);
+  assert.match(decodeURIComponent(waEn), /Diwali/);
 
   const waTe = buildFestivalGroupWhatsappUrl({
     festival: previewed,
@@ -117,7 +125,7 @@ test('?previewFestival=<id> activates only when allowPreview is true and formats
   assert.match(decodeURIComponent(waTe), /దీపావళి/);
 
   assert.equal(getFestivalDismissKey('diwali', 2027), 'dismissed_festival_diwali_2027');
-  assert.equal(getIstDateParts(new Date('2027-01-02T18:29:00.000Z')).ymd, '2027-01-02');
+  assert.equal(getIstDateParts(new Date('2027-01-02T18:29:00.000Z')).dayOfMonth, 2);
   assert.ok(FESTIVALS.length >= 15);
 });
 

@@ -2,7 +2,8 @@ import { Select } from '../../components/ui/Select';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { ColumnDef } from '@tanstack/react-table';
-import { AlertTriangle, Check, Download, Eye, MessageCircle, Plus, Receipt, Search, Sparkles, X } from 'lucide-react';
+import { AlertTriangle, Check, CheckCircle2, Download, Eye, MessageCircle, Plus, Receipt, Search, Sparkles, X } from 'lucide-react';
+import { getIstDateParts } from '../../lib/festivals';
 import { DeskSignoffModal, type DeskSignoffTarget } from '../../components/billing/DeskSignoffModal';
 import { QuickDeskPayBar } from '../../components/billing/QuickDeskPayBar';
 import { RecordPaymentModal, type RecordPaymentSubmitPayload } from '../../components/billing/RecordPaymentModal';
@@ -139,7 +140,8 @@ interface BillingSummary {
 
 export function BillingPage() {
   const [searchParams] = useSearchParams();
-  const { tHeading } = useLanguage();
+  const { language, tHeading } = useLanguage();
+  const isTe = language === 'te';
   const { showToast } = useToast();
   const [invoices, setInvoices] = useState<InvoiceRow[]>([]);
   const [pendingApprovals, setPendingApprovals] = useState<PendingApproval[]>([]);
@@ -160,6 +162,9 @@ export function BillingPage() {
     totalPending: 0,
     overdueCount: 0,
   });
+  const showOnTimeStreakBadge =
+    getIstDateParts().dayOfMonth === 1 ||
+    (summary.totalBilled > 0 && (summary.pastArrearsPending ?? 0) === 0 && summary.overdueCount === 0);
   const [reviewingUpiId, setReviewingUpiId] = useState<number | null>(null);
   const upiReviewLockRef = useRef(false);
 
@@ -699,7 +704,15 @@ export function BillingPage() {
             </p>
           </div>
           <div className="pg-card-static p-4">
-            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Rent Collected</p>
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Rent Collected</p>
+              {showOnTimeStreakBadge && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/12 px-2 py-0.5 text-[10px] font-semibold text-[#065F46] dark:text-emerald-300">
+                  <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                  <span>{isTe ? 'సమయపాలన రికార్డ్' : 'On-time streak'}</span>
+                </span>
+              )}
+            </div>
             <p className="mt-1.5 font-mono text-2xl font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
               {formatINR(summary.totalCollected)}
             </p>

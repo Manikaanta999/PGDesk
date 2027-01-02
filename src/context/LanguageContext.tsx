@@ -17,7 +17,7 @@ interface LanguageContextValue {
   tHeading: (key: HeadingTranslationKey) => string;
 }
 
-const LanguageContext = createContext<LanguageContextValue>({
+export const LanguageContext = createContext<LanguageContextValue>({
   language: 'en',
   showPrompt: false,
   setLanguage: () => {},
