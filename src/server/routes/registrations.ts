@@ -218,8 +218,10 @@ interface ApproveRegistrationInput {
   monthlyRent?: number;
   securityDeposit?: number;
   joiningMonth?: string;
+  joinDate?: string;
   currentMonthBilling?: {
     status: 'UNPAID' | 'PARTIAL' | 'PAID' | 'START_NEXT_MONTH';
+    billingBasis?: 'FULL_MONTH' | 'PRO_RATA';
     dueAmount?: number;
     dueDate?: string;
   };
@@ -431,9 +433,10 @@ async function approveSingleRegistrationTx(params: {
   const currentYm = todayStr.slice(0, 7);
   const resolvedJoiningMonth = input.joiningMonth || reg.joiningMonth || currentYm;
   const resolvedJoinDate =
-    compareYearMonth(resolvedJoiningMonth, currentYm) >= 0
+    input.joinDate ||
+    (compareYearMonth(resolvedJoiningMonth, currentYm) >= 0
       ? todayStr
-      : `${resolvedJoiningMonth}-01`;
+      : `${resolvedJoiningMonth}-01`);
   const pastDues = (input.pastDues ?? [])
     .filter((d) => d.periodMonth < currentYm)
     .map((d) => ({
@@ -444,8 +447,13 @@ async function approveSingleRegistrationTx(params: {
     }));
   const isHistoricalMigration =
     compareYearMonth(resolvedJoiningMonth, currentYm) < 0 || pastDues.length > 0;
-  const currentMonthBilling = input.currentMonthBilling ?? {
+  const rawCurrentMonthBilling = input.currentMonthBilling ?? {
     status: 'START_NEXT_MONTH' as const,
+    billingBasis: 'FULL_MONTH' as const,
+  };
+  const currentMonthBilling = {
+    ...rawCurrentMonthBilling,
+    billingBasis: rawCurrentMonthBilling.billingBasis ?? ('FULL_MONTH' as const),
   };
 
   const admission = await admitTenantTx({
@@ -616,7 +624,7 @@ export function createRegistrationsRouter(deps: RegistrationsDeps = {}) {
         return res.json({ registrations: [], rooms: [], summary: { pendingCount: 0 } });
       }
 
-      const [regs, propFloors, propRooms, propBeds, pendingAllForCount] = await Promise.all([
+      const [regs, propFloors, propRooms, propBeds, activeTenantsInProps, pendingAllForCount] = await Promise.all([
         database
           .select()
           .from(schema.pendingRegistrations)
@@ -657,6 +665,20 @@ export function createRegistrationsRouter(deps: RegistrationsDeps = {}) {
             )
           )
           .orderBy(asc(schema.beds.id)),
+        database
+          .select({
+            bedId: schema.tenants.bedId,
+            name: schema.tenants.name,
+          })
+          .from(schema.tenants)
+          .where(
+            and(
+              eq(schema.tenants.organizationId, user.organizationId),
+              inArray(schema.tenants.propertyId, targetPropIds),
+              isNull(schema.tenants.deletedAt),
+              inArray(schema.tenants.status, ['ACTIVE', 'NOTICE'])
+            )
+          ),
         statusFilter === 'PENDING'
           ? Promise.resolve(null)
           : database
@@ -670,6 +692,11 @@ export function createRegistrationsRouter(deps: RegistrationsDeps = {}) {
                 )
               ),
       ]);
+
+      const occupantByBedId = new Map<number, string>();
+      for (const t of activeTenantsInProps) {
+        if (t.bedId) occupantByBedId.set(t.bedId, t.name);
+      }
 
       const propMap = new Map(activeProps.map((p) => [p.id, p]));
       const floorMap = new Map(propFloors.map((f) => [f.id, f]));
@@ -717,6 +744,14 @@ export function createRegistrationsRouter(deps: RegistrationsDeps = {}) {
               bedLabel: b.bedLabel,
               monthlyRentOverride: b.monthlyRentOverride,
               effectiveRent: b.monthlyRentOverride ?? r.rentPerBed,
+            })),
+            allBeds: roomBeds.map((b) => ({
+              id: b.id,
+              bedLabel: b.bedLabel,
+              status: b.status,
+              monthlyRentOverride: b.monthlyRentOverride,
+              effectiveRent: b.monthlyRentOverride ?? r.rentPerBed,
+              tenantName: occupantByBedId.get(b.id) ?? null,
             })),
           };
         })
@@ -854,6 +889,7 @@ export function createRegistrationsRouter(deps: RegistrationsDeps = {}) {
                 bedId: item.bedId,
                 monthlyRent: item.monthlyRent,
                 joiningMonth: item.joiningMonth ?? defaultJoiningMonth,
+                joinDate: item.joinDate,
                 currentMonthBilling: item.currentMonthBilling ?? {
                   status: defaultCurrentMonthStatus,
                 },

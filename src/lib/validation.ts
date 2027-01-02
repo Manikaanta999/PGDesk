@@ -351,6 +351,7 @@ export const pastDueEntrySchema = z.object({
 
 export const currentMonthBillingSchema = z.object({
   status: z.enum(['UNPAID', 'PARTIAL', 'PAID', 'START_NEXT_MONTH']),
+  billingBasis: z.enum(['FULL_MONTH', 'PRO_RATA']).optional().default('FULL_MONTH'),
   dueAmount: z.coerce.number().int().min(0).max(500000).optional(),
   dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD format').optional(),
 });
@@ -430,6 +431,7 @@ export const approveRegistrationSchema = z.object({
   monthlyRent: z.coerce.number().int().min(1000).max(200000),
   securityDeposit: z.coerce.number().int().min(0).max(500000).optional().default(0),
   joiningMonth: yearMonthSchema.optional(),
+  joinDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD format').optional(),
   currentMonthBilling: currentMonthBillingSchema.optional(),
   pastDues: z.array(pastDueEntrySchema).max(60).optional().default([]),
 }).superRefine((val, ctx) => {
@@ -463,6 +465,7 @@ export const bulkApproveRegistrationsSchema = z.object({
         bedId: z.coerce.number().int().positive().optional(),
         monthlyRent: z.coerce.number().int().min(1000).max(200000).optional(),
         joiningMonth: yearMonthSchema.optional(),
+        joinDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD format').optional(),
         currentMonthBilling: currentMonthBillingSchema.optional(),
         pastDues: z.array(pastDueEntrySchema).max(60).optional(),
       })

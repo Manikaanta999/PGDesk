@@ -37,6 +37,11 @@ import { DueSplitBadges } from '../../components/billing/DueSplitBadges';
 import { BulkInviteModal } from '../../components/tenants/BulkInviteModal';
 import { SelfRegistrationLinkModal } from '../../components/tenants/SelfRegistrationLinkModal';
 import { PendingRegistrationsPanel } from '../../components/tenants/PendingRegistrationsPanel';
+import {
+  ResidentBillingSetupFields,
+  type BillingBasisChoice,
+  type ResidentBillingSetupValue,
+} from '../../components/tenants/ResidentBillingSetupFields';
 import { SendManualWhatsappModal, type ManualWhatsappTarget } from '../../components/whatsapp/SendManualWhatsappModal';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { AccessibleModal } from '../../components/ui/AccessibleModal';
@@ -295,13 +300,6 @@ export function TenantsPage() {
   };
   const todayStr = formatLocalYmd();
   const currentYm = todayStr.slice(0, 7);
-  const previousYm = addMonthsToYearMonth(currentYm, -1);
-
-  const [showExactJoinDate, setShowExactJoinDate] = useState(false);
-  const [specificPastMonth, setSpecificPastMonth] = useState('');
-  const [pastDueRangeOpen, setPastDueRangeOpen] = useState(false);
-  const [pastDueRangeFrom, setPastDueRangeFrom] = useState('');
-  const [pastDueRangeTo, setPastDueRangeTo] = useState('');
 
   const [form, setForm] = useState({
     enquiryId: searchParams.get('enquiryId') ? Number(searchParams.get('enquiryId')) : undefined as number | undefined,
@@ -327,6 +325,7 @@ export function TenantsPage() {
       | 'PARTIAL'
       | 'PAID'
       | 'START_NEXT_MONTH',
+    billingBasis: 'FULL_MONTH' as BillingBasisChoice,
     currentMonthPartialDue: 0,
     hasPastDues: false,
     pastDues: [] as Array<{ periodMonth: string; dueAmount: number; note: string }>,
@@ -629,28 +628,29 @@ export function TenantsPage() {
   );
 
   const isPriorJoining = compareYearMonth(form.joiningMonth, currentYm) < 0;
-  const eligiblePastMonths = useMemo(() => {
-    if (!isPriorJoining) return [];
-    return listYearMonthsRange(form.joiningMonth, previousYm);
-  }, [isPriorJoining, form.joiningMonth, previousYm]);
-
-  const unaddedPastMonths = useMemo(() => {
-    const added = new Set(form.pastDues.map((p) => p.periodMonth));
-    return eligiblePastMonths.filter((m) => !added.has(m));
-  }, [eligiblePastMonths, form.pastDues]);
 
   const currentMonthEstimatedDue = useMemo(() => {
     if (form.currentMonthStatus === 'PAID' || form.currentMonthStatus === 'START_NEXT_MONTH') return 0;
     if (form.currentMonthStatus === 'PARTIAL') {
       return Math.max(0, Math.round(form.currentMonthPartialDue || 0));
     }
-    return isPriorJoining ? Math.max(0, Math.round(form.monthlyRent || 0)) : admissionPreview.amount;
-  }, [form.currentMonthStatus, form.currentMonthPartialDue, form.monthlyRent, isPriorJoining, admissionPreview.amount]);
+    if (!isPriorJoining && form.billingBasis === 'PRO_RATA') {
+      return admissionPreview.amount;
+    }
+    return Math.max(0, Math.round(form.monthlyRent || 0));
+  }, [
+    form.currentMonthStatus,
+    form.currentMonthPartialDue,
+    form.monthlyRent,
+    form.billingBasis,
+    isPriorJoining,
+    admissionPreview.amount,
+  ]);
 
   const pastMonthsEstimatedTotal = useMemo(() => {
-    if (!isPriorJoining || !form.hasPastDues) return 0;
+    if (!form.hasPastDues) return 0;
     return form.pastDues.reduce((sum, item) => sum + Math.max(0, Math.round(item.dueAmount || 0)), 0);
-  }, [isPriorJoining, form.hasPastDues, form.pastDues]);
+  }, [form.hasPastDues, form.pastDues]);
 
   const handleOnboardSubmit = async (opts?: { saveAndAddNext?: boolean }) => {
     if (submitting || onboardSubmitRef.current) return;
@@ -711,9 +711,8 @@ export function TenantsPage() {
     try {
       const onboardedName = form.name;
       const effectiveJoinDate =
-        showExactJoinDate || form.joiningMonth === currentYm
-          ? form.joinDate
-          : `${form.joiningMonth}-01`;
+        form.joinDate ||
+        (form.joiningMonth === currentYm ? todayStr : `${form.joiningMonth}-01`);
       const isHistoricalMigration = isPriorJoining || activePastDues.length > 0;
       const shouldSendWelcome = !isHistoricalMigration && form.sendWhatsappWelcome;
 
@@ -741,6 +740,7 @@ export function TenantsPage() {
           securityDeposit: form.securityDeposit,
           currentMonthBilling: {
             status: form.currentMonthStatus,
+            billingBasis: form.currentMonthStatus === 'PAID' ? form.billingBasis : form.billingBasis,
             dueAmount:
               form.currentMonthStatus === 'PARTIAL' ? form.currentMonthPartialDue : undefined,
           },
@@ -777,12 +777,6 @@ export function TenantsPage() {
       const keepPropId = form.propertyId || properties[0]?.id || 0;
       const keepRent = form.monthlyRent || 6000;
 
-      setShowExactJoinDate(false);
-      setSpecificPastMonth('');
-      setPastDueRangeOpen(false);
-      setPastDueRangeFrom('');
-      setPastDueRangeTo('');
-
       setForm({
         enquiryId: undefined,
         name: '',
@@ -803,6 +797,7 @@ export function TenantsPage() {
         monthlyRent: keepRent,
         securityDeposit: 0,
         currentMonthStatus: 'UNPAID',
+        billingBasis: 'FULL_MONTH',
         currentMonthPartialDue: 0,
         hasPastDues: false,
         pastDues: [],
@@ -2428,442 +2423,50 @@ export function TenantsPage() {
 
             {step === 4 && (
               <div className="space-y-4">
-                <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-                  <div className="min-w-0">
-                    <label htmlFor="onboard-joining-month" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                      {isTe ? 'చేరిన నెల & సంవత్సరం *' : 'Joining Month & Year *'}
-                    </label>
-                    <input
-                      id="onboard-joining-month"
-                      type="month"
-                      max={currentYm}
-                      value={form.joiningMonth}
-                      onChange={(e) => {
-                        const nextYm = e.target.value || currentYm;
-                        const clampedYm = compareYearMonth(nextYm, currentYm) > 0 ? currentYm : nextYm;
-                        setForm((prev) => ({
-                          ...prev,
-                          joiningMonth: clampedYm,
-                          joinDate: clampedYm === currentYm ? todayStr : `${clampedYm}-01`,
-                          pastDues: prev.pastDues.filter(
-                            (p) => compareYearMonth(p.periodMonth, clampedYm) >= 0 && compareYearMonth(p.periodMonth, previousYm) <= 0
-                          ),
-                          hasPastDues:
-                            compareYearMonth(clampedYm, currentYm) < 0 ? prev.hasPastDues : false,
-                        }));
-                      }}
-                      className="mt-1.5 h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3.5 text-base text-slate-900 focus:border-emerald-500 focus:outline-none md:text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowExactJoinDate((v) => !v)}
-                      className="mt-1 text-[11px] font-medium text-emerald-700 hover:underline dark:text-emerald-400"
-                    >
-                      {showExactJoinDate ? 'Hide exact move-in date' : `Exact date: ${form.joinDate}`}
-                    </button>
-                  </div>
-                  <div className="min-w-0">
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Monthly Rent (₹) *</label>
-                    <input
-                      type="number"
-                      inputMode="numeric"
-                      min={1000}
-                      value={form.monthlyRent}
-                      onChange={(e) => {
-                        const nextRent = Number(e.target.value);
-                        setForm((prev) => ({
-                          ...prev,
-                          monthlyRent: nextRent,
-                          currentMonthPartialDue:
-                            prev.currentMonthStatus === 'PARTIAL' && prev.currentMonthPartialDue === 0
-                              ? Math.max(0, nextRent)
-                              : prev.currentMonthPartialDue,
-                        }));
-                      }}
-                      className="mt-1.5 h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3.5 font-mono text-base text-slate-900 focus:border-emerald-500 focus:outline-none md:text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                    />
-                  </div>
-                  <div className="min-w-0">
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Security Deposit (₹)</label>
-                    <input
-                      type="number"
-                      inputMode="numeric"
-                      min={0}
-                      value={form.securityDeposit}
-                      onChange={(e) => setForm({ ...form, securityDeposit: Number(e.target.value) })}
-                      className="mt-1.5 h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3.5 font-mono text-base text-slate-900 focus:border-emerald-500 focus:outline-none md:text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                    />
-                  </div>
-                </div>
-
-                {showExactJoinDate && (
-                  <div className="min-w-0">
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                      Exact Move-In Date
-                    </label>
-                    <input
-                      type="date"
-                      value={form.joinDate}
-                      onChange={(e) => {
-                        const val = e.target.value || todayStr;
-                        setForm((prev) => ({
-                          ...prev,
-                          joinDate: val,
-                          joiningMonth: val.slice(0, 7),
-                        }));
-                      }}
-                      className="mt-1.5 h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3.5 text-base text-slate-900 focus:border-emerald-500 focus:outline-none md:text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                    />
-                  </div>
-                )}
-
-                {/* Current Month Billing Status */}
-                <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5 dark:border-slate-800 dark:bg-slate-950">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <p className="text-xs font-bold text-slate-900 dark:text-white">
-                        {isTe ? `${formatYearMonthLabel(currentYm)} అద్దె స్థితి` : `Current Month (${formatYearMonthLabel(currentYm)})`}
-                      </p>
-                      <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                        {isPriorJoining
-                          ? `Existing resident status for ${formatYearMonthLabel(currentYm)} — auto-bills from next month.`
-                          : `Due date: ${formatDateIN(admissionPreview.dueDate)} (${admissionPreview.isProRata ? `Pro-rata ${admissionPreview.billableDays}/${admissionPreview.totalDaysInMonth}d` : 'Full month'}).`}
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2">
-                    {(
-                      [
-                        {
-                          id: 'UNPAID',
-                          title: isTe ? 'చెల్లించలేదు (Unpaid)' : 'Unpaid',
-                          sub: formatINR(isPriorJoining ? form.monthlyRent : admissionPreview.amount),
-                        },
-                        {
-                          id: 'PARTIAL',
-                          title: isTe ? 'పాక్షిక బాకీ' : 'Partially Paid',
-                          sub: 'Enter balance due',
-                        },
-                        {
-                          id: 'PAID',
-                          title: isTe ? 'చెల్లించారు (Paid)' : 'Paid',
-                          sub: '₹0 due · Next mo auto',
-                        },
-                        {
-                          id: 'START_NEXT_MONTH',
-                          title: isTe ? 'వచ్చే నెల నుండి' : 'Start Next Month',
-                          sub: 'Skip this month',
-                        },
-                      ] as const
-                    ).map((opt) => {
-                      const active = form.currentMonthStatus === opt.id;
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          aria-pressed={active}
-                          onClick={() =>
-                            setForm((prev) => ({
-                              ...prev,
-                              currentMonthStatus: opt.id,
-                              currentMonthPartialDue:
-                                opt.id === 'PARTIAL' && prev.currentMonthPartialDue <= 0
-                                  ? Math.max(1, Math.round(prev.monthlyRent / 2))
-                                  : prev.currentMonthPartialDue,
-                            }))
-                          }
-                          className={`flex min-h-[48px] flex-col items-start justify-center rounded-xl border px-3 py-2 text-left transition-colors ${
-                            active
-                              ? 'border-[#065F46] bg-emerald-500/12 text-[#065F46] dark:border-emerald-400 dark:bg-emerald-500/15 dark:text-emerald-300'
-                              : 'border-slate-200 bg-white text-slate-800 hover:border-emerald-500/40 dark:border-slate-800 dark:bg-[#0B1220] dark:text-slate-200'
-                          }`}
-                        >
-                          <span className="text-xs font-semibold">{opt.title}</span>
-                          <span className="text-[11px] opacity-80">{opt.sub}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {form.currentMonthStatus === 'PARTIAL' && (
-                    <div className="min-w-0 pt-1">
-                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                        Remaining Unpaid Balance for {formatYearMonthLabel(currentYm)} (₹) *
-                      </label>
-                      <input
-                        type="number"
-                        inputMode="numeric"
-                        min={1}
-                        value={form.currentMonthPartialDue || ''}
-                        onChange={(e) =>
-                          setForm({ ...form, currentMonthPartialDue: Math.max(0, Number(e.target.value) || 0) })
-                        }
-                        placeholder="e.g., 2000"
-                        className="mt-1.5 h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3.5 font-mono text-base text-slate-900 focus:border-emerald-500 focus:outline-none md:text-sm dark:border-slate-700 dark:bg-[#050A14] dark:text-slate-100"
-                      />
-                    </div>
-                  )}
-                </div>
-
-                {/* Exception-Based Past Months Dues (only shown if joined before current month) */}
-                {isPriorJoining && (
-                  <div className="space-y-3 rounded-xl border border-orange-500/30 bg-orange-50/50 p-3.5 dark:border-orange-500/30 dark:bg-[#131822]">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <p className="text-xs font-bold text-slate-900 dark:text-white">
-                          Any unpaid dues from before {formatYearMonthLabel(currentYm)}?
-                        </p>
-                        <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-400">
-                          {form.hasPastDues
-                            ? 'Add only months with unpaid balances. All other past months stay paid.'
-                            : 'Default: All past months assumed paid (₹0 due).'}
-                        </p>
-                      </div>
-                      <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-xs font-semibold dark:border-slate-700 dark:bg-slate-900">
-                        <button
-                          type="button"
-                          onClick={() => setForm((prev) => ({ ...prev, hasPastDues: false }))}
-                          className={`min-h-[32px] rounded-md px-3 py-1 ${
-                            !form.hasPastDues
-                              ? 'bg-emerald-600 text-white'
-                              : 'text-slate-600 dark:text-slate-300'
-                          }`}
-                        >
-                          No (All Paid)
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setForm((prev) => ({ ...prev, hasPastDues: true }))}
-                          className={`min-h-[32px] rounded-md px-3 py-1 ${
-                            form.hasPastDues
-                              ? 'bg-orange-600 text-white'
-                              : 'text-slate-600 dark:text-slate-300'
-                          }`}
-                        >
-                          Yes, Add Dues
-                        </button>
-                      </div>
-                    </div>
-
-                    {form.hasPastDues && (
-                      <div className="space-y-3 pt-1">
-                        {/* Quick-add chips +1 / +2 / +3 months */}
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {[1, 2, 3].map((count) => {
-                            const available = eligiblePastMonths.slice(-count);
-                            if (available.length === 0) return null;
-                            return (
-                              <button
-                                key={count}
-                                type="button"
-                                onClick={() => {
-                                  const existingSet = new Set(form.pastDues.map((p) => p.periodMonth));
-                                  const additions = available
-                                    .filter((m) => !existingSet.has(m))
-                                    .map((m) => ({
-                                      periodMonth: m,
-                                      dueAmount: Math.max(1000, form.monthlyRent || 6000),
-                                      note: '',
-                                    }));
-                                  if (additions.length === 0) return;
-                                  setForm((prev) => ({
-                                    ...prev,
-                                    pastDues: [...prev.pastDues, ...additions].sort((a, b) =>
-                                      compareYearMonth(a.periodMonth, b.periodMonth)
-                                    ),
-                                  }));
-                                }}
-                                className="inline-flex min-h-[34px] items-center rounded-lg border border-orange-500/40 bg-white px-2.5 py-1 text-xs font-semibold text-orange-800 hover:bg-orange-500/10 dark:border-orange-500/40 dark:bg-slate-900 dark:text-orange-300"
-                              >
-                                + Last {count} {count === 1 ? 'month' : 'months'}
-                              </button>
-                            );
-                          })}
-                          <button
-                            type="button"
-                            onClick={() => setPastDueRangeOpen((v) => !v)}
-                            className="inline-flex min-h-[34px] items-center rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
-                          >
-                            Bulk range
-                          </button>
-                        </div>
-
-                        {/* Specific month dropdown */}
-                        {unaddedPastMonths.length > 0 && (
-                          <div className="flex flex-wrap gap-2">
-                            <Select
-                              aria-label="Select specific past month"
-                              value={specificPastMonth}
-                              onChange={(e) => {
-                                const ym = e.target.value;
-                                if (!ym) return;
-                                setForm((prev) => ({
-                                  ...prev,
-                                  pastDues: [
-                                    ...prev.pastDues,
-                                    {
-                                      periodMonth: ym,
-                                      dueAmount: Math.max(1000, prev.monthlyRent || 6000),
-                                      note: '',
-                                    },
-                                  ].sort((a, b) => compareYearMonth(a.periodMonth, b.periodMonth)),
-                                }));
-                                setSpecificPastMonth('');
-                              }}
-                              className="min-h-[40px] min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-                            >
-                              <option value="">+ Add specific month...</option>
-                              {[...unaddedPastMonths].reverse().map((m) => (
-                                <option key={m} value={m}>
-                                  {formatYearMonthLabel(m)}
-                                </option>
-                              ))}
-                            </Select>
-                          </div>
-                        )}
-
-                        {pastDueRangeOpen && eligiblePastMonths.length > 0 && (
-                          <div className="flex flex-wrap items-end gap-2 rounded-xl border border-slate-200 bg-white/80 p-2.5 text-xs dark:border-slate-700 dark:bg-slate-900/80">
-                            <div className="min-w-[110px] flex-1">
-                              <label className="block text-[11px] text-slate-500">From</label>
-                              <Select
-                                value={pastDueRangeFrom || eligiblePastMonths[0] || ''}
-                                onChange={(e) => setPastDueRangeFrom(e.target.value)}
-                                className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-white px-2 text-xs dark:border-slate-700 dark:bg-slate-950"
-                              >
-                                {eligiblePastMonths.map((m) => (
-                                  <option key={m} value={m}>{formatYearMonthLabel(m)}</option>
-                                ))}
-                              </Select>
-                            </div>
-                            <div className="min-w-[110px] flex-1">
-                              <label className="block text-[11px] text-slate-500">To</label>
-                              <Select
-                                value={pastDueRangeTo || previousYm}
-                                onChange={(e) => setPastDueRangeTo(e.target.value)}
-                                className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-white px-2 text-xs dark:border-slate-700 dark:bg-slate-950"
-                              >
-                                {eligiblePastMonths.map((m) => (
-                                  <option key={m} value={m}>{formatYearMonthLabel(m)}</option>
-                                ))}
-                              </Select>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const fromYm = pastDueRangeFrom || eligiblePastMonths[0]!;
-                                const toYm = pastDueRangeTo || previousYm;
-                                const monthsInRange = listYearMonthsRange(fromYm, toYm).filter((m) =>
-                                  eligiblePastMonths.includes(m)
-                                );
-                                const existingSet = new Set(form.pastDues.map((p) => p.periodMonth));
-                                const additions = monthsInRange
-                                  .filter((m) => !existingSet.has(m))
-                                  .map((m) => ({
-                                    periodMonth: m,
-                                    dueAmount: Math.max(1000, form.monthlyRent || 6000),
-                                    note: '',
-                                  }));
-                                setForm((prev) => ({
-                                  ...prev,
-                                  pastDues: [...prev.pastDues, ...additions].sort((a, b) =>
-                                    compareYearMonth(a.periodMonth, b.periodMonth)
-                                  ),
-                                }));
-                                setPastDueRangeOpen(false);
-                              }}
-                              className="inline-flex h-9 items-center rounded-lg bg-orange-600 px-3 font-semibold text-white hover:bg-orange-500"
-                            >
-                              Add Range
-                            </button>
-                          </div>
-                        )}
-
-                        {form.pastDues.length > 0 && (
-                          <div className="space-y-2">
-                            {form.pastDues.map((item) => (
-                              <div
-                                key={item.periodMonth}
-                                className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white p-2.5 dark:border-slate-800 dark:bg-[#0B1220]"
-                              >
-                                <span className="min-w-[82px] text-xs font-semibold text-slate-900 dark:text-white">
-                                  {formatYearMonthLabel(item.periodMonth)}
-                                </span>
-                                <div className="flex min-w-[110px] flex-1 items-center gap-1">
-                                  <span className="text-xs text-slate-500">₹</span>
-                                  <input
-                                    type="number"
-                                    inputMode="numeric"
-                                    min={1}
-                                    value={item.dueAmount || ''}
-                                    aria-label={`Due amount for ${formatYearMonthLabel(item.periodMonth)}`}
-                                    onChange={(e) => {
-                                      const val = Math.max(0, Number(e.target.value) || 0);
-                                      setForm((prev) => ({
-                                        ...prev,
-                                        pastDues: prev.pastDues.map((p) =>
-                                          p.periodMonth === item.periodMonth ? { ...p, dueAmount: val } : p
-                                        ),
-                                      }));
-                                    }}
-                                    className="h-9 w-full min-w-0 rounded-lg border border-slate-200 bg-white px-2.5 font-mono text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                                  />
-                                </div>
-                                <input
-                                  type="text"
-                                  placeholder="Note (opt)"
-                                  value={item.note}
-                                  onChange={(e) => {
-                                    const noteVal = e.target.value;
-                                    setForm((prev) => ({
-                                      ...prev,
-                                      pastDues: prev.pastDues.map((p) =>
-                                        p.periodMonth === item.periodMonth ? { ...p, note: noteVal } : p
-                                      ),
-                                    }));
-                                  }}
-                                  className="h-9 min-w-[100px] flex-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
-                                />
-                                <button
-                                  type="button"
-                                  aria-label={`Remove ${formatYearMonthLabel(item.periodMonth)}`}
-                                  onClick={() =>
-                                    setForm((prev) => ({
-                                      ...prev,
-                                      pastDues: prev.pastDues.filter((p) => p.periodMonth !== item.periodMonth),
-                                    }))
-                                  }
-                                  className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-rose-500/10 hover:text-rose-500"
-                                >
-                                  <X className="h-4 w-4" />
-                                </button>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* Live Summary Strip */}
-                <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3.5 text-xs dark:border-emerald-500/30 dark:bg-emerald-950/25">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-semibold text-emerald-950 dark:text-emerald-200">
-                      Summary · {formatYearMonthLabel(currentYm)} ({formatINR(currentMonthEstimatedDue)})
-                      {pastMonthsEstimatedTotal > 0 ? ` + Past (${formatINR(pastMonthsEstimatedTotal)})` : ''}
-                    </span>
-                    <span className="font-mono text-sm font-bold text-emerald-900 dark:text-emerald-300">
-                      Total Due: {formatINR(currentMonthEstimatedDue + pastMonthsEstimatedTotal)}
-                    </span>
-                  </div>
-                  <p className="mt-1 text-[11px] text-emerald-900/80 dark:text-emerald-200/80">
-                    {isPriorJoining || pastMonthsEstimatedTotal > 0
-                      ? 'Book migration mode: zero WhatsApp or email alerts will be sent on save.'
-                      : 'Regular check-in: billing stays idempotent per month with automatic next-month continuity.'}
-                  </p>
-                </div>
+                <ResidentBillingSetupFields
+                  value={{
+                    joiningMonth: form.joiningMonth,
+                    joinDate: form.joinDate,
+                    monthlyRent: form.monthlyRent,
+                    securityDeposit: form.securityDeposit,
+                    currentMonthStatus: form.currentMonthStatus,
+                    billingBasis: form.billingBasis,
+                    currentMonthPartialDue: form.currentMonthPartialDue,
+                    hasPastDues: form.hasPastDues,
+                    pastDues: form.pastDues,
+                  }}
+                  onChange={(updater) => {
+                    setForm((prev) => {
+                      const prevVal: ResidentBillingSetupValue = {
+                        joiningMonth: prev.joiningMonth,
+                        joinDate: prev.joinDate,
+                        monthlyRent: prev.monthlyRent,
+                        securityDeposit: prev.securityDeposit,
+                        currentMonthStatus: prev.currentMonthStatus,
+                        billingBasis: prev.billingBasis,
+                        currentMonthPartialDue: prev.currentMonthPartialDue,
+                        hasPastDues: prev.hasPastDues,
+                        pastDues: prev.pastDues,
+                      };
+                      const nextVal = updater(prevVal);
+                      return {
+                        ...prev,
+                        joiningMonth: nextVal.joiningMonth,
+                        joinDate: nextVal.joinDate,
+                        monthlyRent: nextVal.monthlyRent,
+                        securityDeposit: nextVal.securityDeposit ?? 0,
+                        currentMonthStatus: nextVal.currentMonthStatus,
+                        billingBasis: nextVal.billingBasis ?? 'FULL_MONTH',
+                        currentMonthPartialDue: nextVal.currentMonthPartialDue,
+                        hasPastDues: nextVal.hasPastDues,
+                        pastDues: nextVal.pastDues,
+                      };
+                    });
+                  }}
+                  showDeposit
+                  isTe={isTe}
+                  joiningMonthInputId="onboard-joining-month"
+                />
 
                 {!isPriorJoining && (
                   <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-emerald-200 bg-emerald-50/60 p-3 text-xs dark:border-emerald-900/50 dark:bg-emerald-950/20">

@@ -926,6 +926,13 @@ export async function admitTenantTx(params: AdmitTenantTxParams) {
         tx
       );
 
+      const billingBasis = data.currentMonthBilling.billingBasis ?? 'FULL_MONTH';
+      const useProRata =
+        billingBasis === 'PRO_RATA' &&
+        resolvedJoinMonth >= currentYm &&
+        admissionInv.isProRata;
+      const basisAmount = useProRata ? admissionInv.amount : data.monthlyRent;
+
       if (
         data.currentMonthBilling.status === 'UNPAID' ||
         data.currentMonthBilling.status === 'PARTIAL'
@@ -933,7 +940,7 @@ export async function admitTenantTx(params: AdmitTenantTxParams) {
         const isPartial = data.currentMonthBilling.status === 'PARTIAL';
         const dueAmt = Math.max(
           1,
-          data.currentMonthBilling.dueAmount ?? data.monthlyRent
+          data.currentMonthBilling.dueAmount ?? (isPartial ? data.monthlyRent : basisAmount)
         );
         const [curInv] = await tx
           .insert(schema.invoices)
@@ -944,13 +951,15 @@ export async function admitTenantTx(params: AdmitTenantTxParams) {
             invoiceNumber: curInvNum,
             periodMonth: curParsed.month,
             periodYear: curParsed.year,
-            periodStart: curStart,
+            periodStart: useProRata && !isPartial ? admissionInv.periodStart : curStart,
             periodEnd: curEnd,
             items: [
               {
                 label: isPartial
                   ? 'Current month remaining balance'
-                  : 'Monthly Bed Rent',
+                  : useProRata
+                    ? `Pro-rata Rent (${admissionInv.billableDays}/${admissionInv.totalDaysInMonth} days)`
+                    : 'Monthly Bed Rent (Full Month)',
                 type: 'RENT',
                 amount: dueAmt,
               },
@@ -962,14 +971,18 @@ export async function admitTenantTx(params: AdmitTenantTxParams) {
             isHistoricalImport: false,
             dueDate: curDueDate,
             status: todayStr > curDueDate ? 'OVERDUE' : 'PENDING',
-            isProRata: false,
+            isProRata: isPartial ? false : useProRata,
             notes: isPartial
               ? `Remaining unpaid of ₹${data.monthlyRent.toLocaleString('en-IN')} monthly rent.`
-              : null,
+              : useProRata
+                ? `Pro-rated for ${admissionInv.billableDays} of ${admissionInv.totalDaysInMonth} days.`
+                : 'Full 30-day / monthly rent (not pro-rated).',
           })
           .returning();
         createdInvoice = curInv;
       } else {
+        const isPaid = data.currentMonthBilling.status === 'PAID';
+        const settledAmt = isPaid ? Math.max(0, basisAmount) : 0;
         const [markerInv] = await tx
           .insert(schema.invoices)
           .values({
@@ -979,31 +992,32 @@ export async function admitTenantTx(params: AdmitTenantTxParams) {
             invoiceNumber: curInvNum,
             periodMonth: curParsed.month,
             periodYear: curParsed.year,
-            periodStart: curStart,
+            periodStart: useProRata && isPaid ? admissionInv.periodStart : curStart,
             periodEnd: curEnd,
             items: [
               {
-                label:
-                  data.currentMonthBilling.status === 'PAID'
-                    ? 'Current month paid before app migration'
-                    : 'Monthly billing starts next month',
+                label: isPaid
+                  ? useProRata
+                    ? `Current month paid (Pro-rata ${admissionInv.billableDays}/${admissionInv.totalDaysInMonth} days)`
+                    : 'Current month paid (Full Month — not pro-rated)'
+                  : 'Monthly billing starts next month',
                 type: 'RENT',
                 amount: 0,
               },
             ],
             amount: 0,
-            originalRentAmount:
-              data.currentMonthBilling.status === 'PAID' ? data.monthlyRent : null,
+            originalRentAmount: isPaid ? settledAmt : null,
             paidAmount: 0,
             source: 'NORMAL',
             isHistoricalImport: true,
             dueDate: curDueDate,
             status: 'PAID',
-            isProRata: false,
-            notes:
-              data.currentMonthBilling.status === 'PAID'
-                ? 'Settled before onboarding; auto-billing starts next month.'
-                : 'Current month skipped; auto-billing starts next month.',
+            isProRata: isPaid ? useProRata : false,
+            notes: isPaid
+              ? useProRata
+                ? `Settled at onboarding (Pro-rata ₹${settledAmt.toLocaleString('en-IN')} for ${admissionInv.billableDays}/${admissionInv.totalDaysInMonth} days); auto-billing starts next month.`
+                : `Settled at onboarding (Full 30-day / monthly ₹${settledAmt.toLocaleString('en-IN')} — not pro-rated); auto-billing starts next month.`
+              : 'Current month skipped; auto-billing starts next month.',
           })
           .returning();
         if (!createdInvoice) createdInvoice = markerInv;

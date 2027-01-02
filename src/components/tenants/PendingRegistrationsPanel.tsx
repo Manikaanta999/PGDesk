@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  BedDouble,
   Check,
   CheckCircle2,
   Edit3,
   KeyRound,
   RefreshCw,
+  Search,
   ShieldCheck,
   Users,
   X,
@@ -13,14 +15,20 @@ import {
 } from 'lucide-react';
 import { AccessibleModal } from '../ui/AccessibleModal';
 import { Select } from '../ui/Select';
+import { BedPickerModal } from '../properties/BedPickerModal';
 import {
   ResidentBillingSetupFields,
+  type BillingBasisChoice,
   type CurrentMonthBillingStatus,
   type PastDueDraftItem,
   type ResidentBillingSetupValue,
 } from './ResidentBillingSetupFields';
 import { apiFetch } from '../../lib/api';
+import { formatYearMonthLabel } from '../../lib/billing';
+import { formatShortOrdinalFloor } from '../../lib/bedMapCopy';
 import { formatDateIN, formatINR, formatTitleCase } from '../../lib/format';
+import { getLogbookCopy, type SetupBedInfo } from '../../lib/logbookCopy';
+import { useLanguage } from '../../context/LanguageContext';
 import { useToast } from '../../context/ToastContext';
 
 export interface PendingRegistrationRow {
@@ -64,6 +72,14 @@ export interface RoomCapacityInfo {
     monthlyRentOverride: number | null;
     effectiveRent: number;
   }>;
+  allBeds?: Array<{
+    id: number;
+    bedLabel: string;
+    status: 'VACANT' | 'OCCUPIED' | 'RESERVED' | 'MAINTENANCE';
+    monthlyRentOverride: number | null;
+    effectiveRent: number;
+    tenantName?: string | null;
+  }>;
 }
 
 interface CustomApprovalDraft {
@@ -97,6 +113,8 @@ export function PendingRegistrationsPanel({
   onOpenSelfRegSettings,
 }: PendingRegistrationsPanelProps) {
   const { showToast } = useToast();
+  const { language } = useLanguage();
+  const logbookCopy = useMemo(() => getLogbookCopy(language), [language]);
   const todayStr = useMemo(() => getTodayIstYmd(), []);
   const currentYm = todayStr.slice(0, 7);
 
@@ -111,10 +129,18 @@ export function PendingRegistrationsPanel({
   const [defaultCurrentMonthStatus, setDefaultCurrentMonthStatus] = useState<
     'START_NEXT_MONTH' | 'PAID' | 'UNPAID'
   >('START_NEXT_MONTH');
+  const [defaultBillingBasis, setDefaultBillingBasis] = useState<BillingBasisChoice>('FULL_MONTH');
 
   // Action states
   const [busyId, setBusyId] = useState<number | null>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
+
+  // Bed Picker Modal state
+  const [bedPickerTarget, setBedPickerTarget] = useState<{
+    mode: 'ROW' | 'EDIT';
+    regId: number;
+    propertyId: number;
+  } | null>(null);
 
   // Edit & Set Dues drawer
   const [editingReg, setEditingReg] = useState<PendingRegistrationRow | null>(null);
@@ -163,6 +189,7 @@ export function PendingRegistrationsPanel({
                 monthlyRent: roomInfo?.rentPerBed ?? r.defaultMonthlyRent ?? 6000,
                 securityDeposit: 0,
                 currentMonthStatus: 'START_NEXT_MONTH',
+                billingBasis: 'FULL_MONTH',
                 currentMonthPartialDue: 0,
                 hasPastDues: false,
                 pastDues: [],
@@ -185,6 +212,85 @@ export function PendingRegistrationsPanel({
   }, [loadRegistrations]);
 
   const roomMap = useMemo(() => new Map(rooms.map((r) => [r.id, r])), [rooms]);
+
+  const buildSetupBedsForProperty = useCallback(
+    (propId: number): SetupBedInfo[] => {
+      const list: SetupBedInfo[] = [];
+      for (const rm of rooms) {
+        if (rm.propertyId !== propId) continue;
+        const sourceBeds =
+          rm.allBeds && rm.allBeds.length > 0
+            ? rm.allBeds
+            : rm.availableBeds.map((b) => ({
+                ...b,
+                status: 'VACANT' as const,
+                tenantName: null,
+              }));
+        for (const b of sourceBeds) {
+          list.push({
+            id: b.id,
+            floorNumber: rm.floorNumber,
+            floorName: rm.floorName,
+            roomNumber: rm.roomNumber,
+            roomType: rm.roomType,
+            isAc: rm.isAc,
+            rentPerBed: rm.rentPerBed,
+            monthlyRentOverride: b.monthlyRentOverride,
+            bedLabel: b.bedLabel,
+            status: b.status,
+            tenantName: b.tenantName ?? null,
+          });
+        }
+      }
+      return list;
+    },
+    [rooms]
+  );
+
+  const bedInfoById = useMemo(() => {
+    const map = new Map<
+      number,
+      { roomId: number; roomNumber: string; floorNumber: number; floorName: string; bedLabel: string; effectiveRent: number }
+    >();
+    for (const rm of rooms) {
+      const sourceBeds = rm.allBeds && rm.allBeds.length > 0 ? rm.allBeds : rm.availableBeds;
+      for (const b of sourceBeds) {
+        map.set(b.id, {
+          roomId: rm.id,
+          roomNumber: rm.roomNumber,
+          floorNumber: rm.floorNumber,
+          floorName: rm.floorName,
+          bedLabel: b.bedLabel,
+          effectiveRent: b.effectiveRent,
+        });
+      }
+    }
+    return map;
+  }, [rooms]);
+
+  const pickerBeds = useMemo(
+    () => (bedPickerTarget ? buildSetupBedsForProperty(bedPickerTarget.propertyId) : []),
+    [bedPickerTarget, buildSetupBedsForProperty]
+  );
+
+  const pickerTakenMap = useMemo(() => {
+    const taken = new Map<number, string>();
+    if (!bedPickerTarget) return taken;
+    for (const r of registrations) {
+      if (r.id === bedPickerTarget.regId) continue;
+      const d = draftsById[r.id];
+      if (d?.bedId) {
+        taken.set(d.bedId, formatTitleCase(d.name || r.name));
+      }
+    }
+    return taken;
+  }, [bedPickerTarget, registrations, draftsById]);
+
+  const pickerSelectedBedId = useMemo(() => {
+    if (!bedPickerTarget) return undefined;
+    if (bedPickerTarget.mode === 'EDIT' && editDraft) return editDraft.bedId;
+    return draftsById[bedPickerTarget.regId]?.bedId;
+  }, [bedPickerTarget, editDraft, draftsById]);
 
   // Group pending registrations by draft roomId so owner immediately sees over-capacity rooms
   const groupedByRoom = useMemo(() => {
@@ -236,9 +342,13 @@ export function PendingRegistrationsPanel({
     const effectiveStatus: CurrentMonthBillingStatus = isCustom
       ? draft.billing.currentMonthStatus
       : defaultCurrentMonthStatus;
+    const effectiveBasis: BillingBasisChoice = isCustom
+      ? draft.billing.billingBasis ?? 'FULL_MONTH'
+      : defaultBillingBasis;
     const effectiveJoiningMonth = isCustom
       ? draft.billing.joiningMonth
       : reg.joiningMonth || defaultJoiningMonth;
+    const effectiveJoinDate = isCustom ? draft.billing.joinDate : undefined;
     const pastDues = isCustom && draft.billing.hasPastDues ? draft.billing.pastDues : [];
 
     return {
@@ -251,8 +361,10 @@ export function PendingRegistrationsPanel({
       monthlyRent: Math.max(1000, Math.round(draft.billing.monthlyRent || 6000)),
       securityDeposit: draft.billing.securityDeposit ?? 0,
       joiningMonth: effectiveJoiningMonth,
+      ...(effectiveJoinDate ? { joinDate: effectiveJoinDate } : {}),
       currentMonthBilling: {
         status: effectiveStatus,
+        billingBasis: effectiveStatus === 'PAID' && !isCustom ? defaultBillingBasis : effectiveBasis,
         ...(effectiveStatus === 'PARTIAL'
           ? { dueAmount: Math.max(1, draft.billing.currentMonthPartialDue) }
           : {}),
@@ -436,7 +548,7 @@ export function PendingRegistrationsPanel({
           </button>
         </div>
 
-        <div className="grid grid-cols-1 gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3 sm:grid-cols-3 dark:border-slate-800 dark:bg-slate-950/60">
+        <div className="grid grid-cols-1 gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3 sm:grid-cols-2 lg:grid-cols-4 dark:border-slate-800 dark:bg-slate-950/60">
           <div>
             <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
               Batch Default Joining Month
@@ -455,16 +567,34 @@ export function PendingRegistrationsPanel({
             </label>
             <Select
               value={defaultCurrentMonthStatus}
-              onChange={(e) =>
-                setDefaultCurrentMonthStatus(
-                  e.target.value as 'START_NEXT_MONTH' | 'PAID' | 'UNPAID'
-                )
-              }
+              onChange={(e) => {
+                const next = e.target.value as 'START_NEXT_MONTH' | 'PAID' | 'UNPAID';
+                setDefaultCurrentMonthStatus(next);
+                if (next === 'PAID') {
+                  setDefaultBillingBasis('FULL_MONTH');
+                }
+              }}
               className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-900"
             >
               <option value="START_NEXT_MONTH">Start billing next month (₹0 now)</option>
               <option value="PAID">Current month Paid (₹0 now)</option>
               <option value="UNPAID">Current month Unpaid (Create bill)</option>
+            </Select>
+          </div>
+          <div>
+            <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
+              30 Days vs Pro-rated (Batch)
+            </label>
+            <Select
+              disabled={defaultCurrentMonthStatus === 'START_NEXT_MONTH'}
+              value={defaultBillingBasis}
+              onChange={(e) =>
+                setDefaultBillingBasis(e.target.value as BillingBasisChoice)
+              }
+              className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900"
+            >
+              <option value="FULL_MONTH">Full 30 Days / Month (Not pro-rated)</option>
+              <option value="PRO_RATA">Pro-rated from move-in date</option>
             </Select>
           </div>
           <div className="flex items-end gap-2">
@@ -510,9 +640,6 @@ export function PendingRegistrationsPanel({
           const rm = group.room;
           const totalOccPlusGroup = rm ? rm.occupiedBeds + group.items.length : 0;
           const isOverCap = rm ? totalOccPlusGroup > rm.totalBeds : true;
-          const availableRoomsSameProp = rm
-            ? rooms.filter((r) => r.propertyId === rm.propertyId)
-            : rooms;
 
           return (
             <div
@@ -553,7 +680,30 @@ export function PendingRegistrationsPanel({
                   if (!draft) return null;
                   const isChecked = selectedIds.includes(reg.id);
                   const roomForRow = roomMap.get(draft.roomId) ?? rm;
-                  const rowRooms = rooms.filter((r) => r.propertyId === reg.propertyId);
+                  const chosenBedInfo = draft.bedId ? bedInfoById.get(draft.bedId) : undefined;
+                  const effStatus = draft.isCustomBilling
+                    ? draft.billing.currentMonthStatus
+                    : defaultCurrentMonthStatus;
+                  const effBasis = draft.isCustomBilling
+                    ? draft.billing.billingBasis ?? 'FULL_MONTH'
+                    : defaultBillingBasis;
+                  const pastTotal =
+                    draft.isCustomBilling && draft.billing.hasPastDues
+                      ? draft.billing.pastDues.reduce((s, p) => s + (p.dueAmount || 0), 0)
+                      : 0;
+                  const pastCount =
+                    draft.isCustomBilling && draft.billing.hasPastDues
+                      ? draft.billing.pastDues.length
+                      : 0;
+                  const curMonthShort = formatYearMonthLabel(currentYm).split(' ')[0];
+                  const billingBadgeText =
+                    effStatus === 'START_NEXT_MONTH'
+                      ? `${curMonthShort}: Next Month`
+                      : effStatus === 'PAID'
+                        ? `${curMonthShort}: Paid (${effBasis === 'PRO_RATA' ? 'Pro-rata' : 'Full 30d'})`
+                        : effStatus === 'PARTIAL'
+                          ? `${curMonthShort} Due: ${formatINR(draft.billing.currentMonthPartialDue)}`
+                          : `${curMonthShort} Due: ${formatINR(draft.billing.monthlyRent)} (${effBasis === 'PRO_RATA' ? 'Pro-rata' : 'Full 30d'})`;
 
                   return (
                     <div
@@ -586,11 +736,16 @@ export function PendingRegistrationsPanel({
                               <ShieldCheck className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
                               {reg.loginType === 'GOOGLE' ? 'Google Login' : 'Phone + Password'}
                             </span>
-                            {draft.isCustomBilling && (
-                              <span className="rounded-full bg-orange-500/15 px-2 py-0.5 text-[10px] font-semibold text-orange-800 dark:text-orange-300">
-                                Custom Dues Set
-                              </span>
-                            )}
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                effStatus === 'UNPAID' || effStatus === 'PARTIAL' || pastTotal > 0
+                                  ? 'bg-orange-500/15 text-orange-800 dark:text-orange-300'
+                                  : 'bg-emerald-500/15 text-emerald-800 dark:text-emerald-300'
+                              }`}
+                            >
+                              {billingBadgeText}
+                              {pastCount > 0 ? ` + Past ${formatINR(pastTotal)} (${pastCount}m)` : ''}
+                            </span>
                           </div>
                           <p className="text-xs text-slate-500 dark:text-slate-400">
                             {draft.collegeOrWorkplace || 'Resident'}
@@ -600,35 +755,33 @@ export function PendingRegistrationsPanel({
                         </div>
                       </div>
 
-                      {/* Quick Inline Room, Rent & Action Controls */}
+                      {/* Quick Floor/Room/Bed Picker, Rent & Action Controls */}
                       <div className="flex flex-wrap items-center gap-2">
-                        <Select
-                          aria-label={`Assign room for ${draft.name}`}
-                          value={String(draft.roomId || '')}
-                          onChange={(e) => {
-                            const nextRoomId = Number(e.target.value);
-                            const nextRoom = roomMap.get(nextRoomId);
-                            setDraftsById((prev) => ({
-                              ...prev,
-                              [reg.id]: {
-                                ...prev[reg.id],
-                                roomId: nextRoomId,
-                                bedId: nextRoom?.availableBeds[0]?.id,
-                                billing: {
-                                  ...prev[reg.id].billing,
-                                  monthlyRent: nextRoom?.rentPerBed ?? prev[reg.id].billing.monthlyRent,
-                                },
-                              },
-                            }));
-                          }}
-                          className="h-10 rounded-xl border border-slate-200 bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setBedPickerTarget({
+                              mode: 'ROW',
+                              regId: reg.id,
+                              propertyId: reg.propertyId,
+                            })
+                          }
+                          className={`inline-flex min-h-10 items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                            chosenBedInfo
+                              ? 'border-slate-200 bg-white text-slate-800 hover:border-emerald-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100'
+                              : 'border-amber-400 bg-amber-50 text-amber-900 dark:border-amber-500/50 dark:bg-amber-950/30 dark:text-amber-200'
+                          }`}
                         >
-                          {(rowRooms.length > 0 ? rowRooms : availableRoomsSameProp).map((r) => (
-                            <option key={r.id} value={r.id}>
-                              Room {r.roomNumber} ({r.vacantBedsCount} free)
-                            </option>
-                          ))}
-                        </Select>
+                          <BedDouble className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                          <span>
+                            {chosenBedInfo
+                              ? `${formatShortOrdinalFloor(chosenBedInfo.floorNumber, chosenBedInfo.floorName)} · Rm ${chosenBedInfo.roomNumber} · ${chosenBedInfo.bedLabel}`
+                              : roomForRow
+                                ? `Rm ${roomForRow.roomNumber} · Pick Bed`
+                                : 'Choose Room & Bed'}
+                          </span>
+                          <Search className="h-3 w-3 opacity-60" />
+                        </button>
 
                         <div className="flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 dark:border-slate-700 dark:bg-slate-950">
                           <span className="text-xs text-slate-400">₹</span>
@@ -777,67 +930,43 @@ export function PendingRegistrationsPanel({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
-                  <label className="block text-xs font-medium">Room *</label>
-                  <Select
-                    value={String(editDraft.roomId || '')}
-                    onChange={(e) => {
-                      const nextRoomId = Number(e.target.value);
-                      const rm = roomMap.get(nextRoomId);
-                      const firstBed = rm?.availableBeds[0];
-                      setEditDraft({
-                        ...editDraft,
-                        roomId: nextRoomId,
-                        bedId: firstBed?.id,
-                        billing: {
-                          ...editDraft.billing,
-                          monthlyRent: firstBed?.effectiveRent ?? rm?.rentPerBed ?? editDraft.billing.monthlyRent,
-                        },
-                      });
-                    }}
-                    className="mt-1 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm dark:border-slate-700 dark:bg-slate-950"
-                  >
-                    {rooms
-                      .filter((r) => r.propertyId === editingReg.propertyId)
-                      .map((r) => (
-                        <option key={r.id} value={r.id}>
-                          Room {r.roomNumber} ({r.vacantBedsCount} vacant · {formatINR(r.rentPerBed)})
-                        </option>
-                      ))}
-                  </Select>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium">Assign Bed *</label>
-                  <Select
-                    value={String(editDraft.bedId || '')}
-                    onChange={(e) => {
-                      const nextBedId = Number(e.target.value);
-                      const rm = roomMap.get(editDraft.roomId);
-                      const chosenBed = rm?.availableBeds.find((b) => b.id === nextBedId);
-                      setEditDraft({
-                        ...editDraft,
-                        bedId: nextBedId,
-                        billing: {
-                          ...editDraft.billing,
-                          monthlyRent: chosenBed?.effectiveRent ?? editDraft.billing.monthlyRent,
-                        },
-                      });
-                    }}
-                    className="mt-1 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm dark:border-slate-700 dark:bg-slate-950"
-                  >
-                    {(roomMap.get(editDraft.roomId)?.availableBeds ?? []).length === 0 ? (
-                      <option value="">No vacant beds in this room</option>
-                    ) : (
-                      (roomMap.get(editDraft.roomId)?.availableBeds ?? []).map((b) => (
-                        <option key={b.id} value={b.id}>
-                          {b.bedLabel} ({formatINR(b.effectiveRent)}/mo)
-                        </option>
-                      ))
-                    )}
-                  </Select>
-                </div>
-              </div>
+              {/* Floor -> Room -> Bed Picker with Search */}
+              {(() => {
+                const editBedInfo = editDraft.bedId ? bedInfoById.get(editDraft.bedId) : undefined;
+                const editRoomInfo = roomMap.get(editDraft.roomId);
+                return (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/60">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                          Assigned Floor, Room &amp; Bed *
+                        </p>
+                        <p className="mt-0.5 text-sm font-semibold text-slate-900 dark:text-white">
+                          {editBedInfo
+                            ? `${formatShortOrdinalFloor(editBedInfo.floorNumber, editBedInfo.floorName)} · Room ${editBedInfo.roomNumber} · ${editBedInfo.bedLabel}`
+                            : editRoomInfo
+                              ? `${formatShortOrdinalFloor(editRoomInfo.floorNumber, editRoomInfo.floorName)} · Room ${editRoomInfo.roomNumber} · No free bed selected`
+                              : 'No room or bed selected yet'}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setBedPickerTarget({
+                            mode: 'EDIT',
+                            regId: editingReg.id,
+                            propertyId: editingReg.propertyId,
+                          })
+                        }
+                        className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-500/15 dark:text-emerald-300"
+                      >
+                        <Search className="h-3.5 w-3.5" />
+                        <span>{editBedInfo ? 'Change Room & Bed' : 'Pick Room & Bed'}</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
 
               <ResidentBillingSetupFields
                 value={editDraft.billing}
@@ -901,6 +1030,61 @@ export function PendingRegistrationsPanel({
           </div>
         </AccessibleModal>
       )}
+
+      {/* Advanced Floor -> Room -> Bed Picker Modal */}
+      <BedPickerModal
+        open={Boolean(bedPickerTarget)}
+        beds={pickerBeds}
+        selectedBedId={pickerSelectedBedId}
+        takenBedToStudentLabel={pickerTakenMap}
+        copy={logbookCopy}
+        onSelectBed={(bed) => {
+          if (!bedPickerTarget) return;
+          const info = bedInfoById.get(bed.id);
+          const nextRent =
+            bed.monthlyRentOverride && bed.monthlyRentOverride >= 1000
+              ? bed.monthlyRentOverride
+              : bed.rentPerBed && bed.rentPerBed >= 1000
+                ? bed.rentPerBed
+                : info?.effectiveRent;
+          const nextRoomId = info?.roomId ?? 0;
+
+          if (bedPickerTarget.mode === 'EDIT' && editDraft) {
+            setEditDraft((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    roomId: nextRoomId || prev.roomId,
+                    bedId: bed.id,
+                    billing: {
+                      ...prev.billing,
+                      monthlyRent: nextRent ?? prev.billing.monthlyRent,
+                    },
+                  }
+                : null
+            );
+          } else {
+            setDraftsById((prev) => {
+              const cur = prev[bedPickerTarget.regId];
+              if (!cur) return prev;
+              return {
+                ...prev,
+                [bedPickerTarget.regId]: {
+                  ...cur,
+                  roomId: nextRoomId || cur.roomId,
+                  bedId: bed.id,
+                  billing: {
+                    ...cur.billing,
+                    monthlyRent: nextRent ?? cur.billing.monthlyRent,
+                  },
+                },
+              };
+            });
+          }
+          setBedPickerTarget(null);
+        }}
+        onClose={() => setBedPickerTarget(null)}
+      />
 
       {/* Reject Modal */}
       {rejectTarget && (

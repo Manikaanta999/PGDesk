@@ -129,7 +129,7 @@ export function BedPickerModal({
       open
       onClose={onClose}
       ariaLabel={copy.bedPickerTitle}
-      className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/65 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+      className="fixed inset-0 z-[85] flex items-end justify-center bg-slate-950/65 p-0 backdrop-blur-sm sm:items-center sm:p-4"
     >
       <div className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl border-t border-slate-200 bg-white pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl sm:rounded-2xl sm:border sm:pb-4 dark:border-slate-800 dark:bg-[#0B1220]">
         {/* Drag pill on mobile */}
@@ -337,7 +337,7 @@ export function BedPickerModal({
                             : takenByLabel
                               ? takenByLabel
                               : bed.status === 'OCCUPIED'
-                                ? copy.bedOccupied
+                                ? bed.tenantName || copy.bedOccupied
                                 : bed.status === 'MAINTENANCE'
                                   ? copy.bedFix
                                   : copy.bedFree}

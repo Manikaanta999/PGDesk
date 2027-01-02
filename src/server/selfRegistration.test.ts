@@ -280,6 +280,20 @@ test('Validation schemas enforce 4-digit join code and valid registration approv
     }).success,
     true
   );
+  // Default billingBasis on currentMonthBilling is FULL_MONTH (not pro-rated)
+  const parsedPaid = approveRegistrationSchema.parse({
+    monthlyRent: 6000,
+    joinDate: '2027-01-15',
+    currentMonthBilling: { status: 'PAID' },
+  });
+  assert.equal(parsedPaid.currentMonthBilling?.billingBasis, 'FULL_MONTH');
+
+  const parsedProRata = approveRegistrationSchema.parse({
+    monthlyRent: 6000,
+    joinDate: '2027-01-15',
+    currentMonthBilling: { status: 'UNPAID', billingBasis: 'PRO_RATA' },
+  });
+  assert.equal(parsedProRata.currentMonthBilling?.billingBasis, 'PRO_RATA');
 });
 
 test('Public self-registration supports private hostels, hides MANAGEMENT rooms, and gives clear PENDING/REJECTED/APPROVED feedback', async () => {
@@ -668,6 +682,13 @@ test('Owner self-registration settings, approve with month-wise dues (silent act
   app.use('/api/registrations', router);
 
   await withServer(app, async (baseUrl) => {
+    // 0. GET /api/registrations exposes allBeds per room for floor-grouped BedPickerModal
+    const listRes = await fetch(`${baseUrl}/api/registrations?status=PENDING`);
+    assert.equal(listRes.status, 200);
+    const listBody = (await listRes.json()) as any;
+    assert.equal(Array.isArray(listBody.rooms[0]?.allBeds), true);
+    assert.equal(listBody.rooms[0].allBeds[0].status, 'VACANT');
+
     // 1. Enabling self-registration auto-generates a 4-digit join code
     const enableRes = await fetch(`${baseUrl}/api/properties/223/self-registration`, {
       method: 'PATCH',
@@ -752,6 +773,28 @@ test('SSR smoke render: PublicJoinPage, SelfRegistrationLinkModal, PendingRegist
   );
   assert.match(fieldsHtml, /Joining Month/);
   assert.match(fieldsHtml, /Past Dues/);
+
+  // Verify PAID for current-month joiner defaults to Full 30 Days (Not pro-rated) AND still shows Past Dues option
+  const paidCurrentMonthHtml = renderToStaticMarkup(
+    React.createElement(ResidentBillingSetupFields, {
+      value: {
+        joiningMonth: '2027-01',
+        joinDate: '2027-01-15',
+        monthlyRent: 6000,
+        securityDeposit: 0,
+        currentMonthStatus: 'PAID',
+        billingBasis: 'FULL_MONTH',
+        currentMonthPartialDue: 0,
+        hasPastDues: false,
+        pastDues: [],
+      },
+      onChange: () => {},
+      isTe: false,
+    })
+  );
+  assert.match(paidCurrentMonthHtml, /Full 30 Days \/ Month \(Not pro-rated\)/);
+  assert.match(paidCurrentMonthHtml, /Pro-rated/);
+  assert.match(paidCurrentMonthHtml, /Any unpaid dues from before/);
 
   const modalHtml = renderToStaticMarkup(
     React.createElement(

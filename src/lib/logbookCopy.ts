@@ -7,17 +7,18 @@ export interface SetupBedInfo {
   floorNumber: number;
   floorName: string;
   roomNumber: string;
-  roomType?: 'SINGLE' | 'DOUBLE' | 'TRIPLE' | 'DORM';
+  roomType?: string;
   isAc?: boolean;
   rentPerBed?: number;
   monthlyRentOverride?: number | null;
   bedLabel: string;
   status: 'VACANT' | 'OCCUPIED' | 'RESERVED' | 'MAINTENANCE';
+  tenantName?: string | null;
 }
 
 export interface BedPickerRoomGroup {
   roomNumber: string;
-  roomType?: 'SINGLE' | 'DOUBLE' | 'TRIPLE' | 'DORM';
+  roomType?: string;
   isAc?: boolean;
   rentPerBed?: number;
   freeCount: number;
