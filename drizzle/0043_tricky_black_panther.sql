@@ -1,0 +1,2 @@
+ALTER TABLE "organizations" ADD COLUMN "whatsapp_automation_enabled" boolean DEFAULT false NOT NULL;--> statement-breakpoint
+ALTER TABLE "organizations" ADD COLUMN "whatsapp_automation_triggers" jsonb DEFAULT '{"rentReminder":true,"paymentReceipt":true,"overdueReminder":true,"proofRejectedOrReversed":true,"tenantInvite":false}'::jsonb NOT NULL;

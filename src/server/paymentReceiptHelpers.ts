@@ -125,6 +125,19 @@ export function buildPaymentReceiptNotificationContent(breakdown: PaymentReceipt
   return { subject, body };
 }
 
+function formatWhatsappReceiptOutboxReason(
+  lastError: string | null | undefined,
+  providerErrorCode: string | null | undefined
+): string | null {
+  if (lastError === 'WHATSAPP_AUTOMATION_OFF') {
+    return 'WhatsApp automation is OFF. Share receipt manually for free.';
+  }
+  if (lastError === 'WHATSAPP_AUTOMATION_TRIGGER_DISABLED') {
+    return 'Payment receipt automation trigger is turned off in Settings.';
+  }
+  return lastError || (providerErrorCode ? `Provider error ${providerErrorCode}` : null);
+}
+
 export function mapOutboxRowToWhatsappReceipt(input: {
   paymentId: number;
   source?: string | null;
@@ -150,7 +163,7 @@ export function mapOutboxRowToWhatsappReceipt(input: {
     const status = normalizeReceiptOutboxStatus(row.status);
     const reason = input.isReversed
       ? 'Payment has been reversed.'
-      : row.lastError || (row.providerErrorCode ? `Provider error ${row.providerErrorCode}` : null);
+      : formatWhatsappReceiptOutboxReason(row.lastError, row.providerErrorCode);
     return {
       enabled: true,
       status,

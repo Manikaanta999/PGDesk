@@ -48,6 +48,14 @@ export interface SessionOrg {
   bankDetails?: string;
   paymentInstructions?: string;
   defaultTenantInviteChannel?: 'WHATSAPP' | 'EMAIL' | 'BOTH';
+  whatsappAutomationEnabled?: boolean;
+  whatsappAutomationTriggers?: {
+    rentReminder: boolean;
+    paymentReceipt: boolean;
+    overdueReminder: boolean;
+    proofRejectedOrReversed: boolean;
+    tenantInvite: boolean;
+  };
 }
 
 const DEFAULT_AUTH_POLICY: AuthTestingPolicy = {

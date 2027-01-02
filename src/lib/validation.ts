@@ -925,6 +925,19 @@ export const organizationPaymentMethodSchema = z
     }
   });
 
+export const whatsappAutomationTriggersSchema = z.object({
+  rentReminder: z.boolean(),
+  paymentReceipt: z.boolean(),
+  overdueReminder: z.boolean(),
+  proofRejectedOrReversed: z.boolean(),
+  tenantInvite: z.boolean(),
+});
+
+export const updateWhatsAppAutomationSchema = z.object({
+  whatsappAutomationEnabled: z.boolean().optional(),
+  whatsappAutomationTriggers: whatsappAutomationTriggersSchema.partial().optional(),
+});
+
 export const updateSettingsSchema = z.object({
   name: z.string().trim().min(2).max(120),
   brandColor: z.string().regex(/^#[0-9A-Fa-f]{6}$/),
@@ -960,6 +973,8 @@ export const updateSettingsSchema = z.object({
   bankDetails: z.string().trim().max(400).optional().default(''),
   paymentInstructions: z.string().trim().max(500).optional().default(''),
   defaultTenantInviteChannel: z.enum(['WHATSAPP', 'EMAIL', 'BOTH']).optional(),
+  whatsappAutomationEnabled: z.boolean().optional(),
+  whatsappAutomationTriggers: whatsappAutomationTriggersSchema.partial().optional(),
 });
 
 export const inviteStaffSchema = z.object({

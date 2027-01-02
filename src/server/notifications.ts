@@ -217,7 +217,15 @@ export async function processNotificationOutbox(
       return claimed ?? null;
     },
     loadContext: async (claimed) => {
-      const [[property], [invoice], [tenant]] = await Promise.all([
+      const [[organization], [property], [invoice], [tenant]] = await Promise.all([
+        db
+          .select({
+            whatsappAutomationEnabled: schema.organizations.whatsappAutomationEnabled,
+            whatsappAutomationTriggers: schema.organizations.whatsappAutomationTriggers,
+          })
+          .from(schema.organizations)
+          .where(eq(schema.organizations.id, claimed.organizationId))
+          .limit(1),
         claimed.propertyId !== null
           ? db
               .select()
@@ -328,6 +336,7 @@ export async function processNotificationOutbox(
       }
 
       return {
+        organization: organization ?? null,
         property: property ?? null,
         invoice: invoice ?? null,
         tenant: tenant ?? null,

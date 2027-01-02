@@ -43,6 +43,8 @@ import {
   resolveOrganizationPaymentMethods,
   syncLegacyOrgPaymentFields,
 } from '../../lib/upiPayment.ts';
+import { resolveWhatsAppUnitPricePaise } from '../whatsappBillingConfig.ts';
+import { resolveNormalizedAutomationTriggers } from '../notificationOutboxWorker.ts';
 import { IMAGE_MIME_TYPES } from '../../lib/fileValidation.ts';
 import {
   excludeHistoricalBillingRecords,
@@ -1600,7 +1602,11 @@ export interface SettingsGetDeps {
     createdAt: Date;
   }>>;
   loadProperties?: (organizationId: number) => Promise<Array<{ id: number; name: string }>>;
-  loadCounts?: (organizationId: number) => Promise<{ propertiesCount: number; bedsCount: number }>;
+  loadCounts?: (organizationId: number) => Promise<{
+    propertiesCount: number;
+    bedsCount: number;
+    activeResidentsCount?: number;
+  }>;
 }
 
 export function createGetSettingsHandler(deps: SettingsGetDeps = {}) {
@@ -1673,16 +1679,27 @@ export function createGetSettingsHandler(deps: SettingsGetDeps = {}) {
   const loadCounts =
     deps.loadCounts ??
     (async (organizationId: number) => {
-      const [[propCountRow], [bedCountRow]] = await Promise.all([
+      const [[propCountRow], [bedCountRow], [residentCountRow]] = await Promise.all([
         db
           .select({ total: count() })
           .from(schema.properties)
           .where(and(eq(schema.properties.organizationId, organizationId), isNull(schema.properties.deletedAt))),
         db.select({ total: count() }).from(schema.beds).where(eq(schema.beds.organizationId, organizationId)),
+        db
+          .select({ total: count() })
+          .from(schema.tenants)
+          .where(
+            and(
+              eq(schema.tenants.organizationId, organizationId),
+              isNull(schema.tenants.deletedAt),
+              inArray(schema.tenants.status, ['ACTIVE', 'NOTICE'])
+            )
+          ),
       ]);
       return {
         propertiesCount: propCountRow?.total ?? 0,
         bedsCount: bedCountRow?.total ?? 0,
+        activeResidentsCount: residentCountRow?.total ?? 0,
       };
     });
 
@@ -1760,6 +1777,8 @@ export function createGetSettingsHandler(deps: SettingsGetDeps = {}) {
           bedsCount: counts.bedsCount,
           limits,
         },
+        activeResidentsCount: counts.activeResidentsCount ?? 0,
+        whatsappUnitPricePaise: resolveWhatsAppUnitPricePaise(process.env),
         properties,
         staff: staff.filter((s) => s.role !== 'TENANT'),
         pendingInvitations,
@@ -1934,8 +1953,30 @@ export function createPatchSettingsHandler(deps: SettingsPatchDeps = {}) {
         }
       }
 
+      let mergedAutomationTriggers = undefined as
+        | ReturnType<typeof resolveNormalizedAutomationTriggers>
+        | undefined;
+      if (parsed.data.whatsappAutomationTriggers && !deps.updateOrganization) {
+        const [curOrg] = await db
+          .select({ whatsappAutomationTriggers: schema.organizations.whatsappAutomationTriggers })
+          .from(schema.organizations)
+          .where(eq(schema.organizations.id, user.organizationId))
+          .limit(1);
+        mergedAutomationTriggers = resolveNormalizedAutomationTriggers({
+          ...(curOrg?.whatsappAutomationTriggers ?? {}),
+          ...parsed.data.whatsappAutomationTriggers,
+        });
+      } else if (parsed.data.whatsappAutomationTriggers) {
+        mergedAutomationTriggers = resolveNormalizedAutomationTriggers(
+          parsed.data.whatsappAutomationTriggers
+        );
+      }
+
       const updated = await updateOrganization(user.organizationId, {
         ...parsed.data,
+        ...(mergedAutomationTriggers
+          ? { whatsappAutomationTriggers: mergedAutomationTriggers }
+          : {}),
         upiId: syncedFields.upiId,
         upiPayeeName: syncedFields.upiPayeeName,
         bankDetails: syncedFields.bankDetails,

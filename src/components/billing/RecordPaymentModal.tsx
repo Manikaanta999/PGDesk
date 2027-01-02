@@ -5,6 +5,7 @@ import { AuthorizedImage } from '../ui/AuthorizedImage';
 import { FileUploadField, type FileUploadFieldHandle } from '../ui/FileUploadField';
 import { Select } from '../ui/Select';
 import { UpiQrCode } from './UpiQrCode';
+import { useAuth } from '../../context/AuthContext';
 import { apiFetch } from '../../lib/api';
 import { planFifoPaymentAllocations, type FifoAllocationLine } from '../../lib/billing';
 import { formatINR, formatRoomBedText, formatTitleCase } from '../../lib/format';
@@ -128,6 +129,8 @@ export function RecordPaymentModal({
     return target;
   }, [allocationMode, canUseFifo, fifoInvoices, activeFifoTotalDue, target]);
 
+  const { organization } = useAuth();
+  const whatsappAutomationEnabled = Boolean(organization?.whatsappAutomationEnabled);
   const [step, setStep] = useState<'FORM' | 'QR' | 'CONFIRM'>('FORM');
   const [amount, setAmount] = useState<number>(Math.max(1, effectiveTarget.balanceDue));
   const [method, setMethod] = useState<PaymentMethodOption>('UPI');
@@ -141,7 +144,7 @@ export function RecordPaymentModal({
   const [screenshotUrl, setScreenshotUrl] = useState('');
   const [uploadingScreenshot, setUploadingScreenshot] = useState(false);
   const screenshotRef = React.useRef<FileUploadFieldHandle | null>(null);
-  const [sendWhatsappReceipt, setSendWhatsappReceipt] = useState(true);
+  const [sendWhatsappReceipt, setSendWhatsappReceipt] = useState(whatsappAutomationEnabled);
   const [formError, setFormError] = useState<string | null>(null);
   const [orgPaymentMethods, setOrgPaymentMethods] = useState<OrganizationPaymentMethod[]>(() =>
     propPaymentMethods ? resolveOrganizationPaymentMethods({ paymentMethods: propPaymentMethods }, { activeOnly: true }) : []
@@ -163,14 +166,14 @@ export function RecordPaymentModal({
     setReference('');
     setNotes('');
     setScreenshotUrl('');
-    setSendWhatsappReceipt(true);
+    setSendWhatsappReceipt(whatsappAutomationEnabled);
     setFormError(null);
     setSubmissionKey(
       typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
         ? `pay-${target.invoiceId}-${crypto.randomUUID()}`
         : `pay-${target.invoiceId}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
     );
-  }, [target.invoiceId, target.balanceDue, initialFifoMode, canUseFifo, activeFifoTotalDue]);
+  }, [target.invoiceId, target.balanceDue, initialFifoMode, canUseFifo, activeFifoTotalDue, whatsappAutomationEnabled]);
 
   useEffect(() => {
     if (propPaymentMethods) {
@@ -261,6 +264,9 @@ export function RecordPaymentModal({
   }, [target.roomNumber, target.bedLabel]);
 
   const whatsappNotice = useMemo(() => {
+    if (!whatsappAutomationEnabled) {
+      return 'WhatsApp Automation is OFF (Free Manual Mode) — save payment, then tap "Share Receipt on WhatsApp (Free)" on the next step.';
+    }
     if (!target.tenantPhone?.trim()) {
       return 'No mobile number on file — WhatsApp receipt will be marked skipped until phone is added.';
     }
@@ -272,6 +278,7 @@ export function RecordPaymentModal({
     }
     return `Receipt will include paid amount ${formatINR(preview.newPaymentAmount)} and remaining balance ${formatINR(preview.remainingAfterPayment)}.`;
   }, [
+    whatsappAutomationEnabled,
     target.tenantPhone,
     target.whatsappOptedOut,
     target.whatsappNotificationConsent,

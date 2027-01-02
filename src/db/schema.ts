@@ -28,6 +28,22 @@ export interface RoomPricingSummaryItem {
 import type { WrappedDataKey } from '../lib/encryption.ts';
 import type { OrganizationPaymentMethod } from '../lib/upiPayment.ts';
 
+export interface WhatsAppAutomationTriggers {
+  rentReminder: boolean;
+  paymentReceipt: boolean;
+  overdueReminder: boolean;
+  proofRejectedOrReversed: boolean;
+  tenantInvite: boolean;
+}
+
+export const DEFAULT_WHATSAPP_AUTOMATION_TRIGGERS: WhatsAppAutomationTriggers = {
+  rentReminder: true,
+  paymentReceipt: true,
+  overdueReminder: true,
+  proofRejectedOrReversed: true,
+  tenantInvite: false,
+};
+
 export const userRoleEnum = pgEnum('user_role', ['ADMIN', 'OWNER', 'MANAGER', 'TENANT']);
 export const accountLinkStatusEnum = pgEnum('account_link_status', [
   'NO_ACCOUNT',
@@ -146,6 +162,11 @@ export const organizations = pgTable(
     paymentMethods: jsonb('payment_methods').$type<OrganizationPaymentMethod[]>().notNull().default([]),
     paymentInstructions: text('payment_instructions').notNull().default(''),
     defaultTenantInviteChannel: text('default_tenant_invite_channel').notNull().default('WHATSAPP'),
+    whatsappAutomationEnabled: boolean('whatsapp_automation_enabled').notNull().default(false),
+    whatsappAutomationTriggers: jsonb('whatsapp_automation_triggers')
+      .$type<WhatsAppAutomationTriggers>()
+      .notNull()
+      .default(DEFAULT_WHATSAPP_AUTOMATION_TRIGGERS),
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },

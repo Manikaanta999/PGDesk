@@ -3,15 +3,26 @@ import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
   ArrowRight,
+  Calculator,
   CheckCircle2,
   MessageCircle,
   Send,
+  Sparkles,
   Wallet,
   X,
 } from 'lucide-react';
 import { AccessibleModal } from '../ui/AccessibleModal';
+import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { apiFetch } from '../../lib/api';
+import {
+  AUTOMATION_TRIGGER_OPTIONS,
+  DEFAULT_AUTOMATION_TRIGGERS_STATE,
+  estimateMonthlyWhatsAppCost,
+  formatPaiseToInr,
+  type WhatsAppAutomationTriggersState,
+} from '../../lib/whatsappTemplates';
+import { ManualWhatsAppBuilderModal } from '../whatsapp/ManualWhatsAppBuilderModal';
 
 interface WhatsAppStatusResponse {
   connected: boolean;
@@ -35,6 +46,10 @@ interface WhatsAppStatusResponse {
   freeQuotaResetsAt?: string;
   walletAvailablePaise?: string;
   perMessageCostPaise?: string;
+  whatsappUnitPricePaise?: number;
+  whatsappAutomationEnabled?: boolean;
+  whatsappAutomationTriggers?: Partial<WhatsAppAutomationTriggersState>;
+  activeResidentsCount?: number;
   rechargeRequired?: boolean;
 }
 
@@ -50,17 +65,34 @@ function formatResetDateIst(isoString: string | undefined): string {
   }).format(parsed)} (IST)`;
 }
 
-function formatPaiseAsInr(paiseRaw: string | undefined): string {
-  const num = Number(BigInt(paiseRaw || '0')) / 100;
-  return new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' }).format(num);
+function normalizeTriggers(
+  raw?: Partial<WhatsAppAutomationTriggersState> | null
+): WhatsAppAutomationTriggersState {
+  return {
+    rentReminder: raw?.rentReminder ?? DEFAULT_AUTOMATION_TRIGGERS_STATE.rentReminder,
+    paymentReceipt: raw?.paymentReceipt ?? DEFAULT_AUTOMATION_TRIGGERS_STATE.paymentReceipt,
+    overdueReminder: raw?.overdueReminder ?? DEFAULT_AUTOMATION_TRIGGERS_STATE.overdueReminder,
+    proofRejectedOrReversed:
+      raw?.proofRejectedOrReversed ?? DEFAULT_AUTOMATION_TRIGGERS_STATE.proofRejectedOrReversed,
+    tenantInvite: raw?.tenantInvite ?? DEFAULT_AUTOMATION_TRIGGERS_STATE.tenantInvite,
+  };
 }
 
 export function WhatsAppIntegrationCard() {
   const { showToast } = useToast();
+  const { refreshSession } = useAuth();
   const [status, setStatus] = useState<WhatsAppStatusResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [savingAutomation, setSavingAutomation] = useState(false);
+
+  const [automationEnabled, setAutomationEnabled] = useState(false);
+  const [triggers, setTriggers] = useState<WhatsAppAutomationTriggersState>(
+    DEFAULT_AUTOMATION_TRIGGERS_STATE
+  );
+  const [estimatorResidents, setEstimatorResidents] = useState(0);
 
   const [testModalOpen, setTestModalOpen] = useState(false);
+  const [builderOpen, setBuilderOpen] = useState(false);
   const [testPhone, setTestPhone] = useState('');
   const [testTemplate, setTestTemplate] = useState('hello_world');
   const [sendingTest, setSendingTest] = useState(false);
@@ -71,6 +103,9 @@ export function WhatsAppIntegrationCard() {
     try {
       const statusRes = await apiFetch<WhatsAppStatusResponse>('/api/whatsapp/status');
       setStatus(statusRes);
+      setAutomationEnabled(Boolean(statusRes.whatsappAutomationEnabled));
+      setTriggers(normalizeTriggers(statusRes.whatsappAutomationTriggers));
+      setEstimatorResidents(Math.max(0, statusRes.activeResidentsCount ?? 0));
     } catch {
       // Keep non-fatal inline state so other Settings panels stay responsive.
     } finally {
@@ -82,13 +117,72 @@ export function WhatsAppIntegrationCard() {
     void loadIntegrationState();
   }, [loadIntegrationState]);
 
-  const freeTotal = status?.freeMessagesTotal ?? status?.free_messages_total ?? 150;
+  const unitPricePaise =
+    status?.whatsappUnitPricePaise ??
+    (status?.perMessageCostPaise ? Number(status.perMessageCostPaise) : 14);
+  const freeTotal = status?.freeMessagesTotal ?? status?.free_messages_total ?? 0;
   const freeUsed = status?.freeMessagesUsed ?? status?.free_messages_used ?? 0;
   const freeRemaining =
-    status?.freeMessagesRemaining ?? status?.free_messages_remaining ?? Math.max(0, freeTotal - freeUsed);
+    status?.freeMessagesRemaining ??
+    status?.free_messages_remaining ??
+    Math.max(0, freeTotal - freeUsed);
   const freeQuotaExhausted = Boolean(status?.freeQuotaExhausted ?? freeRemaining === 0);
   const rechargeRequired = Boolean(status?.rechargeRequired);
   const usedPct = freeTotal > 0 ? Math.min(100, Math.round((freeUsed / freeTotal) * 100)) : 0;
+
+  const estimate = estimateMonthlyWhatsAppCost({
+    residentCount: estimatorResidents,
+    triggers,
+    unitPricePaise,
+  });
+
+  const persistAutomationChange = async (
+    nextEnabled: boolean,
+    nextTriggers: WhatsAppAutomationTriggersState
+  ) => {
+    setSavingAutomation(true);
+    try {
+      const res = await apiFetch<{
+        ok: boolean;
+        whatsappAutomationEnabled: boolean;
+        whatsappAutomationTriggers: WhatsAppAutomationTriggersState;
+      }>('/api/whatsapp/automation', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          whatsappAutomationEnabled: nextEnabled,
+          whatsappAutomationTriggers: nextTriggers,
+        }),
+      });
+      setAutomationEnabled(res.whatsappAutomationEnabled);
+      setTriggers(normalizeTriggers(res.whatsappAutomationTriggers));
+      await refreshSession();
+      showToast(
+        res.whatsappAutomationEnabled
+          ? 'WhatsApp Automation turned ON.'
+          : 'Switched to Free Manual WhatsApp Mode (₹0).',
+        'success'
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Unable to save WhatsApp automation setting.',
+        'error'
+      );
+      await loadIntegrationState();
+    } finally {
+      setSavingAutomation(false);
+    }
+  };
+
+  const handleToggleAutomation = (next: boolean) => {
+    setAutomationEnabled(next);
+    void persistAutomationChange(next, triggers);
+  };
+
+  const handleToggleTrigger = (key: keyof WhatsAppAutomationTriggersState) => {
+    const nextTriggers = { ...triggers, [key]: !triggers[key] };
+    setTriggers(nextTriggers);
+    void persistAutomationChange(automationEnabled, nextTriggers);
+  };
 
   const handleSendTest = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -122,53 +216,134 @@ export function WhatsAppIntegrationCard() {
     }
   };
 
+  const walletAvailablePaise = Number(BigInt(status?.walletAvailablePaise || '0'));
+
   return (
-    <section className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+    <section className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 dark:border-slate-800 dark:bg-slate-900">
       <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 pb-4 dark:border-slate-800">
-        <div>
-          <div className="flex items-center gap-2">
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
             <MessageCircle className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
             <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
-              PGMantra Central WhatsApp Notifications
+              WhatsApp Notifications &amp; Cost Control
             </h2>
+            <span
+              className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                automationEnabled
+                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                  : 'bg-slate-200/80 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+              }`}
+            >
+              {automationEnabled ? 'Automation ON' : 'OFF · Free Manual Mode (₹0)'}
+            </span>
           </div>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            Rent reminders, payment receipts, tenant alerts, and subscription notices are sent automatically from PGMantra&apos;s official WhatsApp sender with your hostel name — includes 150 free messages every calendar month (resets on the 1st, IST).
+            Turn ON automated Cloud API delivery at{' '}
+            <strong className="text-slate-800 dark:text-slate-200">
+              {formatPaiseToInr(unitPricePaise, true)}/message
+            </strong>
+            , or keep it OFF to send free group notices &amp; 1-tap WhatsApp links at ₹0 cost.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setBuilderOpen(true)}
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3.5 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-500/20 dark:text-emerald-300"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            <span>WhatsApp Group Message (Free)</span>
+          </button>
           <Link
             to="/dashboard/notification-billing"
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-[#065F46] hover:bg-emerald-100 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300"
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
           >
-            <Wallet className="h-3.5 w-3.5" />
-            <span>Notification Wallet</span>
+            <Wallet className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+            <span>Wallet ({formatPaiseToInr(walletAvailablePaise, true)})</span>
           </Link>
-          {status?.platformFallbackAvailable && (
-            <button
-              type="button"
-              disabled={freeQuotaExhausted && rechargeRequired}
-              onClick={() => {
-                setTestError(null);
-                setTestModalOpen(true);
-              }}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#065F46] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-50"
-            >
-              <Send className="h-3.5 w-3.5" />
-              <span>Send Test Message</span>
-            </button>
-          )}
         </div>
       </div>
 
       {loading ? (
         <p className="mt-4 text-xs text-slate-500 dark:text-slate-400">
-          Loading WhatsApp sender and free allowance status…
+          Loading WhatsApp automation &amp; cost settings…
         </p>
       ) : (
-        <div className="mt-4 space-y-4">
-          {freeQuotaExhausted && rechargeRequired && (
+        <div className="mt-4 space-y-5">
+          {/* Master Mode Switch */}
+          <div className="grid gap-3 sm:grid-cols-2">
+            <button
+              type="button"
+              disabled={savingAutomation}
+              onClick={() => handleToggleAutomation(false)}
+              aria-pressed={!automationEnabled}
+              className={`min-h-[68px] rounded-xl border p-3.5 text-left transition ${
+                !automationEnabled
+                  ? 'border-[#10B981] bg-emerald-50/80 ring-1 ring-[#10B981]/40 dark:bg-emerald-950/30'
+                  : 'border-slate-200 bg-slate-50/60 hover:border-slate-300 dark:border-slate-800 dark:bg-slate-950/60'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-semibold text-slate-900 dark:text-white">
+                  Free Manual Mode (OFF)
+                </span>
+                <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 font-mono text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+                  ₹0 / month
+                </span>
+              </div>
+              <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
+                Zero automatic Cloud API charges. Use Universal Group Builder &amp; 1-tap student WhatsApp links.
+              </p>
+            </button>
+
+            <button
+              type="button"
+              disabled={savingAutomation}
+              onClick={() => handleToggleAutomation(true)}
+              aria-pressed={automationEnabled}
+              className={`min-h-[68px] rounded-xl border p-3.5 text-left transition ${
+                automationEnabled
+                  ? 'border-[#10B981] bg-emerald-50/80 ring-1 ring-[#10B981]/40 dark:bg-emerald-950/30'
+                  : 'border-slate-200 bg-slate-50/60 hover:border-slate-300 dark:border-slate-800 dark:bg-slate-950/60'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-semibold text-slate-900 dark:text-white">
+                  WhatsApp Automation (ON)
+                </span>
+                <span className="rounded-full bg-slate-200 px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-800 dark:bg-slate-800 dark:text-slate-200">
+                  {formatPaiseToInr(unitPricePaise, true)} / msg
+                </span>
+              </div>
+              <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
+                Auto-sends official reminders &amp; receipts from PGMantra Wallet when wallet balance covers triggers.
+              </p>
+            </button>
+          </div>
+
+          {!automationEnabled && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-xs text-emerald-950 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-200">
+              <div className="min-w-0 flex-1">
+                <p className="font-semibold">
+                  Manual Mode Active — No automatic Cloud API WhatsApp charges
+                </p>
+                <p className="mt-0.5 text-emerald-800 dark:text-emerald-300">
+                  Open the Universal Hostel Group Message Builder to copy or share live dues &amp; join links in your hostel WhatsApp group for free.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBuilderOpen(true)}
+                className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-lg bg-[#065F46] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#064E3B]"
+              >
+                <MessageCircle className="h-3.5 w-3.5" />
+                <span>Open Group Builder</span>
+              </button>
+            </div>
+          )}
+
+          {automationEnabled && freeQuotaExhausted && rechargeRequired && (
             <div
               role="alert"
               className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs text-rose-900 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200"
@@ -177,16 +352,16 @@ export function WhatsAppIntegrationCard() {
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
                 <div>
                   <p className="font-semibold">
-                    Your 150 monthly free WhatsApp messages limit is over.
+                    Wallet balance is empty — automated WhatsApp sends are paused (manual WhatsApp still works for free).
                   </p>
                   <p className="mt-0.5">
-                    Outgoing WhatsApp messages are paused for this month because your monthly free quota is exhausted and wallet balance is insufficient. Recharge your wallet to send immediately, or wait until reset on {formatResetDateIst(status?.freeQuotaResetsAt ?? status?.free_quota_resets_at)}.
+                    Recharge your Notification Wallet to resume automatic messages at {formatPaiseToInr(unitPricePaise, true)}/msg, or switch to Free Manual Mode above.
                   </p>
                 </div>
               </div>
               <Link
                 to="/dashboard/notification-billing"
-                className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-lg bg-rose-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-800"
+                className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-lg bg-rose-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-rose-800"
               >
                 <span>Recharge Wallet</span>
                 <ArrowRight className="h-3.5 w-3.5" />
@@ -194,7 +369,89 @@ export function WhatsAppIntegrationCard() {
             </div>
           )}
 
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          {/* Live Cost Estimator */}
+          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-950/70">
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 pb-3 dark:border-slate-800">
+              <div className="flex items-center gap-2">
+                <Calculator className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                    Live Monthly Cost Estimator
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Active residents in your hostel: <strong>{status?.activeResidentsCount ?? 0}</strong> · Rate: <strong>{formatPaiseToInr(unitPricePaise, true)}/msg</strong>
+                  </p>
+                </div>
+              </div>
+              <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-right">
+                <p className="text-[11px] font-medium text-emerald-800 dark:text-emerald-300">
+                  {estimate.residentCount} residents × {estimate.enabledTriggerCount} triggers ={' '}
+                  <strong>{estimate.estimatedMessagesPerMonth} msgs/mo</strong>
+                </p>
+                <p className="font-mono text-base font-bold text-[#065F46] dark:text-emerald-300">
+                  ~{estimate.formattedMonthlyInr}/month
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-3 flex flex-wrap items-center gap-3">
+              <label htmlFor="wa-estimator-residents" className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                Residents count preview:
+              </label>
+              <input
+                id="wa-estimator-residents"
+                type="number"
+                min={0}
+                max={5000}
+                value={estimatorResidents}
+                onChange={(e) => setEstimatorResidents(Math.max(0, Number(e.target.value) || 0))}
+                className="h-9 w-24 rounded-lg border border-slate-200 bg-white px-2.5 font-mono text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+              />
+              {(status?.activeResidentsCount ?? 0) !== estimatorResidents && (
+                <button
+                  type="button"
+                  onClick={() => setEstimatorResidents(status?.activeResidentsCount ?? 0)}
+                  className="text-xs font-medium text-emerald-700 hover:underline dark:text-emerald-400"
+                >
+                  Use actual ({status?.activeResidentsCount ?? 0})
+                </button>
+              )}
+            </div>
+
+            <div className="mt-3 grid gap-2 sm:grid-cols-2">
+              {AUTOMATION_TRIGGER_OPTIONS.map((opt) => {
+                const checked = triggers[opt.key];
+                return (
+                  <label
+                    key={opt.key}
+                    className={`flex cursor-pointer items-start gap-2.5 rounded-lg border p-2.5 text-xs transition ${
+                      checked
+                        ? 'border-emerald-500/40 bg-white dark:bg-slate-900'
+                        : 'border-slate-200 bg-white/60 opacity-80 dark:border-slate-800 dark:bg-slate-900/50'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      disabled={savingAutomation}
+                      onChange={() => handleToggleTrigger(opt.key)}
+                      className="mt-0.5 h-4 w-4 accent-[#065F46]"
+                    />
+                    <span className="min-w-0">
+                      <span className="block font-semibold text-slate-900 dark:text-white">
+                        {opt.label}
+                      </span>
+                      <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                        {opt.description}
+                      </span>
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className={`grid gap-4 sm:grid-cols-2 ${freeTotal > 0 ? 'lg:grid-cols-3' : ''}`}>
             <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 dark:border-slate-800 dark:bg-slate-950">
               <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
                 Sender Status
@@ -209,55 +466,69 @@ export function WhatsAppIntegrationCard() {
                 />
                 <span>
                   {status?.platformFallbackAvailable
-                    ? 'PGMantra Central Sender Ready'
+                    ? 'PGMantra Official Sender Ready'
                     : 'Server WhatsApp Pending Config'}
                 </span>
               </p>
             </div>
 
-            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 dark:border-slate-800 dark:bg-slate-950">
-              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                Monthly Free Allowance Used
-              </p>
-              <p className="mt-1 font-mono text-sm font-semibold text-slate-900 dark:text-white">
-                {freeUsed} / {freeTotal} / month
-              </p>
-              <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
-                <div
-                  className={`h-full rounded-full ${
-                    freeQuotaExhausted ? 'bg-amber-500' : 'bg-emerald-600'
-                  }`}
-                  style={{ width: `${usedPct}%` }}
-                />
+            {freeTotal > 0 && (
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 dark:border-slate-800 dark:bg-slate-950">
+                <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  Included Allowance Used
+                </p>
+                <p className="mt-1 font-mono text-sm font-semibold text-slate-900 dark:text-white">
+                  {freeUsed} / {freeTotal} ({freeRemaining} left)
+                </p>
+                <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                  <div
+                    className={`h-full rounded-full ${
+                      freeQuotaExhausted ? 'bg-amber-500' : 'bg-emerald-600'
+                    }`}
+                    style={{ width: `${usedPct}%` }}
+                  />
+                </div>
+                <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                  Resets {formatResetDateIst(status?.freeQuotaResetsAt ?? status?.free_quota_resets_at)}
+                </p>
               </div>
-            </div>
-
-            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 dark:border-slate-800 dark:bg-slate-950">
-              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                Monthly Free Remaining
-              </p>
-              <p className="mt-1 font-mono text-sm font-semibold text-[#065F46] dark:text-emerald-400">
-                {freeRemaining} remaining
-              </p>
-              <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                Resets {formatResetDateIst(status?.freeQuotaResetsAt ?? status?.free_quota_resets_at)}
-              </p>
-            </div>
+            )}
 
             <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 dark:border-slate-800 dark:bg-slate-950">
               <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
                 Notification Wallet Balance
               </p>
-              <p className="mt-1 font-mono text-sm font-semibold text-slate-900 dark:text-white">
-                {formatPaiseAsInr(status?.walletAvailablePaise)}
-              </p>
+              <div className="mt-1 flex items-center justify-between gap-2">
+                <p className="font-mono text-sm font-semibold text-slate-900 dark:text-white">
+                  {formatPaiseToInr(walletAvailablePaise, true)}
+                </p>
+                {status?.platformFallbackAvailable && automationEnabled && (
+                  <button
+                    type="button"
+                    disabled={freeQuotaExhausted && rechargeRequired}
+                    onClick={() => {
+                      setTestError(null);
+                      setTestModalOpen(true);
+                    }}
+                    className="inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-[#065F46] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#064E3B] disabled:opacity-50"
+                  >
+                    <Send className="h-3 w-3" />
+                    <span>Send Test</span>
+                  </button>
+                )}
+              </div>
               <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                Rate after 150/mo free: {formatPaiseAsInr(status?.perMessageCostPaise || '14')}/msg
+                Rate: {formatPaiseToInr(unitPricePaise, true)}/msg when Automation is ON
               </p>
             </div>
           </div>
         </div>
       )}
+
+      <ManualWhatsAppBuilderModal
+        open={builderOpen}
+        onClose={() => setBuilderOpen(false)}
+      />
 
       {testModalOpen && (
         <AccessibleModal
@@ -283,7 +554,7 @@ export function WhatsAppIntegrationCard() {
               </button>
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Send a template message (such as Meta&apos;s <code className="font-mono">hello_world</code>) through PGMantra&apos;s central WhatsApp sender. Counts against your 150 monthly free allowance or wallet balance.
+              Send a template message (such as Meta&apos;s <code className="font-mono">hello_world</code>) through PGMantra&apos;s central WhatsApp sender ({formatPaiseToInr(unitPricePaise, true)}/msg from wallet when free credits are zero).
             </p>
             <div className="mt-4 space-y-3">
               <div>

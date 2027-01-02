@@ -9,6 +9,8 @@ export interface QuickPayInvoiceTarget {
   invoiceId: number;
   tenantId?: number;
   tenantName: string;
+  tenantPhone?: string | null;
+  propertyName?: string | null;
   invoiceNumber: string;
   periodLabel?: string;
   balanceDue: number;
@@ -79,10 +81,13 @@ export function QuickDeskPayBar({
       await onSaved({
         paymentId: res.payment.id,
         tenantName: target.tenantName,
+        tenantPhone: target.tenantPhone ?? null,
+        propertyName: target.propertyName ?? null,
         amount: res.payment.amount,
         method: res.payment.method,
         periodLabel: target.periodLabel,
         invoiceNumber: target.invoiceNumber,
+        remainingBalance: Math.max(0, Math.round(target.balanceDue) - Math.round(res.payment.amount)),
         confirmUrl: res.confirmUrl,
       });
     } catch (err) {

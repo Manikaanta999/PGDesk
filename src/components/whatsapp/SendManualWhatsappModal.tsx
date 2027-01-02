@@ -5,6 +5,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { ApiError, apiFetch } from '../../lib/api';
 import { formatIndianPhone, formatINR, formatTitleCase, isExternalMessagingDisabled } from '../../lib/format';
+import { buildWhatsAppDirectShareUrl } from '../../lib/whatsappTemplates';
 import { AccessibleModal } from '../ui/AccessibleModal';
 
 export type ManualWhatsappMessageType = 'RENT_REMINDER' | 'TENANT_ADMISSION' | 'PAYMENT_RECEIPT';
@@ -75,8 +76,9 @@ export function SendManualWhatsappModal({
   onClose: () => void;
   onSent?: (result: ManualSendResponse) => void;
 }) {
-  const { user } = useAuth();
+  const { user, organization } = useAuth();
   const { showToast } = useToast();
+  const automationEnabled = Boolean(organization?.whatsappAutomationEnabled);
   const [messageType, setMessageType] = useState<ManualWhatsappMessageType>(
     target.defaultType || (target.balanceDue && target.balanceDue > 0 ? 'RENT_REMINDER' : 'TENANT_ADMISSION')
   );
@@ -117,7 +119,17 @@ export function SendManualWhatsappModal({
 
   const missingPhone = !target.phone || !target.phone.trim();
   const optedOut = Boolean(target.whatsappOptedOut);
-  const canSendOfficial = !missingPhone && !optedOut;
+  const canSendOfficial = automationEnabled && !missingPhone && !optedOut;
+  const fallbackDirectHref =
+    target.waFallbackUrl ||
+    (!missingPhone && !isExternalMessagingDisabled()
+      ? buildWhatsAppDirectShareUrl(
+          target.phone,
+          target.balanceDue && target.balanceDue > 0
+            ? `Hi ${formatTitleCase(target.tenantName)}, friendly reminder from ${organization?.name || 'our hostel'}: your pending rent balance is ${formatINR(target.balanceDue)}.`
+            : `Hi ${formatTitleCase(target.tenantName)}, update from ${organization?.name || 'our hostel'} regarding your hostel account.`
+        )
+      : null);
 
   const handleSend = async (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -231,12 +243,20 @@ export function SendManualWhatsappModal({
               </div>
             )}
           </div>
-          {quota && (
+          {quota && quota.free_messages_total > 0 && (
             <div className="mt-2.5 flex items-center justify-between border-t border-slate-200 pt-2 text-[11px] text-slate-600 dark:border-slate-800 dark:text-slate-300">
               <span>Monthly WhatsApp allowance</span>
               <span className="font-semibold">
                 {quota.free_messages_remaining} / {quota.free_messages_total} free left this month
               </span>
+            </div>
+          )}
+          {!automationEnabled && (
+            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-2 text-[11px] text-emerald-800 dark:border-slate-800 dark:text-emerald-300">
+              <span>Automation is OFF — open personal WhatsApp for free (₹0)</span>
+              <Link to="/dashboard/settings" onClick={onClose} className="font-semibold underline">
+                Enable in Settings
+              </Link>
             </div>
           )}
         </div>
@@ -318,17 +338,21 @@ export function SendManualWhatsappModal({
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-3 dark:border-slate-800">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-20 pt-3 dark:border-slate-800">
           <div>
-            {target.waFallbackUrl && !isExternalMessagingDisabled() && (
+            {fallbackDirectHref && !isExternalMessagingDisabled() && (
               <a
-                href={target.waFallbackUrl}
+                href={fallbackDirectHref}
                 target="_blank"
                 rel="noreferrer"
-                className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
+                className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold ${
+                  !automationEnabled || rechargeNeeded
+                    ? 'bg-[#10B981] text-slate-950 hover:bg-emerald-400'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+                }`}
               >
                 <ExternalLink className="h-3.5 w-3.5" />
-                <span>Open in personal WhatsApp</span>
+                <span>Open in WhatsApp (Free — ₹0)</span>
               </a>
             )}
           </div>
@@ -336,14 +360,19 @@ export function SendManualWhatsappModal({
             <button
               type="button"
               onClick={onClose}
-              className="rounded-lg border border-slate-200 px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+              className="min-h-[40px] rounded-lg border border-slate-200 px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
             >
               Close
             </button>
             <button
               type="submit"
               disabled={!canSendOfficial || sending}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-50"
+              title={
+                !automationEnabled
+                  ? 'Turn on WhatsApp Automation in Settings to send via official Cloud API'
+                  : undefined
+              }
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white hover:bg-[#064E3B] disabled:opacity-50"
             >
               <Send className="h-3.5 w-3.5" />
               <span>{sending ? 'Sending...' : 'Send via PGMantra WhatsApp'}</span>

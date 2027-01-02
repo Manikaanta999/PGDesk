@@ -1,12 +1,14 @@
 import { reconcileInvoiceWithPayments } from '../lib/billing.ts';
 import { sanitizeNotificationPrefs } from '../lib/studentPortalHelpers.ts';
-import type {
-  invoices,
-  notificationOutbox,
-  payments,
-  properties,
-  tenants,
-  UserNotificationPrefs,
+import {
+  DEFAULT_WHATSAPP_AUTOMATION_TRIGGERS,
+  type invoices,
+  type notificationOutbox,
+  type payments,
+  type properties,
+  type tenants,
+  type UserNotificationPrefs,
+  type WhatsAppAutomationTriggers,
 } from '../db/schema.ts';
 import { isLogbookAutomationActive } from './logbookSetupPolicy.ts';
 import { getRetrySchedule, isEmailChannelAllowedForCategory, isReminderConsentAllowed } from './notificationPolicy.ts';
@@ -88,7 +90,13 @@ type NotificationPayment = Pick<
   'invoiceId' | 'organizationId' | 'approvalStatus' | 'amount'
 >;
 
+export interface OrganizationWhatsAppAutomationSettings {
+  whatsappAutomationEnabled?: boolean | null;
+  whatsappAutomationTriggers?: Partial<WhatsAppAutomationTriggers> | null;
+}
+
 export interface NotificationContext {
+  organization?: OrganizationWhatsAppAutomationSettings | null;
   property: NotificationProperty | null;
   invoice: NotificationInvoice | null;
   tenant: NotificationTenant | null;
@@ -97,6 +105,62 @@ export interface NotificationContext {
   userEmail?: string | null;
   userPhone?: string | null;
   emailSuppressed?: boolean;
+}
+
+const PLATFORM_BYPASS_WHATSAPP_TYPES = new Set(['SUBSCRIPTION_ALERT', 'AUTH_OTP', 'PASSWORD_RESET']);
+
+export function resolveNormalizedAutomationTriggers(
+  raw?: Partial<WhatsAppAutomationTriggers> | null
+): WhatsAppAutomationTriggers {
+  return {
+    rentReminder: raw?.rentReminder ?? DEFAULT_WHATSAPP_AUTOMATION_TRIGGERS.rentReminder,
+    paymentReceipt: raw?.paymentReceipt ?? DEFAULT_WHATSAPP_AUTOMATION_TRIGGERS.paymentReceipt,
+    overdueReminder: raw?.overdueReminder ?? DEFAULT_WHATSAPP_AUTOMATION_TRIGGERS.overdueReminder,
+    proofRejectedOrReversed:
+      raw?.proofRejectedOrReversed ?? DEFAULT_WHATSAPP_AUTOMATION_TRIGGERS.proofRejectedOrReversed,
+    tenantInvite: raw?.tenantInvite ?? DEFAULT_WHATSAPP_AUTOMATION_TRIGGERS.tenantInvite,
+  };
+}
+
+export function getWhatsAppAutomationSkipReason(
+  organization: OrganizationWhatsAppAutomationSettings | null | undefined,
+  normalizedType: string,
+  payload: NotificationOutboxWorkItem['payload'],
+  payloadJson: NotificationOutboxWorkItem['payloadJson']
+): string | null {
+  if (PLATFORM_BYPASS_WHATSAPP_TYPES.has(normalizedType)) {
+    return null;
+  }
+  if (organization === undefined) {
+    return null;
+  }
+  if (!organization || organization.whatsappAutomationEnabled !== true) {
+    return 'WHATSAPP_AUTOMATION_OFF';
+  }
+  const triggers = resolveNormalizedAutomationTriggers(organization.whatsappAutomationTriggers);
+  if (normalizedType === 'RENT_REMINDER') {
+    const reminderKind =
+      payload?.reminderKind ??
+      (typeof payloadJson?.reminderKind === 'string' ? payloadJson.reminderKind : null);
+    if (reminderKind === 'OVERDUE') {
+      return triggers.overdueReminder ? null : 'WHATSAPP_AUTOMATION_TRIGGER_DISABLED';
+    }
+    return triggers.rentReminder ? null : 'WHATSAPP_AUTOMATION_TRIGGER_DISABLED';
+  }
+  if (normalizedType === 'PAYMENT_RECEIPT') {
+    return triggers.paymentReceipt ? null : 'WHATSAPP_AUTOMATION_TRIGGER_DISABLED';
+  }
+  if (
+    normalizedType === 'PROOF_REJECTED' ||
+    normalizedType === 'PAYMENT_REJECTED' ||
+    normalizedType === 'PAYMENT_REVERSED'
+  ) {
+    return triggers.proofRejectedOrReversed ? null : 'WHATSAPP_AUTOMATION_TRIGGER_DISABLED';
+  }
+  if (normalizedType === 'TENANT_INVITATION' || normalizedType === 'TENANT_ADMISSION') {
+    return triggers.tenantInvite ? null : 'WHATSAPP_AUTOMATION_TRIGGER_DISABLED';
+  }
+  return null;
 }
 
 export interface NotificationOutboxRepository {
@@ -247,6 +311,15 @@ function getPreDispatchSkipReason(
     if (claimed.channel === 'EMAIL' && !isSecurityOrAuth && context.emailSuppressed) {
       return 'Recipient email address is suppressed due to a previous bounce or complaint.';
     }
+    if (claimed.channel === 'WHATSAPP') {
+      const waSkipReason = getWhatsAppAutomationSkipReason(
+        context.organization,
+        normalizedType,
+        claimed.payload,
+        claimed.payloadJson
+      );
+      if (waSkipReason) return waSkipReason;
+    }
     return null;
   }
 
@@ -299,6 +372,15 @@ function getPreDispatchSkipReason(
   }
   if (claimed.channel === 'EMAIL' && context.emailSuppressed) {
     return 'Recipient email address is suppressed due to a previous bounce or complaint.';
+  }
+  if (claimed.channel === 'WHATSAPP') {
+    const waSkipReason = getWhatsAppAutomationSkipReason(
+      context.organization,
+      normalizedType,
+      claimed.payload,
+      claimed.payloadJson
+    );
+    if (waSkipReason) return waSkipReason;
   }
   return null;
 }

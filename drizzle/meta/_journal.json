@@ -302,6 +302,13 @@
       "when": 1798888908387,
       "tag": "0042_yielding_quasar",
       "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1798893197299,
+      "tag": "0043_tricky_black_panther",
+      "breakpoints": true
     }
   ]
 }

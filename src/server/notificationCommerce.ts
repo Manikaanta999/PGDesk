@@ -2,7 +2,14 @@ import { and, count, eq, gte, inArray, isNull, lt, lte, notInArray, or, sql } fr
 import { db, schema } from '../db/index.ts';
 import { classifyNotificationCategory, decideNotificationDispatch, getCandidatePricingCategories, isChargeableHostelCategory, paidNotificationSubscriptionAllowed, resolveNotificationPricing, type DispatchDecision, type NotificationPricingCandidate } from './notificationCommercePolicy.ts';
 import { isEmailChannelAllowedForCategory } from './notificationPolicy.ts';
-import { FREE_QUOTA_EXHAUSTED_MESSAGE, getMonthlyQuotaWindow, resolveWhatsAppBillingConfig, resolveWhatsAppSendingRoute } from './whatsappBillingConfig.ts';
+import {
+  FREE_QUOTA_EXHAUSTED_MESSAGE,
+  getMonthlyQuotaWindow,
+  resolveWhatsAppBillingConfig,
+  resolveWhatsAppSendingRoute,
+  resolveWhatsAppTrialCredits,
+  resolveWhatsAppUnitPricePaise,
+} from './whatsappBillingConfig.ts';
 
 export const NON_FREE_QUOTA_WHATSAPP_CATEGORIES = ['SUBSCRIPTION_ALERT', 'AUTH_OTP'] as const;
 
@@ -93,6 +100,56 @@ async function lockWallet(tx:CommerceTx,organizationId:number,now:Date){
   await tx.insert(schema.ownerWallets).values({organizationId,updatedAt:now}).onConflictDoNothing({target:schema.ownerWallets.organizationId});
   const [wallet]=await tx.select().from(schema.ownerWallets).where(eq(schema.ownerWallets.organizationId,organizationId)).for('update').limit(1);
   return wallet??null;
+}
+
+export async function grantSignupWhatsAppTrialCreditIfEligibleTx(
+  tx: CommerceTx,
+  organizationId: number,
+  now: Date = new Date(),
+  env: NodeJS.ProcessEnv = process.env
+): Promise<boolean> {
+  const trialCredits = resolveWhatsAppTrialCredits(env);
+  if (trialCredits <= 0) return false;
+  const wallet = await lockWallet(tx, organizationId, now);
+  if (!wallet) return false;
+  const idempotencyKey = `whatsapp:signup_trial:${organizationId}`;
+  const [existing] = await tx
+    .select({ id: schema.walletTransactions.id })
+    .from(schema.walletTransactions)
+    .where(
+      and(
+        eq(schema.walletTransactions.organizationId, organizationId),
+        eq(schema.walletTransactions.idempotencyKey, idempotencyKey)
+      )
+    )
+    .limit(1);
+  if (existing) return false;
+  const amountPaise = BigInt(trialCredits) * BigInt(resolveWhatsAppUnitPricePaise(env));
+  if (amountPaise <= 0n) return false;
+  const nextBalance = wallet.balancePaise + amountPaise;
+  await tx
+    .update(schema.ownerWallets)
+    .set({ balancePaise: nextBalance, updatedAt: now })
+    .where(eq(schema.ownerWallets.id, wallet.id));
+  await tx
+    .insert(schema.walletTransactions)
+    .values({
+      walletId: wallet.id,
+      organizationId,
+      transactionType: 'TOP_UP_CREDIT',
+      direction: 'CREDIT',
+      amountPaise,
+      balanceAfterPaise: nextBalance,
+      reason: `Signup WhatsApp trial credits (${trialCredits} messages)`,
+      usageLedgerId: null,
+      idempotencyKey,
+      actorUserId: null,
+      createdAt: now,
+    })
+    .onConflictDoNothing({
+      target: [schema.walletTransactions.organizationId, schema.walletTransactions.idempotencyKey],
+    });
+  return true;
 }
 
 async function createUsage(tx:CommerceTx,item:CommerceOutbox,decision:Extract<DispatchDecision,{allowed:true}>,deliveryState:string,now:Date,billingOverride?:'RECORDED'|'FREE_QUOTA'){

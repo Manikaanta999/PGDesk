@@ -43,6 +43,7 @@ import {
   type ResidentBillingSetupValue,
 } from '../../components/tenants/ResidentBillingSetupFields';
 import { SendManualWhatsappModal, type ManualWhatsappTarget } from '../../components/whatsapp/SendManualWhatsappModal';
+import { ManualWhatsAppBuilderModal } from '../../components/whatsapp/ManualWhatsAppBuilderModal';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { AccessibleModal } from '../../components/ui/AccessibleModal';
 import { DuplicateConflictBanner } from '../../components/ui/DuplicateConflictBanner';
@@ -253,6 +254,7 @@ export function TenantsPage() {
   const [payInitialFifo, setPayInitialFifo] = useState(false);
   const [recordingPayment, setRecordingPayment] = useState(false);
   const [signoffTarget, setSignoffTarget] = useState<DeskSignoffTarget | null>(null);
+  const [groupBuilderOpen, setGroupBuilderOpen] = useState(false);
   const [exportingCsv, setExportingCsv] = useState(false);
   const savedScrollYRef = useRef<number | null>(null);
 
@@ -1053,10 +1055,12 @@ export function TenantsPage() {
         setSignoffTarget({
           paymentId: res.payment.id,
           tenantName: savedTarget.tenantName,
+          tenantPhone: savedTarget.tenantPhone,
           amount: res.payment.amount,
           method: res.payment.method,
           periodLabel: savedTarget.periodLabel,
           invoiceNumber: savedTarget.invoiceNumber,
+          remainingBalance: Math.max(0, savedTarget.balanceDue - res.payment.amount),
           confirmUrl: res.confirmUrl,
         });
       }
@@ -1156,12 +1160,38 @@ export function TenantsPage() {
               type="button"
               onClick={() => {
                 preserveScroll();
+                setGroupBuilderOpen(true);
+              }}
+              className="pg-btn-secondary min-h-[44px] px-3.5 py-2 text-xs whitespace-nowrap"
+            >
+              <MessageCircle className="h-3.5 w-3.5 text-[#10B981]" aria-hidden="true" />
+              <span>{isTe ? 'వాట్సాప్ గ్రూప్ మెసేజ్' : 'WhatsApp Group'}</span>
+            </button>
+          )}
+          {(isOwner || user?.role === 'MANAGER') && (
+            <button
+              type="button"
+              onClick={() => {
+                preserveScroll();
                 setSelfRegOpen(true);
               }}
               className="pg-btn-secondary min-h-[44px] px-3.5 py-2 text-xs whitespace-nowrap"
             >
               <QrCode className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
               <span>{isTe ? 'జాయిన్ లింక్ & QR' : 'Join Link & QR'}</span>
+            </button>
+          )}
+          {(isOwner || user?.role === 'MANAGER') && (
+            <button
+              type="button"
+              onClick={() => {
+                preserveScroll();
+                setGroupBuilderOpen(true);
+              }}
+              className="pg-btn-secondary min-h-[44px] px-3.5 py-2 text-xs whitespace-nowrap"
+            >
+              <MessageCircle className="h-3.5 w-3.5 text-[#10B981]" aria-hidden="true" />
+              <span>{isTe ? 'వాట్సాప్ గ్రూప్ మెసేజ్' : 'WhatsApp Group'}</span>
             </button>
           )}
           {(isOwner || user?.role === 'MANAGER') && (
@@ -1332,6 +1362,19 @@ export function TenantsPage() {
                 );
               })}
               {(isOwner || user?.role === 'MANAGER') && (
+            <button
+              type="button"
+              onClick={() => {
+                preserveScroll();
+                setGroupBuilderOpen(true);
+              }}
+              className="pg-btn-secondary min-h-[44px] px-3.5 py-2 text-xs whitespace-nowrap"
+            >
+              <MessageCircle className="h-3.5 w-3.5 text-[#10B981]" aria-hidden="true" />
+              <span>{isTe ? 'వాట్సాప్ గ్రూప్ మెసేజ్' : 'WhatsApp Group'}</span>
+            </button>
+          )}
+          {(isOwner || user?.role === 'MANAGER') && (
                 <button
                   type="button"
                   role="tab"
@@ -1357,6 +1400,19 @@ export function TenantsPage() {
                 </button>
               )}
               {(isOwner || user?.role === 'MANAGER') && (
+            <button
+              type="button"
+              onClick={() => {
+                preserveScroll();
+                setGroupBuilderOpen(true);
+              }}
+              className="pg-btn-secondary min-h-[44px] px-3.5 py-2 text-xs whitespace-nowrap"
+            >
+              <MessageCircle className="h-3.5 w-3.5 text-[#10B981]" aria-hidden="true" />
+              <span>{isTe ? 'వాట్సాప్ గ్రూప్ మెసేజ్' : 'WhatsApp Group'}</span>
+            </button>
+          )}
+          {(isOwner || user?.role === 'MANAGER') && (
                 <div className="ml-auto flex items-center gap-2 md:hidden">
                   <button
                     type="button"
@@ -1582,6 +1638,8 @@ export function TenantsPage() {
                                 invoiceId: t.openInvoice.invoiceId,
                                 tenantId: t.id,
                                 tenantName: t.name,
+                                tenantPhone: t.phone,
+                                propertyName: t.propertyName,
                                 invoiceNumber: t.openInvoice.invoiceNumber,
                                 periodLabel: t.openInvoice.periodLabel,
                                 balanceDue: t.balanceDue,
@@ -2732,6 +2790,16 @@ export function TenantsPage() {
           }}
         />
       )}
+
+      <ManualWhatsAppBuilderModal
+        open={groupBuilderOpen}
+        onClose={() => {
+          setGroupBuilderOpen(false);
+          restoreScrollIfSaved();
+        }}
+        defaultTemplate="SELF_REGISTRATION"
+        propertyId={propertyFilter ? Number(propertyFilter) : null}
+      />
     </DashboardLayout>
   );
 }

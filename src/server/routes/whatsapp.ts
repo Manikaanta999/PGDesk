@@ -1,13 +1,18 @@
 import crypto from 'node:crypto';
 import { type RequestHandler, Router } from 'express';
-import { and, desc, eq, inArray, isNull, lte, or } from 'drizzle-orm';
+import { and, count, desc, eq, inArray, isNull, lte, or } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, schema } from '../../db/index.ts';
 import { reconcileInvoiceWithPayments } from '../../lib/billing.ts';
+import { updateWhatsAppAutomationSchema } from '../../lib/validation.ts';
 import { AuthRequest, canAccessProperty, requireAuth, requireRole } from '../../middleware/auth.ts';
 import { recordAuditTx } from '../audit.ts';
 import { isActiveHostelProperty, isHistoricalTenantRecord } from '../historicalLogbookPolicy.ts';
-import { countOrgWhatsAppMonthlyUsage } from '../notificationCommerce.ts';
+import {
+  countOrgWhatsAppMonthlyUsage,
+  grantSignupWhatsAppTrialCreditIfEligibleTx,
+} from '../notificationCommerce.ts';
+import { resolveNormalizedAutomationTriggers } from '../notificationOutboxWorker.ts';
 import {
   resolveNotificationPricing,
   type NotificationPricingCandidate,
@@ -22,6 +27,8 @@ import {
   FREE_QUOTA_EXHAUSTED_MESSAGE,
   getMonthlyQuotaWindow,
   resolveWhatsAppBillingConfig,
+  resolveWhatsAppTrialCredits,
+  resolveWhatsAppUnitPricePaise,
 } from '../whatsappBillingConfig.ts';
 import {
   resolveMetaWhatsAppPlatformConfig,
@@ -124,6 +131,57 @@ export interface ManualTenantMessageResult {
   walletAvailablePaise?: string;
 }
 
+export interface WhatsAppAutomationState {
+  whatsappAutomationEnabled: boolean;
+  whatsappAutomationTriggers: ReturnType<typeof resolveNormalizedAutomationTriggers>;
+  activeResidentsCount: number;
+}
+
+export interface ManualTemplatesContextData {
+  organizationName: string;
+  upiId: string;
+  upiPayeeName: string;
+  selectedPropertyId: number | null;
+  properties: Array<{
+    id: number;
+    name: string;
+    slug: string;
+    joinCode: string | null;
+    selfRegistrationEnabled: boolean;
+    activeResidentsCount: number;
+    pendingAmount: number;
+    pendingResidentsCount: number;
+  }>;
+  roomsWithDue: Array<{
+    roomId: number;
+    roomNumber: string;
+    floorNumber: number;
+    propertyId: number;
+    propertyName: string;
+    pendingCount: number;
+    pendingAmount: number;
+    tenants: Array<{
+      id: number;
+      name: string;
+      phone: string | null;
+      balanceDue: number;
+      earliestDueDate: string | null;
+    }>;
+  }>;
+  pendingStudents: Array<{
+    id: number;
+    name: string;
+    phone: string | null;
+    roomNumber: string | null;
+    floorNumber: number | null;
+    propertyId: number;
+    propertyName: string;
+    balanceDue: number;
+    dueInvoicesCount: number;
+  }>;
+  allActiveStudentsCount: number;
+}
+
 export interface WhatsAppRouterDeps {
   authenticate?: RequestHandler;
   repository?: WhatsAppManagementRepository;
@@ -144,6 +202,17 @@ export interface WhatsAppRouterDeps {
   sendManualTenantMessage?: (
     params: ManualTenantMessageParams
   ) => Promise<ManualTenantMessageResult>;
+  getAutomationState?: (organizationId: number) => Promise<WhatsAppAutomationState>;
+  updateAutomationState?: (
+    organizationId: number,
+    patch: z.infer<typeof updateWhatsAppAutomationSchema>,
+    actor: NonNullable<AuthRequest['user']>
+  ) => Promise<WhatsAppAutomationState>;
+  getManualTemplatesContext?: (
+    organizationId: number,
+    user: NonNullable<AuthRequest['user']>,
+    propertyId: number | null
+  ) => Promise<ManualTemplatesContextData>;
 }
 
 function hasDatabaseEnv(): boolean {
@@ -222,6 +291,11 @@ export async function defaultGetQuotaSnapshot(
       walletAvailablePaise: 0n,
       perMessageCostPaise: runtime.metaUtilityCostPaise + runtime.platformServiceMarginPaise,
     };
+  }
+  if (resolveWhatsAppTrialCredits(env) > 0) {
+    await db.transaction(async (tx) => {
+      await grantSignupWhatsAppTrialCreditIfEligibleTx(tx, organizationId, at, env);
+    });
   }
   const [walletRows, usedCount, pricing] = await Promise.all([
     db
@@ -749,12 +823,19 @@ async function defaultSendManualTenantMessage(
     };
   }
   if (rawStatus === 'SKIPPED') {
+    const isAutomationOff = outboxRow?.lastError === 'WHATSAPP_AUTOMATION_OFF';
+    const isTriggerDisabled = outboxRow?.lastError === 'WHATSAPP_AUTOMATION_TRIGGER_DISABLED';
     return {
       httpStatus: 409,
       ok: false,
       status: 'SKIPPED',
+      ...(isAutomationOff ? { code: 'WHATSAPP_AUTOMATION_OFF' } : {}),
       reason: outboxRow?.lastError ?? null,
-      error: outboxRow?.lastError ?? 'WhatsApp message was skipped before dispatch.',
+      error: isAutomationOff
+        ? 'WhatsApp automation is OFF. Use "Open in WhatsApp (Free)" below or enable Automation in Settings.'
+        : isTriggerDisabled
+          ? 'This WhatsApp automation trigger is disabled in Settings. Use "Open in WhatsApp (Free)" below.'
+          : outboxRow?.lastError ?? 'WhatsApp message was skipped before dispatch.',
       outboxId,
       rechargeRequired,
       ...freeStatus,
@@ -806,6 +887,392 @@ export function createWhatsAppRouter(deps: WhatsAppRouterDeps = {}): Router {
   const consumeTestMessageQuota = deps.consumeTestMessageQuota ?? defaultConsumeTestMessageQuota;
   const sendManualTenantMessage = deps.sendManualTenantMessage ?? defaultSendManualTenantMessage;
 
+  const getAutomationState =
+    deps.getAutomationState ??
+    (async (organizationId: number): Promise<WhatsAppAutomationState> => {
+      if (
+        !hasDatabaseEnv() ||
+        (process.env.SQL_HOST === '127.0.0.1' && process.env.SQL_PORT === '1')
+      ) {
+        return {
+          whatsappAutomationEnabled: false,
+          whatsappAutomationTriggers: resolveNormalizedAutomationTriggers(),
+          activeResidentsCount: 0,
+        };
+      }
+      const [[orgRow], [residentCountRow]] = await Promise.all([
+        db
+          .select({
+            whatsappAutomationEnabled: schema.organizations.whatsappAutomationEnabled,
+            whatsappAutomationTriggers: schema.organizations.whatsappAutomationTriggers,
+          })
+          .from(schema.organizations)
+          .where(eq(schema.organizations.id, organizationId))
+          .limit(1),
+        db
+          .select({ total: count() })
+          .from(schema.tenants)
+          .where(
+            and(
+              eq(schema.tenants.organizationId, organizationId),
+              isNull(schema.tenants.deletedAt),
+              inArray(schema.tenants.status, ['ACTIVE', 'NOTICE'])
+            )
+          ),
+      ]);
+      return {
+        whatsappAutomationEnabled: Boolean(orgRow?.whatsappAutomationEnabled),
+        whatsappAutomationTriggers: resolveNormalizedAutomationTriggers(orgRow?.whatsappAutomationTriggers),
+        activeResidentsCount: residentCountRow?.total ?? 0,
+      };
+    });
+
+  const updateAutomationState =
+    deps.updateAutomationState ??
+    (async (
+      organizationId: number,
+      patch: z.infer<typeof updateWhatsAppAutomationSchema>,
+      actor: NonNullable<AuthRequest['user']>
+    ): Promise<WhatsAppAutomationState> => {
+      const current = await getAutomationState(organizationId);
+      const nextEnabled =
+        patch.whatsappAutomationEnabled !== undefined
+          ? patch.whatsappAutomationEnabled
+          : current.whatsappAutomationEnabled;
+      const nextTriggers = resolveNormalizedAutomationTriggers({
+        ...current.whatsappAutomationTriggers,
+        ...(patch.whatsappAutomationTriggers ?? {}),
+      });
+      await db.transaction(async (tx) => {
+        await tx
+          .update(schema.organizations)
+          .set({
+            whatsappAutomationEnabled: nextEnabled,
+            whatsappAutomationTriggers: nextTriggers,
+            updatedAt: getNow(),
+          })
+          .where(eq(schema.organizations.id, organizationId));
+        await recordAuditTx(tx, {
+          organizationId,
+          actorUserId: actor.id,
+          actorName: actor.name,
+          actorRole: actor.role,
+          action: 'WHATSAPP_AUTOMATION_UPDATED',
+          module: 'SYSTEM',
+          eventCategory: 'UPDATE',
+          entityType: 'ORGANIZATION',
+          entityId: String(organizationId),
+          metadata: {
+            whatsappAutomationEnabled: nextEnabled,
+            whatsappAutomationTriggers: nextTriggers,
+          },
+        });
+      });
+      return {
+        whatsappAutomationEnabled: nextEnabled,
+        whatsappAutomationTriggers: nextTriggers,
+        activeResidentsCount: current.activeResidentsCount,
+      };
+    });
+
+  const getManualTemplatesContext =
+    deps.getManualTemplatesContext ??
+    (async (
+      organizationId: number,
+      user: NonNullable<AuthRequest['user']>,
+      requestedPropertyId: number | null
+    ): Promise<ManualTemplatesContextData> => {
+      const todayYmd = getIstTodayYmd(getNow());
+      const [[orgRow], allPropertyRows] = await Promise.all([
+        db
+          .select({
+            name: schema.organizations.name,
+            upiId: schema.organizations.upiId,
+            upiPayeeName: schema.organizations.upiPayeeName,
+          })
+          .from(schema.organizations)
+          .where(eq(schema.organizations.id, organizationId))
+          .limit(1),
+        db
+          .select({
+            id: schema.properties.id,
+            name: schema.properties.name,
+            slug: schema.properties.slug,
+            joinCode: schema.properties.joinCode,
+            selfRegistrationEnabled: schema.properties.selfRegistrationEnabled,
+          })
+          .from(schema.properties)
+          .where(
+            and(
+              eq(schema.properties.organizationId, organizationId),
+              isNull(schema.properties.deletedAt)
+            )
+          ),
+      ]);
+      const propertyRows = allPropertyRows.filter((p) => canAccessProperty(user, p.id));
+      const validPropertyIds = new Set(propertyRows.map((p) => p.id));
+      const selectedPropertyId =
+        requestedPropertyId !== null && validPropertyIds.has(requestedPropertyId)
+          ? requestedPropertyId
+          : propertyRows.length === 1
+            ? propertyRows[0]!.id
+            : null;
+
+      if (propertyRows.length === 0) {
+        return {
+          organizationName: orgRow?.name ?? 'Hostel',
+          upiId: orgRow?.upiId ?? '',
+          upiPayeeName: orgRow?.upiPayeeName ?? orgRow?.name ?? 'Hostel',
+          selectedPropertyId: null,
+          properties: [],
+          roomsWithDue: [],
+          pendingStudents: [],
+          allActiveStudentsCount: 0,
+        };
+      }
+
+      const scopePropertyIds =
+        selectedPropertyId !== null ? [selectedPropertyId] : propertyRows.map((p) => p.id);
+
+      const [floorRows, roomRows, bedRows, tenantRows, invoiceRows] = await Promise.all([
+        db
+          .select({
+            id: schema.floors.id,
+            floorNumber: schema.floors.floorNumber,
+          })
+          .from(schema.floors)
+          .where(
+            and(
+              eq(schema.floors.organizationId, organizationId),
+              inArray(schema.floors.propertyId, scopePropertyIds)
+            )
+          ),
+        db
+          .select({
+            id: schema.rooms.id,
+            propertyId: schema.rooms.propertyId,
+            floorId: schema.rooms.floorId,
+            roomNumber: schema.rooms.roomNumber,
+            roomCategory: schema.rooms.roomCategory,
+          })
+          .from(schema.rooms)
+          .where(
+            and(
+              eq(schema.rooms.organizationId, organizationId),
+              inArray(schema.rooms.propertyId, scopePropertyIds)
+            )
+          ),
+        db
+          .select({
+            id: schema.beds.id,
+            roomId: schema.beds.roomId,
+          })
+          .from(schema.beds)
+          .where(
+            and(
+              eq(schema.beds.organizationId, organizationId),
+              inArray(schema.beds.propertyId, scopePropertyIds)
+            )
+          ),
+        db
+          .select({
+            id: schema.tenants.id,
+            propertyId: schema.tenants.propertyId,
+            bedId: schema.tenants.bedId,
+            name: schema.tenants.name,
+            phone: schema.tenants.phone,
+          })
+          .from(schema.tenants)
+          .where(
+            and(
+              eq(schema.tenants.organizationId, organizationId),
+              inArray(schema.tenants.propertyId, scopePropertyIds),
+              isNull(schema.tenants.deletedAt),
+              inArray(schema.tenants.status, ['ACTIVE', 'NOTICE'])
+            )
+          ),
+        db
+          .select()
+          .from(schema.invoices)
+          .where(
+            and(
+              eq(schema.invoices.organizationId, organizationId),
+              inArray(schema.invoices.propertyId, scopePropertyIds),
+              inArray(schema.invoices.status, ['PENDING', 'PARTIAL', 'OVERDUE'])
+            )
+          ),
+      ]);
+
+      const invoiceIds = invoiceRows.map((i) => i.id);
+      const approvedPayments =
+        invoiceIds.length > 0
+          ? await db
+              .select({
+                invoiceId: schema.payments.invoiceId,
+                organizationId: schema.payments.organizationId,
+                approvalStatus: schema.payments.approvalStatus,
+                amount: schema.payments.amount,
+              })
+              .from(schema.payments)
+              .where(
+                and(
+                  eq(schema.payments.organizationId, organizationId),
+                  inArray(schema.payments.invoiceId, invoiceIds),
+                  eq(schema.payments.approvalStatus, 'APPROVED')
+                )
+              )
+          : [];
+
+      const paymentsByInvoice = new Map<number, typeof approvedPayments>();
+      for (const p of approvedPayments) {
+        const list = paymentsByInvoice.get(p.invoiceId) ?? [];
+        list.push(p);
+        paymentsByInvoice.set(p.invoiceId, list);
+      }
+
+      const propertyById = new Map(propertyRows.map((p) => [p.id, p]));
+      const floorNumberById = new Map(floorRows.map((f) => [f.id, f.floorNumber]));
+      const roomById = new Map(
+        roomRows
+          .filter((r) => (r.roomCategory ?? 'RENTABLE') !== 'MANAGEMENT')
+          .map((r) => [
+            r.id,
+            {
+              id: r.id,
+              propertyId: r.propertyId,
+              roomNumber: r.roomNumber,
+              floorNumber: floorNumberById.get(r.floorId) ?? 1,
+            },
+          ])
+      );
+      const allRoomsSet = new Set(roomRows.map((r) => r.id));
+      const roomIdByBedId = new Map(bedRows.map((b) => [b.id, b.roomId]));
+      const resolveTenantRoom = (bedId: number | null) => {
+        if (bedId === null) return undefined;
+        const roomId = roomIdByBedId.get(bedId);
+        if (roomId === undefined) return undefined;
+        return { roomId, rentableRoom: roomById.get(roomId), isKnownRoom: allRoomsSet.has(roomId) };
+      };
+      const tenantById = new Map(tenantRows.map((t) => [t.id, t]));
+
+      const dueByTenant = new Map<
+        number,
+        { balanceDue: number; dueInvoicesCount: number; earliestDueDate: string | null }
+      >();
+      for (const inv of invoiceRows) {
+        const tenant = tenantById.get(inv.tenantId);
+        if (!tenant) continue;
+        const resolvedRoom = resolveTenantRoom(tenant.bedId);
+        if (resolvedRoom?.isKnownRoom && !resolvedRoom.rentableRoom) continue;
+        const reconciled = reconcileInvoiceWithPayments(
+          inv,
+          paymentsByInvoice.get(inv.id) ?? [],
+          todayYmd
+        );
+        if (reconciled.balanceDue <= 0) continue;
+        const cur = dueByTenant.get(tenant.id) ?? {
+          balanceDue: 0,
+          dueInvoicesCount: 0,
+          earliestDueDate: null,
+        };
+        cur.balanceDue += reconciled.balanceDue;
+        cur.dueInvoicesCount += 1;
+        if (!cur.earliestDueDate || (inv.dueDate && inv.dueDate < cur.earliestDueDate)) {
+          cur.earliestDueDate = inv.dueDate ?? cur.earliestDueDate;
+        }
+        dueByTenant.set(tenant.id, cur);
+      }
+
+      const roomsMap = new Map<
+        number,
+        ManualTemplatesContextData['roomsWithDue'][number]
+      >();
+      const pendingStudents: ManualTemplatesContextData['pendingStudents'] = [];
+      const activeCountByProp = new Map<number, number>();
+      const pendingAmountByProp = new Map<number, number>();
+      const pendingCountByProp = new Map<number, number>();
+      let allActiveStudentsCount = 0;
+
+      for (const tenant of tenantRows) {
+        const resolvedRoom = resolveTenantRoom(tenant.bedId);
+        if (resolvedRoom?.isKnownRoom && !resolvedRoom.rentableRoom) continue;
+        allActiveStudentsCount += 1;
+        activeCountByProp.set(tenant.propertyId, (activeCountByProp.get(tenant.propertyId) ?? 0) + 1);
+        const due = dueByTenant.get(tenant.id);
+        if (!due || due.balanceDue <= 0) continue;
+
+        const prop = propertyById.get(tenant.propertyId);
+        const room = resolvedRoom?.rentableRoom;
+        pendingAmountByProp.set(
+          tenant.propertyId,
+          (pendingAmountByProp.get(tenant.propertyId) ?? 0) + due.balanceDue
+        );
+        pendingCountByProp.set(tenant.propertyId, (pendingCountByProp.get(tenant.propertyId) ?? 0) + 1);
+
+        pendingStudents.push({
+          id: tenant.id,
+          name: tenant.name,
+          phone: tenant.phone ?? null,
+          roomNumber: room?.roomNumber ?? null,
+          floorNumber: room?.floorNumber ?? null,
+          propertyId: tenant.propertyId,
+          propertyName: prop?.name ?? 'Hostel',
+          balanceDue: due.balanceDue,
+          dueInvoicesCount: due.dueInvoicesCount,
+        });
+
+        if (room) {
+          const entry = roomsMap.get(room.id) ?? {
+            roomId: room.id,
+            roomNumber: room.roomNumber,
+            floorNumber: room.floorNumber,
+            propertyId: room.propertyId,
+            propertyName: prop?.name ?? 'Hostel',
+            pendingCount: 0,
+            pendingAmount: 0,
+            tenants: [],
+          };
+          entry.pendingCount += 1;
+          entry.pendingAmount += due.balanceDue;
+          entry.tenants.push({
+            id: tenant.id,
+            name: tenant.name,
+            phone: tenant.phone ?? null,
+            balanceDue: due.balanceDue,
+            earliestDueDate: due.earliestDueDate,
+          });
+          roomsMap.set(room.id, entry);
+        }
+      }
+
+      pendingStudents.sort((a, b) => b.balanceDue - a.balanceDue || a.name.localeCompare(b.name));
+      const roomsWithDue = Array.from(roomsMap.values()).sort((a, b) =>
+        a.floorNumber !== b.floorNumber
+          ? a.floorNumber - b.floorNumber
+          : a.roomNumber.localeCompare(b.roomNumber, undefined, { numeric: true })
+      );
+
+      return {
+        organizationName: orgRow?.name ?? 'Hostel',
+        upiId: orgRow?.upiId ?? '',
+        upiPayeeName: orgRow?.upiPayeeName ?? orgRow?.name ?? 'Hostel',
+        selectedPropertyId,
+        properties: propertyRows.map((p) => ({
+          id: p.id,
+          name: p.name,
+          slug: p.slug,
+          joinCode: p.joinCode ?? null,
+          selfRegistrationEnabled: Boolean(p.selfRegistrationEnabled),
+          activeResidentsCount: activeCountByProp.get(p.id) ?? 0,
+          pendingAmount: pendingAmountByProp.get(p.id) ?? 0,
+          pendingResidentsCount: pendingCountByProp.get(p.id) ?? 0,
+        })),
+        roomsWithDue,
+        pendingStudents,
+        allActiveStudentsCount,
+      };
+    });
+
   router.get('/config', authenticate, async (_req: AuthRequest, res) => {
     const platform = resolveMetaWhatsAppPlatformConfig(env);
     const billingCfg = resolveWhatsAppBillingConfig(env);
@@ -830,7 +1297,10 @@ export function createWhatsAppRouter(deps: WhatsAppRouterDeps = {}): Router {
       const orgId = req.user!.organizationId;
       const now = getNow();
       const platform = resolveMetaWhatsAppPlatformConfig(env);
-      const quota = await getQuotaSnapshot(orgId, env, now);
+      const [quota, automationState] = await Promise.all([
+        getQuotaSnapshot(orgId, env, now),
+        getAutomationState(orgId),
+      ]);
       const freeStatus = buildFreeMessagesStatus(quota.freeMessagesUsed, quota.freeMessagesTotal, now);
       const rechargeRequired =
         freeStatus.freeQuotaExhausted &&
@@ -855,6 +1325,10 @@ export function createWhatsAppRouter(deps: WhatsAppRouterDeps = {}): Router {
         ...freeStatus,
         walletAvailablePaise: String(quota.walletAvailablePaise),
         perMessageCostPaise: String(quota.perMessageCostPaise),
+        whatsappUnitPricePaise: resolveWhatsAppUnitPricePaise(env),
+        whatsappAutomationEnabled: automationState.whatsappAutomationEnabled,
+        whatsappAutomationTriggers: automationState.whatsappAutomationTriggers,
+        activeResidentsCount: automationState.activeResidentsCount,
         rechargeRequired,
       });
     } catch (err) {
@@ -973,6 +1447,63 @@ export function createWhatsAppRouter(deps: WhatsAppRouterDeps = {}): Router {
       return res.status(500).json({ error: 'Failed to send test WhatsApp message.' });
     }
   });
+
+  router.patch('/automation', authenticate, requireRole('OWNER'), async (req: AuthRequest, res) => {
+    const parsed = updateWhatsAppAutomationSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'Invalid WhatsApp automation settings.',
+      });
+    }
+    try {
+      const updated = await updateAutomationState(req.user!.organizationId, parsed.data, req.user!);
+      return res.json({
+        ok: true,
+        whatsappUnitPricePaise: resolveWhatsAppUnitPricePaise(env),
+        ...updated,
+      });
+    } catch (err) {
+      logServerError('whatsapp.automation_update_failed', err, {
+        req,
+        res,
+        actorId: req.user?.id,
+        organizationId: req.user?.organizationId,
+      });
+      return res.status(500).json({ error: 'Unable to update WhatsApp automation settings.' });
+    }
+  });
+
+  router.get(
+    '/manual-templates/context',
+    authenticate,
+    requireRole('OWNER', 'MANAGER'),
+    async (req: AuthRequest, res) => {
+      try {
+        const rawProp = req.query.propertyId;
+        const parsedProp =
+          typeof rawProp === 'string' && rawProp.trim() && /^\d+$/.test(rawProp.trim())
+            ? Number(rawProp.trim())
+            : null;
+        if (parsedProp !== null && !canAccessProperty(req.user!, parsedProp)) {
+          return res.status(403).json({ error: 'Insufficient permissions for this hostel' });
+        }
+        const context = await getManualTemplatesContext(
+          req.user!.organizationId,
+          req.user!,
+          parsedProp
+        );
+        return res.json(context);
+      } catch (err) {
+        logServerError('whatsapp.manual_templates_context_failed', err, {
+          req,
+          res,
+          actorId: req.user?.id,
+          organizationId: req.user?.organizationId,
+        });
+        return res.status(500).json({ error: 'Unable to load WhatsApp group message context.' });
+      }
+    }
+  );
 
   router.post(
     '/send-tenant-message',

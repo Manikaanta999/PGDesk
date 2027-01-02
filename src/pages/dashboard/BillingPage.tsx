@@ -7,6 +7,7 @@ import { DeskSignoffModal, type DeskSignoffTarget } from '../../components/billi
 import { QuickDeskPayBar } from '../../components/billing/QuickDeskPayBar';
 import { RecordPaymentModal, type RecordPaymentSubmitPayload } from '../../components/billing/RecordPaymentModal';
 import { WhatsappReceiptBadge, type WhatsappReceiptInfo } from '../../components/billing/WhatsappReceiptBadge';
+import { ManualWhatsAppBuilderModal } from '../../components/whatsapp/ManualWhatsAppBuilderModal';
 import { SendManualWhatsappModal, type ManualWhatsappTarget } from '../../components/whatsapp/SendManualWhatsappModal';
 import {
   formatStudentConfirmationLabel,
@@ -147,6 +148,7 @@ export function BillingPage() {
   const [rejectTarget, setRejectTarget] = useState<PendingApproval | null>(null);
   const [rejectReasonDraft, setRejectReasonDraft] = useState('');
   const [signoffTarget, setSignoffTarget] = useState<DeskSignoffTarget | null>(null);
+  const [groupBuilderOpen, setGroupBuilderOpen] = useState(false);
   const [resolveDisputeTarget, setResolveDisputeTarget] = useState<DisputedPaymentItem | null>(null);
   const [resolveDisputeNote, setResolveDisputeNote] = useState('');
   const [resolvingDispute, setResolvingDispute] = useState(false);
@@ -330,10 +332,12 @@ export function BillingPage() {
         setSignoffTarget({
           paymentId: response.payment.id,
           tenantName: savedTarget.tenantName,
+          tenantPhone: savedTarget.tenantPhone,
           amount: response.payment.amount,
           method: response.payment.method,
           periodLabel: savedTarget.periodLabel,
           invoiceNumber: savedTarget.invoiceNumber,
+          remainingBalance: Math.max(0, savedTarget.balanceDue - response.payment.amount),
           confirmUrl: response.confirmUrl,
         });
       }
@@ -573,6 +577,8 @@ export function BillingPage() {
                     invoiceNumber: inv.invoiceNumber,
                     periodLabel: inv.periodLabel,
                     balanceDue: inv.balanceDue,
+                    tenantPhone: inv.tenantPhone,
+                    propertyName: inv.propertyName,
                   }}
                   onMoreClick={() => openPayModal(inv)}
                   onSaved={async (so) => {
@@ -645,6 +651,14 @@ export function BillingPage() {
       breadcrumb="Home / Rent & Payments"
       actions={
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setGroupBuilderOpen(true)}
+            className="pg-btn-secondary min-h-[40px] px-3.5 py-2 text-xs whitespace-nowrap"
+          >
+            <MessageCircle className="h-3.5 w-3.5 text-[#10B981]" />
+            <span>WhatsApp Group Message</span>
+          </button>
           {user?.role === 'OWNER' && (
             <Link
               to="/dashboard/notification-billing#campaign-preview-title"
@@ -1068,6 +1082,8 @@ export function BillingPage() {
                       invoiceId: inv.id,
                       tenantId: inv.tenantId,
                       tenantName: inv.tenantName,
+                      tenantPhone: inv.tenantPhone,
+                      propertyName: inv.propertyName,
                       invoiceNumber: inv.invoiceNumber,
                       periodLabel: inv.periodLabel,
                       balanceDue: inv.balanceDue,
@@ -1740,6 +1756,13 @@ export function BillingPage() {
         target={signoffTarget}
         onClose={() => setSignoffTarget(null)}
         onCompleted={loadBilling}
+      />
+
+      <ManualWhatsAppBuilderModal
+        open={groupBuilderOpen}
+        onClose={() => setGroupBuilderOpen(false)}
+        defaultTemplate="PENDING_FOLLOWUP"
+        propertyId={propertyFilter ? Number(propertyFilter) : null}
       />
 
       {/* Payment Proof Screenshot Viewer Modal */}

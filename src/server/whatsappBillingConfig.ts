@@ -127,6 +127,22 @@ function parseNonNegativeIntEnv(raw: string | undefined, fallback: number): numb
   return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : fallback;
 }
 
+export function resolveWhatsAppUnitPricePaise(environment: WhatsAppEnvironment = process.env): number {
+  const unit = parseNonNegativeBigIntEnv(
+    environment.WHATSAPP_UNIT_PRICE_PAISE ?? environment.WHATSAPP_META_UTILITY_COST_PAISE,
+    DEFAULT_META_UTILITY_COST_PAISE
+  );
+  const margin = parseNonNegativeBigIntEnv(
+    environment.WHATSAPP_PLATFORM_MARGIN_PAISE,
+    DEFAULT_PLATFORM_SERVICE_MARGIN_PAISE
+  );
+  return Number(unit + margin);
+}
+
+export function resolveWhatsAppTrialCredits(environment: WhatsAppEnvironment = process.env): number {
+  return parseNonNegativeIntEnv(environment.WHATSAPP_TRIAL_CREDITS, 0);
+}
+
 export function resolveWhatsAppBillingConfig(
   environment: WhatsAppEnvironment = process.env
 ): WhatsAppBillingRuntimeConfig {
@@ -137,7 +153,7 @@ export function resolveWhatsAppBillingConfig(
   );
   return {
     metaUtilityCostPaise: parseNonNegativeBigIntEnv(
-      environment.WHATSAPP_META_UTILITY_COST_PAISE,
+      environment.WHATSAPP_UNIT_PRICE_PAISE ?? environment.WHATSAPP_META_UTILITY_COST_PAISE,
       DEFAULT_META_UTILITY_COST_PAISE
     ),
     platformServiceMarginPaise: parseNonNegativeBigIntEnv(
