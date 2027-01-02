@@ -46,6 +46,10 @@ interface PaymentRow {
   reference: string;
   paidAt: string;
   approvalStatus: string;
+  screenshotUrl?: string | null;
+  ocrExtractedAmount?: number | null;
+  ocrConfidence?: string | null;
+  amountMismatchFlag?: boolean;
   studentConfirmationStatus?: 'PENDING' | 'CONFIRMED' | 'AUTO_CONFIRMED' | 'DISPUTED';
   studentConfirmationMethod?: string | null;
   studentConfirmedAt?: string | null;
@@ -186,6 +190,17 @@ export function BillingPage() {
 
   // Invoice Detail Modal
   const [viewTarget, setViewTarget] = useState<InvoiceRow | null>(null);
+  const [previewProofTarget, setPreviewProofTarget] = useState<{
+    url: string;
+    tenantName: string;
+    amount: number;
+    reference?: string;
+    invoiceNumber?: string;
+    paidAt?: string;
+    ocrExtractedAmount?: number | null;
+    ocrConfidence?: string | null;
+    amountMismatchFlag?: boolean;
+  } | null>(null);
   const [whatsappTarget, setWhatsappTarget] = useState<ManualWhatsappTarget | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const { user } = useAuth();
@@ -839,11 +854,33 @@ export function BillingPage() {
                     >
                       <div className="flex items-start gap-3 text-xs">
                         {pa.screenshotUrl && (
-                          <AuthorizedImage
-                            src={pa.screenshotUrl}
-                            alt={`UPI payment proof for ${pa.tenantName}`}
-                            className="h-14 w-14 shrink-0 rounded-lg border border-amber-200 object-cover dark:border-amber-800"
-                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewProofTarget({
+                                url: pa.screenshotUrl!,
+                                tenantName: pa.tenantName,
+                                amount: pa.amount,
+                                reference: pa.reference,
+                                invoiceNumber: pa.invoiceNumber,
+                                paidAt: pa.paidAt,
+                                ocrExtractedAmount: pa.ocrExtractedAmount,
+                                ocrConfidence: pa.ocrConfidence,
+                                amountMismatchFlag: pa.amountMismatchFlag,
+                              })
+                            }
+                            aria-label={`Open payment screenshot for ${pa.tenantName}`}
+                            className="group relative shrink-0 overflow-hidden rounded-lg border border-amber-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:border-amber-800"
+                          >
+                            <AuthorizedImage
+                              src={pa.screenshotUrl}
+                              alt={`UPI payment proof for ${pa.tenantName}`}
+                              className="h-14 w-14 object-cover transition-transform group-hover:scale-105"
+                            />
+                            <span className="absolute inset-x-0 bottom-0 flex items-center justify-center bg-slate-950/65 py-0.5 text-[9px] font-semibold text-white">
+                              Open
+                            </span>
+                          </button>
                         )}
                         <div>
                           <div className="flex flex-wrap items-center gap-2">
@@ -860,15 +897,18 @@ export function BillingPage() {
                                 Last 4 + Amount Match
                               </span>
                             )}
-                            {(pa.amountMismatchFlag ||
-                              (pa.ocrExtractedAmount != null && Math.abs(pa.ocrExtractedAmount - pa.amount) >= 1)) && (
+                            {pa.ocrExtractedAmount != null && Math.abs(pa.ocrExtractedAmount - pa.amount) >= 1 ? (
                               <span className="inline-flex items-center gap-1 rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-bold text-white">
                                 <AlertTriangle className="h-3 w-3" aria-hidden="true" />
-                                Amount Mismatch: Screenshot{' '}
-                                {pa.ocrExtractedAmount != null ? formatINR(pa.ocrExtractedAmount) : '?'} vs Entered{' '}
+                                Amount Mismatch: Screenshot {formatINR(pa.ocrExtractedAmount)} vs Entered{' '}
                                 {formatINR(pa.amount)}
                               </span>
-                            )}
+                            ) : pa.amountMismatchFlag ? (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] font-bold text-amber-900 dark:bg-amber-500/25 dark:text-amber-200">
+                                <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+                                Verify Screenshot Amount
+                              </span>
+                            ) : null}
                           </div>
                           <p className="mt-0.5 text-slate-600 dark:text-slate-400">
                             {pa.propertyName}
@@ -883,7 +923,29 @@ export function BillingPage() {
                           </p>
                         </div>
                       </div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {pa.screenshotUrl && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewProofTarget({
+                                url: pa.screenshotUrl!,
+                                tenantName: pa.tenantName,
+                                amount: pa.amount,
+                                reference: pa.reference,
+                                invoiceNumber: pa.invoiceNumber,
+                                paidAt: pa.paidAt,
+                                ocrExtractedAmount: pa.ocrExtractedAmount,
+                                ocrConfidence: pa.ocrConfidence,
+                                amountMismatchFlag: pa.amountMismatchFlag,
+                              })
+                            }
+                            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 active:scale-95 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                          >
+                            <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>View Screenshot</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           disabled={reviewingUpiId === pa.id}
@@ -1328,6 +1390,28 @@ export function BillingPage() {
                             )}
                           </div>
                         )}
+                        {p.screenshotUrl && viewTarget && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewProofTarget({
+                                url: p.screenshotUrl!,
+                                tenantName: viewTarget.tenantName,
+                                amount: p.amount,
+                                reference: p.reference,
+                                invoiceNumber: viewTarget.invoiceNumber,
+                                paidAt: p.paidAt,
+                                ocrExtractedAmount: p.ocrExtractedAmount,
+                                ocrConfidence: p.ocrConfidence,
+                                amountMismatchFlag: p.amountMismatchFlag,
+                              })
+                            }
+                            className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-[#065F46] hover:underline dark:text-emerald-400"
+                          >
+                            <Eye className="h-3 w-3" aria-hidden="true" />
+                            <span>View Screenshot</span>
+                          </button>
+                        )}
                       </div>
                       <div className="flex shrink-0 items-center gap-2">
                         {user?.role === 'OWNER' && p.source !== 'REVERSAL' && p.approvalStatus === 'APPROVED' && (
@@ -1657,6 +1741,102 @@ export function BillingPage() {
         onClose={() => setSignoffTarget(null)}
         onCompleted={loadBilling}
       />
+
+      {/* Payment Proof Screenshot Viewer Modal */}
+      {previewProofTarget && (
+        <AccessibleModal
+          open
+          onClose={() => setPreviewProofTarget(null)}
+          ariaLabel="Uploaded Payment Proof Screenshot"
+          className="fixed inset-0 z-[70] flex items-end justify-center bg-slate-950/75 p-0 backdrop-blur-md sm:items-center sm:p-4"
+        >
+          <div className="pg-modal-panel max-h-[92dvh] w-full max-w-lg overflow-y-auto rounded-t-2xl border border-slate-200 bg-white p-5 shadow-2xl sm:rounded-2xl dark:border-white/10 dark:bg-[#0B1220]">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-3 dark:border-white/10">
+              <div className="min-w-0">
+                <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                  Uploaded Payment Screenshot
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                  {formatTitleCase(previewProofTarget.tenantName)} ·{' '}
+                  <span className="font-mono font-semibold text-slate-900 dark:text-white">
+                    {formatINR(previewProofTarget.amount)}
+                  </span>
+                  {previewProofTarget.invoiceNumber ? ` · ${previewProofTarget.invoiceNumber}` : ''}
+                </p>
+                {(previewProofTarget.reference || previewProofTarget.paidAt) && (
+                  <p className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                    {previewProofTarget.reference ? `UTR: ${previewProofTarget.reference}` : ''}
+                    {previewProofTarget.reference && previewProofTarget.paidAt ? ' · ' : ''}
+                    {previewProofTarget.paidAt ? formatDateIN(previewProofTarget.paidAt) : ''}
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewProofTarget(null)}
+                aria-label="Close screenshot preview"
+                className="flex min-h-10 min-w-10 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-white/10"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {previewProofTarget.ocrExtractedAmount != null &&
+            Math.abs(previewProofTarget.ocrExtractedAmount - previewProofTarget.amount) >= 1 ? (
+              <div className="mt-3 flex items-center gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs font-medium text-rose-800 dark:text-rose-200">
+                <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>
+                  OCR detected {formatINR(previewProofTarget.ocrExtractedAmount)} vs entered{' '}
+                  {formatINR(previewProofTarget.amount)}. Inspect carefully before approving.
+                </span>
+              </div>
+            ) : previewProofTarget.amountMismatchFlag ? (
+              <div className="mt-3 flex items-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs font-medium text-amber-800 dark:text-amber-200">
+                <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>
+                  Amount could not be auto-read from this image. Please verify the amount on the screenshot below.
+                </span>
+              </div>
+            ) : null}
+
+            <div className="mt-4 overflow-hidden rounded-xl border border-slate-200 bg-slate-950/5 p-2 dark:border-slate-800 dark:bg-slate-950/60">
+              <AuthorizedImage
+                src={previewProofTarget.url}
+                alt={`Payment proof from ${previewProofTarget.tenantName}`}
+                className="mx-auto max-h-[65dvh] w-full rounded-lg object-contain"
+                fallback={
+                  <p className="py-12 text-center text-xs text-slate-500 dark:text-slate-400">
+                    Could not load screenshot preview. Try downloading the image instead.
+                  </p>
+                }
+              />
+            </div>
+
+            <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  downloadAuthorizedFile(
+                    previewProofTarget.url,
+                    `payment-proof-${previewProofTarget.reference || Date.now()}.png`
+                  ).catch((e) => showToast(e.message || 'Download failed', 'error'))
+                }
+                className="pg-btn-secondary min-h-10 px-3.5 py-2 text-xs"
+              >
+                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Download</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPreviewProofTarget(null)}
+                className="pg-btn-primary min-h-10 px-4 py-2 text-xs"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </AccessibleModal>
+      )}
     </DashboardLayout>
   );
 }

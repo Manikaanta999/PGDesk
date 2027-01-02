@@ -32,6 +32,7 @@ import {
   Search,
   Sparkles,
   Star,
+  UserCheck,
   UserPlus,
   Users,
   Wallet,
@@ -332,6 +333,7 @@ export function OverviewPage() {
 
   const [data, setData] = useState<DashboardResponse | null>(null);
   const [inboxAlerts, setInboxAlerts] = useState<InboxAlertRow[]>([]);
+  const [pendingRegistrationsCount, setPendingRegistrationsCount] = useState(0);
   const [markingInboxId, setMarkingInboxId] = useState<number | null>(null);
   const [acknowledgedAlertIds, setAcknowledgedAlertIds] = useState<Set<string>>(() =>
     loadAcknowledgedAlertIds()
@@ -358,15 +360,26 @@ export function OverviewPage() {
     setLoading(true);
     setLoadError(null);
     const qs = selectedPropertyId ? `?propertyId=${selectedPropertyId}` : '';
+    const regQs = selectedPropertyId
+      ? `?status=PENDING&propertyId=${encodeURIComponent(selectedPropertyId)}`
+      : '?status=PENDING';
     try {
-      const [res, inboxRes] = await Promise.all([
+      const [res, inboxRes, regRes] = await Promise.all([
         apiFetch<DashboardResponse>(`/api/dashboard${qs}`),
         apiFetch<{ notifications?: InboxAlertRow[] }>('/api/account/notifications/inbox').catch(() => ({
           notifications: [],
         })),
+        (user?.role === 'OWNER' || user?.role === 'MANAGER')
+          ? apiFetch<{ summary?: { pendingCount?: number } }>(`/api/registrations${regQs}`).catch(() => ({
+              summary: { pendingCount: 0 },
+            }))
+          : Promise.resolve({ summary: { pendingCount: 0 } }),
       ]);
       setData(res);
       setInboxAlerts(Array.isArray(inboxRes.notifications) ? inboxRes.notifications : []);
+      setPendingRegistrationsCount(
+        typeof regRes?.summary?.pendingCount === 'number' ? regRes.summary.pendingCount : 0
+      );
     } catch (err: any) {
       const msg = err?.message || 'Could not load owner dashboard';
       setLoadError(msg);
@@ -586,7 +599,8 @@ export function OverviewPage() {
     unreadInboxAlerts.length +
     totalAttentionItems +
     (data?.kpis?.pendingUpiApprovals ?? 0) +
-    safeUpcomingMoveOuts.length;
+    safeUpcomingMoveOuts.length +
+    pendingRegistrationsCount;
 
   const assistantResponse =
     data && activeAssistantPrompt
@@ -1014,6 +1028,39 @@ export function OverviewPage() {
                     Review
                   </Link>
                 </div>
+              )}
+
+              {/* Pending Self-Registration Approvals */}
+              {pendingRegistrationsCount > 0 && (
+                <Link
+                  to={
+                    selectedPropertyId
+                      ? `/dashboard/tenants?tab=pending&propertyId=${selectedPropertyId}`
+                      : '/dashboard/tenants?tab=pending'
+                  }
+                  className="flex items-center justify-between gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 transition-colors hover:bg-emerald-500/15"
+                >
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-500/20 text-emerald-700 dark:text-emerald-300">
+                      <UserCheck className="h-4 w-4" aria-hidden="true" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-[var(--pg-text-primary)]">
+                        {pendingRegistrationsCount}{' '}
+                        {pendingRegistrationsCount === 1
+                          ? 'self-registration waiting approval'
+                          : 'self-registrations waiting approval'}
+                      </p>
+                      <p className="truncate text-[11px] text-[var(--pg-text-secondary)]">
+                        Verify room, set rent &amp; past dues, and activate Student Portal
+                      </p>
+                    </div>
+                  </div>
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-emerald-500 px-2.5 py-1.5 text-[11px] font-bold text-slate-950">
+                    Review
+                    <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                  </span>
+                </Link>
               )}
 
               {/* UPI Proofs Waiting Review */}

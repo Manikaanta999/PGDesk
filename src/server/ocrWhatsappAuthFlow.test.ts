@@ -26,6 +26,7 @@ const [
   { createMemoryOtpGuardStore },
   { hashPassword },
   { AcceptInvitationPage },
+  { PublicReceiptConfirmPage },
   { TenantPaymentsTab },
   { AuthContext },
 ] = await Promise.all([
@@ -42,6 +43,7 @@ const [
   import('./otpGuard.ts'),
   import('../lib/security.ts'),
   import('../pages/AcceptInvitationPage.tsx'),
+  import('../pages/PublicReceiptConfirmPage.tsx'),
   import('../pages/tenant/TenantPaymentsTab.tsx'),
   import('../context/AuthContext.tsx'),
 ]);
@@ -167,23 +169,43 @@ test('Scenario 1a: OCR parses ₹80 and UTR cleanly and POST /api/tenant/payment
     assert.equal(blockedJson.code, 'AMOUNT_MISMATCH');
     assert.match(blockedJson.error, /₹80.*₹3000/);
 
-    // MEDIUM confidence blurry mismatch -> allowed with amountMismatchFlag = true
-    const flagged = await fetch(`${baseUrl}/api/tenant/payments`, {
+    // MEDIUM and LOW confidence mismatches are also hard-blocked (cannot pay ₹3000 with a ₹80 screenshot)
+    for (const conf of ['MEDIUM', 'LOW'] as const) {
+      const blockedMismatch = await fetch(`${baseUrl}/api/tenant/payments`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          invoiceId: 101,
+          amount: 3000,
+          reference: '402918273645',
+          ocrExtractedAmount: 80,
+          ocrConfidence: conf,
+          idempotencyKey: `key-mismatch-${conf.toLowerCase()}-1`,
+        }),
+      });
+      assert.equal(blockedMismatch.status, 400);
+      const mismatchJson = (await blockedMismatch.json()) as any;
+      assert.equal(mismatchJson.code, 'AMOUNT_MISMATCH');
+    }
+
+    // Unreadable screenshot (ocrConfidence: NONE) is allowed for manual owner review with amountMismatchFlag = true
+    const manualReview = await fetch(`${baseUrl}/api/tenant/payments`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         invoiceId: 101,
         amount: 3000,
         reference: '402918273645',
-        ocrExtractedAmount: 80,
-        ocrConfidence: 'MEDIUM',
-        idempotencyKey: 'key-mismatch-med-1',
+        screenshotUrl: 'https://cdn.example.com/receipt.jpg',
+        ocrExtractedAmount: null,
+        ocrConfidence: 'NONE',
+        idempotencyKey: 'key-unreadable-shot-1',
       }),
     });
-    assert.equal(flagged.status, 201);
+    assert.equal(manualReview.status, 201);
     assert.equal(insertedValues.amountMismatchFlag, true);
-    assert.equal(insertedValues.ocrExtractedAmount, 80);
-    assert.equal(insertedValues.ocrConfidence, 'MEDIUM');
+    assert.equal(insertedValues.ocrExtractedAmount, null);
+    assert.equal(insertedValues.ocrConfidence, 'NONE');
   });
 });
 
@@ -248,17 +270,56 @@ test('Scenario 2: Settings invite channel, WhatsApp TENANT_INVITATION template, 
       tenantName: 'Rahul',
       roomLabel: 'Room 101 · Bed 1',
       invitationUrl: 'https://pgmantra.in/accept-invitation#token=abc',
+      token: 'abc',
     },
-    'pgmantra_tenant_invite',
+    'tenant_portal_invite',
     'en',
     '91'
   );
   assert.ok(reqPayload);
   assert.equal(reqPayload.to, '919876543210');
+  assert.equal(reqPayload.template.name, 'tenant_portal_invite');
   assert.deepEqual(
-    reqPayload.template.components?.[0].parameters.map((p) => p.text),
-    ['Sri Sai Hostel', 'Rahul', 'Room 101 · Bed 1', 'https://pgmantra.in/accept-invitation#token=abc']
+    reqPayload.template.components?.[0]?.parameters.map((p) => p.text),
+    ['Rahul', 'Sri Sai Hostel', 'Room 101 · Bed 1']
   );
+  assert.deepEqual(reqPayload.template.components?.[1], {
+    type: 'button',
+    sub_type: 'url',
+    index: '0',
+    parameters: [{ type: 'text', text: 'abc' }],
+  });
+
+  const payVerifyPayload = buildWhatsAppTemplateRequest(
+    {
+      type: 'PAYMENT_CONFIRMATION',
+      recipient: '9876543210',
+      propertyName: 'Sri Sai Hostel',
+      tenantName: 'Rahul',
+      amountPaid: 6000,
+      paymentMethod: 'CASH',
+      periodLabel: 'Jan 2027',
+      remainingBalance: 0,
+      paidDate: '2027-01-02',
+      receiptNumber: 'RCPT-10',
+      confirmationToken: 'pay-tok-999',
+    },
+    'payment_confirmation_verify',
+    'en',
+    '91'
+  );
+  assert.ok(payVerifyPayload);
+  assert.equal(payVerifyPayload.template.name, 'payment_confirmation_verify');
+  assert.deepEqual(
+    payVerifyPayload.template.components?.[0]?.parameters.map((p) => p.text),
+    ['Rahul', 'Sri Sai Hostel', '6000', 'CASH', 'Jan 2027', '0']
+  );
+  assert.deepEqual(payVerifyPayload.template.components?.[1], {
+    type: 'button',
+    sub_type: 'url',
+    index: '0',
+    parameters: [{ type: 'text', text: 'pay-tok-999' }],
+  });
 
   const calls: any[] = [];
   const providers = createNotificationProviders(undefined, async (input) => {
@@ -281,11 +342,39 @@ test('Scenario 2: Settings invite channel, WhatsApp TENANT_INVITATION template, 
       tenantName: 'Rahul',
       roomLabel: 'Room 101 · Bed 1',
       invitationUrl: 'https://pgmantra.in/accept-invitation#token=abc',
+      invitationToken: 'abc',
     },
   });
   assert.equal(waRes.kind, 'accepted');
   assert.equal(calls[0]?.type, 'TENANT_INVITATION');
-  assert.equal(calls[0]?.invitationUrl, 'https://pgmantra.in/accept-invitation#token=abc');
+  assert.equal(calls[0]?.token, 'abc');
+
+  await providers.whatsapp({
+    outboxId: 2,
+    organizationId: 1,
+    notificationType: 'PAYMENT_RECEIPT',
+    idempotencyKey: 'pay-1',
+    recipient: '9876543210',
+    propertyName: 'Sri Sai Hostel',
+    invoiceNumber: 'PGD/2026-27/001',
+    amountDue: 6000,
+    dueDate: '2027-01-05',
+    reminderKind: 'BEFORE_DUE',
+    payloadJson: {
+      tenantName: 'Rahul',
+      propertyName: 'Sri Sai Hostel',
+      amountPaid: 6000,
+      paymentMethod: 'CASH',
+      periodLabel: 'Jan 2027',
+      remainingBalance: 0,
+      paidDate: '2027-01-02',
+      receiptNumber: 'RCPT-10',
+      confirmationToken: 'pay-tok-999',
+    },
+  });
+  assert.equal(calls[1]?.type, 'PAYMENT_CONFIRMATION');
+  assert.equal(calls[1]?.confirmationToken, 'pay-tok-999');
+  assert.equal(calls[1]?.periodLabel, 'Jan 2027');
 });
 
 test('Scenario 3: Phone normalization & phone-only tenant login work cleanly even with email verification enabled', async () => {
@@ -544,6 +633,33 @@ test('Scenario 4: POST /api/account/link-google, smarter Google error mapping, a
   );
   assert.match(acceptHtml, /Continue with Google/);
   assert.match(acceptHtml, /Email Address \(Optional/);
+
+  const acceptQueryHtml = renderToStaticMarkup(
+    React.createElement(
+      MemoryRouter,
+      { initialEntries: [`/accept-invitation?token=${'b'.repeat(43)}`] },
+      React.createElement(AcceptInvitationPage)
+    )
+  );
+  assert.match(acceptQueryHtml, /Checking invitation link/);
+
+  const receiptQueryHtml = renderToStaticMarkup(
+    React.createElement(
+      MemoryRouter,
+      { initialEntries: ['/receipt-confirm?token=confirm-tok-123'] },
+      React.createElement(PublicReceiptConfirmPage)
+    )
+  );
+  assert.match(receiptQueryHtml, /Loading receipt details/);
+
+  const receiptHashHtml = renderToStaticMarkup(
+    React.createElement(
+      MemoryRouter,
+      { initialEntries: ['/receipt-confirm#token=confirm-tok-456'] },
+      React.createElement(PublicReceiptConfirmPage)
+    )
+  );
+  assert.match(receiptHashHtml, /Loading receipt details/);
 
   assert.equal(typeof TenantPaymentsTab, 'function');
 });

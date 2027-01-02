@@ -57,6 +57,9 @@ const TermsPage = lazy(() => import('./pages/InfoPages').then((m) => ({ default:
 const PublicListingPage = lazy(() =>
   import('./pages/PublicListingPage').then((m) => ({ default: m.PublicListingPage }))
 );
+const PublicJoinPage = lazy(() =>
+  import('./pages/PublicJoinPage').then((m) => ({ default: m.PublicJoinPage }))
+);
 const PublicReceiptConfirmPage = lazy(() =>
   import('./pages/PublicReceiptConfirmPage').then((m) => ({ default: m.PublicReceiptConfirmPage }))
 );
@@ -337,6 +340,7 @@ export default function App() {
                   }
                 />
                 <Route path="/pg/:slug" element={<PublicListingPage />} />
+                <Route path="/join/:slug" element={<PublicJoinPage />} />
 
                 <Route
                   path="/dashboard"

@@ -27,6 +27,13 @@ type InvitationPreview =
       error: string;
     };
 
+function extractInvitationToken(search: string, hash: string): string {
+  const fromQuery = new URLSearchParams(search).get('token')?.trim();
+  if (fromQuery) return fromQuery;
+  const fromHash = new URLSearchParams(hash.startsWith('#') ? hash.slice(1) : hash).get('token')?.trim();
+  return fromHash || '';
+}
+
 export function AcceptInvitationPage({
   initialPreview = null,
 }: {
@@ -36,7 +43,7 @@ export function AcceptInvitationPage({
   const navigate = useNavigate();
   const { acceptInvitation, acceptInvitationWithGoogle, googleAuthEnabled } = useAuth();
   const { showToast } = useToast();
-  const token = new URLSearchParams(location.hash.slice(1)).get('token') || '';
+  const [token, setToken] = useState(() => extractInvitationToken(location.search, location.hash));
   const [preview, setPreview] = useState<InvitationPreview | null>(initialPreview);
   const [validating, setValidating] = useState(Boolean(token) && initialPreview === null);
   const [password, setPassword] = useState('');
@@ -47,6 +54,16 @@ export function AcceptInvitationPage({
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [googleBusy, setGoogleBusy] = useState(false);
+
+  useEffect(() => {
+    const incoming = extractInvitationToken(location.search, location.hash);
+    if (incoming && incoming !== token) {
+      setToken(incoming);
+    }
+    if ((incoming || token) && typeof window !== 'undefined' && (window.location.search || window.location.hash)) {
+      window.history.replaceState(null, '', window.location.pathname);
+    }
+  }, [location.search, location.hash, token]);
 
   useEffect(() => {
     if (initialPreview !== null) return;

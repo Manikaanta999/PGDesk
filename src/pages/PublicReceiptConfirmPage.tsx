@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { AlertTriangle, CheckCircle2, Loader2, ShieldCheck } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { formatDateIN, formatINR } from '../lib/format';
@@ -17,9 +17,16 @@ interface PublicReceiptSummary {
   studentDisputeReason?: string | null;
 }
 
+function extractReceiptConfirmToken(search: string, hash: string): string {
+  const fromQuery = new URLSearchParams(search).get('token')?.trim();
+  if (fromQuery) return fromQuery;
+  const fromHash = new URLSearchParams(hash.startsWith('#') ? hash.slice(1) : hash).get('token')?.trim();
+  return fromHash || '';
+}
+
 export function PublicReceiptConfirmPage() {
-  const [searchParams] = useSearchParams();
-  const token = (searchParams.get('token') || '').trim();
+  const location = useLocation();
+  const [token, setToken] = useState(() => extractReceiptConfirmToken(location.search, location.hash));
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -28,6 +35,16 @@ export function PublicReceiptConfirmPage() {
   const [disputeReason, setDisputeReason] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [completedStatus, setCompletedStatus] = useState<string | null>(null);
+
+  useEffect(() => {
+    const incoming = extractReceiptConfirmToken(location.search, location.hash);
+    if (incoming && incoming !== token) {
+      setToken(incoming);
+    }
+    if ((incoming || token) && typeof window !== 'undefined' && (window.location.search || window.location.hash)) {
+      window.history.replaceState(null, '', window.location.pathname);
+    }
+  }, [location.search, location.hash, token]);
 
   useEffect(() => {
     if (!token) {

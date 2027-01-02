@@ -51,6 +51,7 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
   const [ocrAutoFilled, setOcrAutoFilled] = useState(false);
   const [ocrAmount, setOcrAmount] = useState<number | null>(null);
   const [ocrAmountConfidence, setOcrAmountConfidence] = useState<AmountConfidence>('NONE');
+  const [ocrRawCandidates, setOcrRawCandidates] = useState<number[]>([]);
   const ocrJobIdRef = useRef(0);
   const utrEditedManuallyRef = useRef(false);
   const [upiConflict, setUpiConflict] = useState<DuplicateConflictInfo | null>(null);
@@ -111,6 +112,7 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
     setOcrAutoFilled(false);
     setOcrAmount(null);
     setOcrAmountConfidence('NONE');
+    setOcrRawCandidates([]);
     ocrJobIdRef.current += 1;
     utrEditedManuallyRef.current = false;
     setUpiConflict(null);
@@ -127,21 +129,40 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
     setOcrAutoFilled(false);
     setOcrAmount(null);
     setOcrAmountConfidence('NONE');
+    setOcrRawCandidates([]);
     utrEditedManuallyRef.current = false;
   };
+
+  const enteredRoundedAmount = Math.round(Number(upiAmount) || 0);
+  const hasOcrAmountMismatch = Boolean(
+    ocrAmount !== null &&
+      ocrAmountConfidence !== 'NONE' &&
+      Math.abs(ocrAmount - enteredRoundedAmount) >= 1 &&
+      !(ocrAmountConfidence === 'LOW' && ocrRawCandidates.includes(enteredRoundedAmount))
+  );
 
   const handleScreenshotSelected = async (file: File) => {
     const jobId = ++ocrJobIdRef.current;
     setOcrStatus('scanning');
     setOcrAmount(null);
     setOcrAmountConfidence('NONE');
+    setOcrRawCandidates([]);
     const result = await extractPaymentProofFromImageFile(file);
     if (ocrJobIdRef.current !== jobId) return;
 
+    setOcrRawCandidates(result.rawCandidates);
     if (result.amount !== null && result.amountConfidence !== 'NONE') {
       setOcrAmount(result.amount);
       setOcrAmountConfidence(result.amountConfidence);
     }
+
+    const currentEntered = Math.round(Number(upiAmount) || 0);
+    const detectedMismatch = Boolean(
+      result.amount !== null &&
+        result.amountConfidence !== 'NONE' &&
+        Math.abs(result.amount - currentEntered) >= 1 &&
+        !(result.amountConfidence === 'LOW' && result.rawCandidates.includes(currentEntered))
+    );
 
     if (result.utr) {
       setOcrStatus('detected');
@@ -153,9 +174,9 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
         }
         return prev;
       });
-      if (result.amount !== null && result.amountConfidence === 'HIGH' && result.amount !== Math.round(Number(upiAmount))) {
+      if (detectedMismatch && result.amount !== null) {
         showToast(
-          `Captured UTR ${result.utr}, but screenshot shows ${formatINR(result.amount)} while you entered ${formatINR(Math.round(Number(upiAmount)))}.`,
+          `Amount mismatch: Screenshot shows ${formatINR(result.amount)}, but you entered ${formatINR(currentEntered)}.`,
           'error'
         );
       } else {
@@ -163,6 +184,12 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
       }
     } else {
       setOcrStatus('not_found');
+      if (detectedMismatch && result.amount !== null) {
+        showToast(
+          `Amount mismatch: Screenshot shows ${formatINR(result.amount)}, but you entered ${formatINR(currentEntered)}.`,
+          'error'
+        );
+      }
     }
   };
 
@@ -178,6 +205,10 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
   const handleSubmitUpi = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!upiInv || submittingUpi || uploadingScreenshot || upiInFlightRef.current) return;
+    if (ocrStatus === 'scanning') {
+      showToast('Please wait a moment while we verify the amount on your screenshot.', 'info');
+      return;
+    }
     const numericAmount = Math.round(Number(upiAmount));
     if (!Number.isFinite(numericAmount) || numericAmount < 1 || numericAmount > upiInv.balanceDue) {
       showToast(`Enter an amount between ₹1 and ${formatINR(upiInv.balanceDue)}.`, 'error');
@@ -196,11 +227,7 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
       showToast('Please upload your UPI payment screenshot before submitting.', 'error');
       return;
     }
-    if (
-      ocrAmountConfidence === 'HIGH' &&
-      ocrAmount !== null &&
-      Math.abs(ocrAmount - numericAmount) >= 1
-    ) {
+    if (hasOcrAmountMismatch && ocrAmount !== null) {
       showToast(
         `Amount mismatch: Screenshot shows ${formatINR(ocrAmount)}, but you entered ${formatINR(numericAmount)}.`,
         'error'
@@ -218,7 +245,9 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
           amount: numericAmount,
           reference: utrRef.trim(),
           screenshotUrl: upiScreenshotUrl || null,
-          ...(ocrAmount !== null ? { ocrExtractedAmount: ocrAmount, ocrConfidence: ocrAmountConfidence } : {}),
+          ...(ocrAmount !== null
+            ? { ocrExtractedAmount: ocrAmount, ocrConfidence: ocrAmountConfidence }
+            : { ocrExtractedAmount: null, ocrConfidence: 'NONE' }),
           notes: upiNotes.trim() || undefined,
           idempotencyKey: upiIdempotencyKey || undefined,
         }),
@@ -1101,78 +1130,89 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
                     if (!url) {
                       ocrJobIdRef.current += 1;
                       setOcrStatus('idle');
+                      setOcrAutoFilled(false);
                       setOcrAmount(null);
                       setOcrAmountConfidence('NONE');
+                      setOcrRawCandidates([]);
                     }
                   }}
                   onBusyChange={setUploadingScreenshot}
                   disabled={submittingUpi}
-                  helperText="Required: Upload your UPI receipt screenshot. Duplicate screenshots are rejected."
+                  helperText="Required: Upload your UPI receipt screenshot. Amount & 12-digit UTR are checked automatically."
                   allowRemove
                 />
               </div>
-              {ocrAmount !== null && ocrAmountConfidence !== 'NONE' && (
-                (() => {
-                  const enteredRounded = Math.round(Number(upiAmount) || 0);
-                  const differs = Math.abs(ocrAmount - enteredRounded) >= 1;
-                  if (ocrAmountConfidence === 'HIGH' && differs) {
-                    return (
-                      <div
-                        role="alert"
-                        className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-900 dark:border-rose-400/40 dark:bg-rose-950/35 dark:text-rose-200"
-                      >
-                        <div className="flex items-start gap-2">
-                          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" aria-hidden="true" />
-                          <div className="min-w-0 flex-1">
-                            <p className="font-semibold">
-                              Amount mismatch: Screenshot shows {formatINR(ocrAmount)}, but you entered {formatINR(enteredRounded)}.
-                            </p>
-                            <p className="mt-0.5 text-[11px] opacity-90">
-                              Please match the exact amount paid in your UPI screenshot or upload the right screenshot.
-                            </p>
-                            {ocrAmount >= 1 && ocrAmount <= upiInv.balanceDue && (
-                              <button
-                                type="button"
-                                onClick={() => setUpiAmount(ocrAmount)}
-                                className="mt-2 inline-flex min-h-[34px] items-center rounded-lg bg-rose-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-rose-500"
-                              >
-                                Set amount to {formatINR(ocrAmount)}
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  }
-                  if (differs) {
-                    return (
-                      <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-900 dark:border-amber-400/35 dark:bg-amber-950/30 dark:text-amber-200">
-                        <div className="flex items-start justify-between gap-2">
-                          <p>
-                            Screenshot might show <strong>{formatINR(ocrAmount)}</strong> (entered{' '}
-                            <strong>{formatINR(enteredRounded)}</strong>). Double-check before submitting.
-                          </p>
-                          {ocrAmount >= 1 && ocrAmount <= upiInv.balanceDue && (
-                            <button
-                              type="button"
-                              onClick={() => setUpiAmount(ocrAmount)}
-                              className="shrink-0 rounded-lg border border-amber-400/70 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 dark:bg-slate-900 dark:text-amber-200"
-                            >
-                              Use {formatINR(ocrAmount)}
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  }
-                  return (
-                    <p className="flex items-center gap-1.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
-                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                      <span>Screenshot amount verified: {formatINR(ocrAmount)}</span>
-                    </p>
-                  );
-                })()
+              {ocrStatus === 'scanning' && (
+                <div className="flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/5 px-3 py-2 text-xs font-medium text-emerald-700 dark:text-emerald-300">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" aria-hidden="true" />
+                  <span>Checking amount &amp; 12-digit UTR on your screenshot...</span>
+                </div>
               )}
+              {ocrStatus !== 'scanning' && hasOcrAmountMismatch && ocrAmount !== null && (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-rose-500/45 bg-rose-500/10 p-3 text-xs text-rose-900 dark:border-rose-400/40 dark:bg-rose-950/35 dark:text-rose-200"
+                >
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" aria-hidden="true" />
+                    <div className="min-w-0 flex-1">
+                      <p className="font-semibold">
+                        Amount mismatch: Screenshot shows {formatINR(ocrAmount)}, but you entered{' '}
+                        {formatINR(enteredRoundedAmount)}.
+                      </p>
+                      <p className="mt-0.5 text-[11px] opacity-90">
+                        {ocrAmount > upiInv.balanceDue
+                          ? `The screenshot amount (${formatINR(ocrAmount)}) exceeds your remaining balance (${formatINR(upiInv.balanceDue)}). Please upload the correct payment screenshot.`
+                          : 'You can only submit the exact amount shown on your uploaded payment screenshot.'}
+                      </p>
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        {ocrAmount >= 1 && ocrAmount <= upiInv.balanceDue && (
+                          <button
+                            type="button"
+                            onClick={() => setUpiAmount(ocrAmount)}
+                            className="inline-flex min-h-[34px] items-center rounded-lg bg-rose-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-rose-500"
+                          >
+                            Use {formatINR(ocrAmount)} from screenshot
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            screenshotUploadRef.current?.cancel();
+                            ocrJobIdRef.current += 1;
+                            setUpiScreenshotUrl('');
+                            setOcrStatus('idle');
+                            setOcrAutoFilled(false);
+                            setOcrAmount(null);
+                            setOcrAmountConfidence('NONE');
+                            setOcrRawCandidates([]);
+                          }}
+                          className="inline-flex min-h-[34px] items-center rounded-lg border border-rose-300 bg-white px-3 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-50 dark:border-rose-700 dark:bg-slate-900 dark:text-rose-200"
+                        >
+                          Clear Screenshot
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+              {ocrStatus !== 'scanning' &&
+                !hasOcrAmountMismatch &&
+                ocrAmount !== null &&
+                ocrAmountConfidence !== 'NONE' && (
+                  <p className="flex items-center gap-1.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>Screenshot amount verified: {formatINR(ocrAmount)}</span>
+                  </p>
+                )}
+              {ocrStatus !== 'scanning' &&
+                upiScreenshotUrl &&
+                ocrAmount === null &&
+                ocrStatus !== 'idle' && (
+                  <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-2.5 text-[11px] text-amber-900 dark:border-amber-400/35 dark:bg-amber-950/30 dark:text-amber-200">
+                    Could not auto-read the ₹ amount from this screenshot — your hostel owner will verify the screenshot manually before approving.
+                  </div>
+                )}
               <div>
                 <div className="flex items-center justify-between gap-2">
                   <label htmlFor="tenant-upi-utr" className="block text-xs font-medium">
@@ -1259,13 +1299,16 @@ export function TenantPaymentsTab({ data, onRefresh }: TenantPaymentsTabProps) {
                 disabled={
                   submittingUpi ||
                   uploadingScreenshot ||
-                  (ocrAmountConfidence === 'HIGH' &&
-                    ocrAmount !== null &&
-                    Math.abs(ocrAmount - Math.round(Number(upiAmount) || 0)) >= 1)
+                  ocrStatus === 'scanning' ||
+                  hasOcrAmountMismatch
                 }
                 className="pg-btn-primary min-h-10 px-4 py-2 text-xs disabled:opacity-60"
               >
-                {submittingUpi ? 'Submitting...' : 'Submit UTR for Owner Check'}
+                {submittingUpi
+                  ? 'Submitting...'
+                  : ocrStatus === 'scanning'
+                    ? 'Checking screenshot...'
+                    : 'Submit UTR for Owner Check'}
               </button>
             </div>
           </form>

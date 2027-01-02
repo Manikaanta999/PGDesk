@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   Copy,
   Download,
+  Eye,
   FileText,
   IndianRupee,
   Link2,
@@ -23,7 +24,9 @@ import { RecordPaymentModal, type RecordPaymentSubmitPayload } from '../../compo
 import { WhatsappReceiptBadge, type WhatsappReceiptInfo } from '../../components/billing/WhatsappReceiptBadge';
 import { SendManualWhatsappModal, type ManualWhatsappTarget } from '../../components/whatsapp/SendManualWhatsappModal';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
+import { ShiftOrSwapBedModal } from '../../components/properties/ShiftOrSwapBedModal';
 import { AccessibleModal } from '../../components/ui/AccessibleModal';
+import { AuthorizedImage } from '../../components/ui/AuthorizedImage';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { ApiError, apiFetch, downloadAuthorizedFile } from '../../lib/api';
@@ -109,6 +112,7 @@ interface TenantDetailResponse {
     source?: string;
     method: string;
     reference: string;
+    screenshotUrl?: string | null;
     paidAt: string;
     approvalStatus: string;
     isReversed?: boolean;
@@ -190,6 +194,12 @@ export function TenantDetailPage() {
   const [savingPayment, setSavingPayment] = useState(false);
   const [retryingReceiptId, setRetryingReceiptId] = useState<number | null>(null);
   const [whatsappTarget, setWhatsappTarget] = useState<ManualWhatsappTarget | null>(null);
+  const [previewPaymentProof, setPreviewPaymentProof] = useState<{
+    url: string;
+    amount: number;
+    reference: string;
+    paidAt: string;
+  } | null>(null);
   const [editForm, setEditForm] = useState({
     name: '',
     phone: '',
@@ -691,7 +701,7 @@ export function TenantDetailPage() {
               className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
             >
               <MoveRight className="h-3.5 w-3.5" />
-              <span>Transfer Bed / Property</span>
+              <span>Shift / Swap Bed</span>
             </button>
           )}
           {tenant.status !== 'LEFT' && tenant.recordSource !== 'HISTORICAL_IMPORT' && (
@@ -1455,6 +1465,23 @@ export function TenantDetailPage() {
                           retrying={retryingReceiptId === p.id}
                           onRetry={() => void handleRetryPaymentReceipt(p.id)}
                         />
+                        {p.screenshotUrl && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewPaymentProof({
+                                url: p.screenshotUrl!,
+                                amount: p.amount,
+                                reference: p.reference,
+                                paidAt: p.paidAt,
+                              })
+                            }
+                            className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-[#065F46] hover:underline dark:text-emerald-400"
+                          >
+                            <Eye className="h-3 w-3" aria-hidden="true" />
+                            <span>View Screenshot</span>
+                          </button>
+                        )}
                       </div>
                       <span className="font-mono font-semibold tabular-nums">{formatINR(p.amount)}</span>
                     </div>
@@ -1485,7 +1512,31 @@ export function TenantDetailPage() {
         </div>
       </div>
 
-      {transferOpen && (
+      {transferOpen && bed && room ? (
+        <ShiftOrSwapBedModal
+          open
+          onClose={() => setTransferOpen(false)}
+          sourcePropertyId={tenant.propertyId}
+          allProperties={transferProperties.length > 0 ? transferProperties : property ? [property] : []}
+          currentRoom={{
+            id: room.id,
+            roomNumber: room.roomNumber,
+            isAc: room.isAc,
+            rentPerBed: tenant.monthlyRent ?? 6000,
+          }}
+          currentBed={{
+            id: bed.id,
+            bedLabel: bed.bedLabel,
+            effectiveRent: tenant.monthlyRent ?? 6000,
+          }}
+          sourceTenant={{
+            id: tenant.id,
+            name: tenant.name,
+            monthlyRent: tenant.monthlyRent,
+          }}
+          onCompleted={loadDetail}
+        />
+      ) : transferOpen ? (
         <AccessibleModal
           open
           busy={transferBusy}
@@ -1557,7 +1608,7 @@ export function TenantDetailPage() {
             </div>
           </form>
         </AccessibleModal>
-      )}
+      ) : null}
 
       {/* Move-Out & Deposit Settlement Modal */}
       {moveOutOpen && (
@@ -2032,6 +2083,73 @@ export function TenantDetailPage() {
           onClose={() => setWhatsappTarget(null)}
           onSent={() => void loadDetail()}
         />
+      )}
+      {previewPaymentProof && (
+        <AccessibleModal
+          open
+          onClose={() => setPreviewPaymentProof(null)}
+          ariaLabel="Uploaded Payment Proof Screenshot"
+          className="fixed inset-0 z-[70] flex items-end justify-center bg-slate-950/75 p-0 backdrop-blur-md sm:items-center sm:p-4"
+        >
+          <div className="pg-modal-panel max-h-[92dvh] w-full max-w-lg overflow-y-auto rounded-t-2xl border border-slate-200 bg-white p-5 shadow-2xl sm:rounded-2xl dark:border-white/10 dark:bg-[#0B1220]">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-3 dark:border-white/10">
+              <div>
+                <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                  Uploaded Payment Screenshot
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                  {formatTitleCase(tenant.name)} ·{' '}
+                  <span className="font-mono font-semibold text-slate-900 dark:text-white">
+                    {formatINR(previewPaymentProof.amount)}
+                  </span>
+                  {previewPaymentProof.reference ? ` · UTR ${previewPaymentProof.reference}` : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewPaymentProof(null)}
+                aria-label="Close screenshot preview"
+                className="flex min-h-10 min-w-10 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-white/10"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="mt-4 overflow-hidden rounded-xl border border-slate-200 bg-slate-950/5 p-2 dark:border-slate-800 dark:bg-slate-950/60">
+              <AuthorizedImage
+                src={previewPaymentProof.url}
+                alt={`Payment proof from ${tenant.name}`}
+                className="mx-auto max-h-[65dvh] w-full rounded-lg object-contain"
+                fallback={
+                  <p className="py-12 text-center text-xs text-slate-500 dark:text-slate-400">
+                    Could not load screenshot preview. Try downloading the image instead.
+                  </p>
+                }
+              />
+            </div>
+            <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  downloadAuthorizedFile(
+                    previewPaymentProof.url,
+                    `payment-proof-${previewPaymentProof.reference || Date.now()}.png`
+                  ).catch((e) => showToast(e.message || 'Download failed', 'error'))
+                }
+                className="pg-btn-secondary min-h-10 px-3.5 py-2 text-xs"
+              >
+                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Download</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPreviewPaymentProof(null)}
+                className="pg-btn-primary min-h-10 px-4 py-2 text-xs"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </AccessibleModal>
       )}
     </DashboardLayout>
   );

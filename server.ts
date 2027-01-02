@@ -42,6 +42,7 @@ import { invitationsRouter } from './src/server/routes/invitations.ts';
 import { platformRouter } from './src/server/routes/platform.ts';
 import { propertiesRouter } from './src/server/routes/properties.ts';
 import { publicRouter } from './src/server/routes/public.ts';
+import { registrationsRouter } from './src/server/routes/registrations.ts';
 import { tenantPortalRouter } from './src/server/routes/tenantPortal.ts';
 import { tenantsRouter } from './src/server/routes/tenants.ts';
 import { createWhatsAppWebhookRouter } from './src/server/routes/whatsappWebhook.ts';
@@ -118,6 +119,7 @@ async function startServer() {
   app.use('/api/public', publicRouter);
   app.use('/api/dashboard', dashboardRouter);
   app.use('/api/properties', propertiesRouter);
+  app.use('/api/registrations', registrationsRouter);
   app.use('/api/tenants', tenantsRouter);
   app.use('/api/billing', billingRouter);
   app.use('/api/logbook', logbookRouter);

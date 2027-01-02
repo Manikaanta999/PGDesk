@@ -21,6 +21,9 @@ export type WhatsAppNotificationInput =
       receiptNumber: string;
       tenantName?: string;
       invoiceNumber?: string;
+      paymentMethod?: string;
+      periodLabel?: string;
+      confirmationToken?: string;
       totalRent?: number;
       previouslyPaid?: number;
       remainingBalance?: number;
@@ -41,7 +44,8 @@ export type WhatsAppNotificationInput =
       propertyName: string;
       tenantName: string;
       roomLabel: string;
-      invitationUrl: string;
+      invitationUrl?: string;
+      token?: string;
     }
   | {
       type: 'COMPLAINT_STATUS';
@@ -108,6 +112,13 @@ interface TemplateBodyComponent {
   parameters: TemplateParameter[];
 }
 
+interface TemplateButtonComponent {
+  type: 'button';
+  sub_type: 'url';
+  index: '0';
+  parameters: TemplateParameter[];
+}
+
 export interface WhatsAppTemplateRequest {
   messaging_product: 'whatsapp';
   recipient_type: 'individual';
@@ -116,7 +127,7 @@ export interface WhatsAppTemplateRequest {
   template: {
     name: string;
     language: { code: string };
-    components?: TemplateBodyComponent[];
+    components?: Array<TemplateBodyComponent | TemplateButtonComponent>;
   };
 }
 
@@ -402,9 +413,23 @@ function resolveSubscriptionTemplateEnvKey(eventKind: string): string {
   return 'WHATSAPP_TEMPLATE_SUBSCRIPTION_ALERT';
 }
 
+function extractRawTokenFromUrl(rawUrl: string | undefined): string | null {
+  if (!rawUrl || !rawUrl.trim()) return null;
+  try {
+    const u = new URL(rawUrl.trim(), 'https://pgmantra.in');
+    const q = u.searchParams.get('token')?.trim();
+    if (q) return q;
+    const h = new URLSearchParams(u.hash.startsWith('#') ? u.hash.slice(1) : u.hash).get('token')?.trim();
+    return h || null;
+  } catch {
+    return null;
+  }
+}
+
 function templateValues(
   input: WhatsAppNotificationInput,
-  useDetailedPaymentTemplate = false
+  useDetailedPaymentTemplate = false,
+  useVerifyPaymentTemplate = false
 ): string[] {
   switch (input.type) {
     case 'RENT_REMINDER':
@@ -416,6 +441,16 @@ function templateValues(
         input.reminderKind === 'OVERDUE' ? 'overdue' : 'upcoming',
       ];
     case 'PAYMENT_CONFIRMATION':
+      if (useVerifyPaymentTemplate) {
+        return [
+          input.tenantName?.trim() || 'Resident',
+          input.propertyName,
+          String(input.amountPaid),
+          input.paymentMethod?.trim() || 'UPI',
+          input.periodLabel?.trim() || input.paidDate,
+          String(input.remainingBalance ?? 0),
+        ];
+      }
       if (useDetailedPaymentTemplate && typeof input.remainingBalance === 'number') {
         return [
           input.propertyName,
@@ -431,7 +466,11 @@ function templateValues(
     case 'TENANT_ADMISSION':
       return [input.propertyName, input.tenantName, input.roomLabel, input.joinDate];
     case 'TENANT_INVITATION':
-      return [input.propertyName, input.tenantName, input.roomLabel, input.invitationUrl];
+      return [
+        input.tenantName,
+        input.propertyName,
+        input.roomLabel || input.propertyName,
+      ];
     case 'COMPLAINT_STATUS':
       return [input.propertyName, input.complaintTitle, input.status];
     case 'SUBSCRIPTION_ALERT':
@@ -442,6 +481,20 @@ function templateValues(
         input.actionDate,
       ];
   }
+}
+
+function templateButtonToken(
+  input: WhatsAppNotificationInput,
+  useVerifyPaymentTemplate = false
+): string | null {
+  if (input.type === 'TENANT_INVITATION') {
+    const raw = input.token?.trim() || extractRawTokenFromUrl(input.invitationUrl);
+    return raw || null;
+  }
+  if (input.type === 'PAYMENT_CONFIRMATION' && useVerifyPaymentTemplate) {
+    return input.confirmationToken?.trim() || null;
+  }
+  return null;
 }
 
 export function normalizeWhatsAppPhone(
@@ -525,6 +578,24 @@ function resolveDetailedPaymentTemplateName(
   return detailed;
 }
 
+function resolveVerifyPaymentTemplateName(
+  input: WhatsAppNotificationInput,
+  environment: WhatsAppEnvironment
+): string | null {
+  if (input.type !== 'PAYMENT_CONFIRMATION' || !input.confirmationToken?.trim()) {
+    return null;
+  }
+  const verifyTpl = environment.WHATSAPP_TEMPLATE_PAYMENT_CONFIRMATION_VERIFY?.trim();
+  if (verifyTpl && /^[a-z0-9_]{1,512}$/.test(verifyTpl)) {
+    return verifyTpl;
+  }
+  const primary = environment.WHATSAPP_TEMPLATE_PAYMENT_CONFIRMATION?.trim();
+  if (primary === 'payment_confirmation_verify') {
+    return primary;
+  }
+  return null;
+}
+
 function getPlatformConfiguration(
   input: WhatsAppNotificationInput,
   environment: WhatsAppEnvironment
@@ -564,6 +635,7 @@ function getPlatformConfiguration(
   const languageCode = environment.WHATSAPP_TEMPLATE_LANGUAGE_CODE!.trim();
   const defaultCountryCode = environment.WHATSAPP_DEFAULT_COUNTRY_CODE!.trim();
   const templateName =
+    resolveVerifyPaymentTemplateName(input, environment) ??
     resolveDetailedPaymentTemplateName(input, environment) ??
     (input.type === 'SUBSCRIPTION_ALERT'
       ? environment[templateKey]?.trim() ||
@@ -611,10 +683,32 @@ export function buildWhatsAppTemplateRequest(
   templateName: string,
   languageCode: string,
   defaultCountryCode: string,
-  useDetailedPaymentTemplate = false
+  useDetailedPaymentTemplate = false,
+  useVerifyPaymentTemplate = false
 ): WhatsAppTemplateRequest | null {
   const phone = normalizeWhatsAppPhone(input.recipient, defaultCountryCode);
   if (!phone || !input.propertyName.trim()) return null;
+
+  const isVerifyPayment =
+    useVerifyPaymentTemplate || templateName === 'payment_confirmation_verify';
+  const components: Array<TemplateBodyComponent | TemplateButtonComponent> = [
+    {
+      type: 'body',
+      parameters: templateValues(input, useDetailedPaymentTemplate, isVerifyPayment).map((text) => ({
+        type: 'text',
+        text,
+      })),
+    },
+  ];
+  const buttonToken = templateButtonToken(input, isVerifyPayment);
+  if (buttonToken) {
+    components.push({
+      type: 'button',
+      sub_type: 'url',
+      index: '0',
+      parameters: [{ type: 'text', text: buttonToken }],
+    });
+  }
 
   return {
     messaging_product: 'whatsapp',
@@ -624,12 +718,7 @@ export function buildWhatsAppTemplateRequest(
     template: {
       name: templateName,
       language: { code: languageCode },
-      components: [
-        {
-          type: 'body',
-          parameters: templateValues(input, useDetailedPaymentTemplate).map((text) => ({ type: 'text', text })),
-        },
-      ],
+      components,
     },
   };
 }
@@ -747,13 +836,15 @@ export async function sendWhatsAppCloudMessage(
     return { kind: 'unavailable', channel: 'none', reason: 'Invalid WhatsApp sender configuration.' };
   }
 
+  const verifyTemplateName = resolveVerifyPaymentTemplateName(input, environment);
   const detailedTemplateName = resolveDetailedPaymentTemplateName(input, environment);
   const body = buildWhatsAppTemplateRequest(
     input,
     templateName,
     languageCode,
     defaultCountryCode,
-    Boolean(detailedTemplateName && templateName === detailedTemplateName)
+    Boolean(detailedTemplateName && templateName === detailedTemplateName),
+    Boolean(verifyTemplateName && templateName === verifyTemplateName)
   );
   if (!body) {
     return {

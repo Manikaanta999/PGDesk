@@ -1,8 +1,11 @@
 import { Router } from 'express';
-import { and, desc, eq, gt, inArray, isNull, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
 import { db, schema } from '../../db/index.ts';
 import { ensureSeeded } from '../../db/seed.ts';
+import { normalizePhone10 } from '../../lib/authRoles.ts';
+import { adminAuth } from '../../lib/firebase-admin.ts';
+import { validateNewPassword } from '../../lib/passwordPolicy.ts';
 import {
   computeSoftwareBadges,
   haversineDistanceKm,
@@ -15,7 +18,7 @@ import {
 } from '../../lib/geoRanking.ts';
 import { resolveStorageProvider } from '../../lib/storage.ts';
 import { loadUploadedMediaMetaMap, splitPropertyMedia } from '../propertyMediaDb.ts';
-import { checkRateLimit, isDemoModeEnabled } from '../../lib/security.ts';
+import { checkRateLimit, hashPassword, isDemoModeEnabled } from '../../lib/security.ts';
 import { PLATFORM_ORG_SLUG } from '../../lib/platformAuth.ts';
 import { resolveLeadMonetizationConfig } from '../../lib/leadMonetization.ts';
 import {
@@ -47,8 +50,11 @@ import {
   platformDemoRequestSchema,
   publicEnquirySchema,
   publicHostelClaimRequestSchema,
+  publicJoinStatusCheckSchema,
   publicPropertyReviewSchema,
   publicReceiptConfirmActionSchema,
+  publicSelfRegistrationSubmitSchema,
+  verifyJoinCodeSchema,
 } from '../../lib/validation.ts';
 import { formatMonthYear } from '../../lib/format.ts';
 import { hashPaymentConfirmationToken } from '../paymentConfirmation.ts';
@@ -1600,3 +1606,528 @@ publicRouter.post('/receipt-confirm/:token', async (req, res) => {
     return res.status(500).json({ error: 'Could not save confirmation right now.' });
   }
 });
+
+export interface PublicSelfRegistrationDeps {
+  database?: typeof db;
+  checkRateLimitFn?: typeof checkRateLimit;
+  verifyFirebaseToken?: (
+    idToken: string
+  ) => Promise<{ uid: string; email?: string; email_verified?: boolean }>;
+  isGoogleAuthAvailable?: () => boolean;
+}
+
+export function createPublicSelfRegistrationHandlers(deps: PublicSelfRegistrationDeps = {}) {
+  const database = deps.database ?? db;
+  const rateLimitFn = deps.checkRateLimitFn ?? checkRateLimit;
+  const verifyIdTokenFn =
+    deps.verifyFirebaseToken ??
+    (async (idToken: string) => {
+      if (!adminAuth) {
+        throw new Error('GOOGLE_AUTH_UNAVAILABLE');
+      }
+      return adminAuth.verifyIdToken(idToken, true);
+    });
+  const hasGoogleAuth = deps.isGoogleAuthAvailable ?? (() => Boolean(adminAuth));
+
+  const loadSelfRegPropertyBySlug = async (slug: string) => {
+    const cleanSlug = slug.trim().toLowerCase();
+    if (!cleanSlug) return null;
+    const [prop] = await database
+      .select()
+      .from(schema.properties)
+      .where(
+        and(
+          eq(schema.properties.slug, cleanSlug),
+          eq(schema.properties.recordStatus, 'ACTIVE'),
+          isNull(schema.properties.deletedAt)
+        )
+      )
+      .limit(1);
+    return prop ?? null;
+  };
+
+  const buildRegistrationStatusResponse = async (
+    prop: typeof schema.properties.$inferSelect,
+    reg: typeof schema.pendingRegistrations.$inferSelect
+  ) => {
+    let roomNumber: string | null = null;
+    let bedLabel: string | null = null;
+    let displayName = reg.name;
+    let displayPhone = reg.phone;
+    let displayEmail = reg.email ?? reg.googleEmail ?? null;
+    let displayCollege = reg.collegeOrWorkplace || '';
+
+    if (reg.status === 'APPROVED' && reg.approvedTenantId) {
+      const [tenant] = await database
+        .select()
+        .from(schema.tenants)
+        .where(eq(schema.tenants.id, reg.approvedTenantId))
+        .limit(1);
+      if (tenant && !tenant.deletedAt && tenant.status !== 'LEFT') {
+        displayName = tenant.name;
+        displayPhone = tenant.phone || reg.phone;
+        displayEmail = tenant.email ?? displayEmail;
+        displayCollege = tenant.companyOrCollege || displayCollege;
+        if (tenant.bedId) {
+          const [bedRow] = await database
+            .select({ bedLabel: schema.beds.bedLabel, roomId: schema.beds.roomId })
+            .from(schema.beds)
+            .where(eq(schema.beds.id, tenant.bedId))
+            .limit(1);
+          if (bedRow) {
+            bedLabel = bedRow.bedLabel;
+            const [roomRow] = await database
+              .select({ roomNumber: schema.rooms.roomNumber })
+              .from(schema.rooms)
+              .where(eq(schema.rooms.id, bedRow.roomId))
+              .limit(1);
+            roomNumber = roomRow?.roomNumber ?? null;
+          }
+        }
+      }
+    }
+
+    if (!roomNumber && reg.roomId) {
+      const [roomRow] = await database
+        .select({ roomNumber: schema.rooms.roomNumber })
+        .from(schema.rooms)
+        .where(eq(schema.rooms.id, reg.roomId))
+        .limit(1);
+      roomNumber = roomRow?.roomNumber ?? null;
+    }
+
+    return {
+      status: reg.status as 'PENDING' | 'APPROVED' | 'REJECTED',
+      rejectionReason: reg.rejectionReason || null,
+      ownerContact: {
+        name: prop.contactName,
+        phone: prop.contactPhone,
+      },
+      registration: {
+        id: reg.id,
+        name: displayName,
+        phone: displayPhone,
+        email: displayEmail,
+        collegeOrWorkplace: displayCollege,
+        roomId: reg.roomId,
+        roomNumber,
+        bedLabel,
+        joiningMonth: reg.joiningMonth,
+        loginType: reg.googleUid ? ('GOOGLE' as const) : ('PASSWORD' as const),
+        createdAt: reg.createdAt,
+        reviewedAt: reg.reviewedAt,
+      },
+    };
+  };
+
+  const getMetaHandler = async (req: import('express').Request, res: import('express').Response) => {
+    try {
+      const prop = await loadSelfRegPropertyBySlug(req.params.slug || '');
+      if (!prop) {
+        return res.status(404).json({ error: 'Hostel link not found.' });
+      }
+      return res.json({
+        propertyName: prop.name,
+        city: prop.city,
+        locality: prop.locality,
+        selfRegistrationEnabled: prop.selfRegistrationEnabled,
+      });
+    } catch (err) {
+      logServerError('public.join_meta_failed', err, { req, res });
+      return res.status(500).json({ error: 'Could not load hostel registration page.' });
+    }
+  };
+
+  const verifyHandler = async (req: import('express').Request, res: import('express').Response) => {
+    try {
+      const ip = req.ip || 'unknown';
+      const slug = (req.params.slug || '').trim().toLowerCase();
+      if (!(await rateLimitFn(`join-verify:${ip}:${slug}`, 15, 15 * 60 * 1000))) {
+        return res.status(429).json({ error: 'Too many join code attempts. Please wait a few minutes.' });
+      }
+
+      const parsed = verifyJoinCodeSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Enter the 4-digit Join Code.' });
+      }
+
+      const prop = await loadSelfRegPropertyBySlug(slug);
+      if (!prop || !prop.selfRegistrationEnabled || !prop.joinCode) {
+        return res.status(404).json({ error: 'Self-registration is currently turned off for this hostel.' });
+      }
+      if (prop.joinCode !== parsed.data.joinCode) {
+        return res.status(400).json({ error: 'Incorrect 4-digit Hostel Join Code. Ask your hostel owner for the latest code.' });
+      }
+
+      const [propFloors, propRooms] = await Promise.all([
+        database
+          .select()
+          .from(schema.floors)
+          .where(eq(schema.floors.propertyId, prop.id))
+          .orderBy(asc(schema.floors.floorNumber)),
+        database
+          .select()
+          .from(schema.rooms)
+          .where(eq(schema.rooms.propertyId, prop.id)),
+      ]);
+      const floorNumberById = new Map(propFloors.map((f) => [f.id, f.floorNumber]));
+      const rentableRooms = propRooms
+        .filter((r) => r.roomCategory !== 'MANAGEMENT')
+        .map((r) => ({
+          id: r.id,
+          roomNumber: r.roomNumber,
+          floorNumber: floorNumberById.get(r.floorId) ?? 1,
+          roomType: r.roomType,
+          isAc: r.isAc,
+        }))
+        .sort(
+          (a, b) =>
+            a.floorNumber - b.floorNumber ||
+            a.roomNumber.localeCompare(b.roomNumber, undefined, { numeric: true })
+        );
+
+      return res.json({
+        propertyId: prop.id,
+        propertyName: prop.name,
+        city: prop.city,
+        locality: prop.locality,
+        googleAuthEnabled: hasGoogleAuth(),
+        ownerContact: {
+          name: prop.contactName,
+          phone: prop.contactPhone,
+        },
+        rooms: rentableRooms,
+      });
+    } catch (err) {
+      logServerError('public.join_verify_failed', err, { req, res });
+      return res.status(500).json({ error: 'Could not verify hostel join code.' });
+    }
+  };
+
+  const statusHandler = async (req: import('express').Request, res: import('express').Response) => {
+    try {
+      const ip = req.ip || 'unknown';
+      const slug = (req.params.slug || '').trim().toLowerCase();
+      if (!(await rateLimitFn(`join-status:${ip}:${slug}`, 25, 15 * 60 * 1000))) {
+        return res.status(429).json({ error: 'Too many status checks. Please wait a moment.' });
+      }
+
+      const parsed = publicJoinStatusCheckSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Enter your mobile number or Google login.' });
+      }
+
+      const prop = await loadSelfRegPropertyBySlug(slug);
+      if (!prop || !prop.selfRegistrationEnabled || !prop.joinCode) {
+        return res.status(404).json({ error: 'Self-registration is currently unavailable for this hostel.' });
+      }
+      if (prop.joinCode !== parsed.data.joinCode) {
+        return res.status(400).json({ error: 'Incorrect 4-digit Hostel Join Code.' });
+      }
+
+      let googleUid: string | null = null;
+      let googleEmail: string | null = null;
+      if (parsed.data.firebaseIdToken) {
+        try {
+          const decoded = await verifyIdTokenFn(parsed.data.firebaseIdToken);
+          if (decoded.email_verified !== true || !decoded.uid) {
+            return res.status(400).json({ error: 'Google account email must be verified.' });
+          }
+          googleUid = decoded.uid;
+          googleEmail = decoded.email?.trim().toLowerCase() || null;
+        } catch {
+          return res.status(400).json({ error: 'Could not verify your Google login. Please try again.' });
+        }
+      }
+
+      const cleanPhone = normalizePhone10(parsed.data.phone || '');
+      const matchingRegs = await database
+        .select()
+        .from(schema.pendingRegistrations)
+        .where(
+          and(
+            eq(schema.pendingRegistrations.propertyId, prop.id),
+            googleUid
+              ? cleanPhone.length === 10
+                ? or(
+                    eq(schema.pendingRegistrations.googleUid, googleUid),
+                    eq(schema.pendingRegistrations.phone, cleanPhone)
+                  )
+                : eq(schema.pendingRegistrations.googleUid, googleUid)
+              : eq(schema.pendingRegistrations.phone, cleanPhone)
+          )
+        )
+        .orderBy(desc(schema.pendingRegistrations.createdAt))
+        .limit(5);
+
+      const latest =
+        matchingRegs.find((r) => r.status === 'PENDING') ?? matchingRegs[0];
+      if (!latest) {
+        return res.json({
+          status: 'NOT_FOUND',
+          message: 'No registration found for those details yet.',
+        });
+      }
+
+      const payload = await buildRegistrationStatusResponse(prop, latest);
+      const message =
+        payload.status === 'PENDING'
+          ? 'Your registration has not been verified by the hostel owner yet. Please contact your hostel owner.'
+          : payload.status === 'REJECTED'
+            ? `Your registration was declined${payload.rejectionReason ? `: ${payload.rejectionReason}` : '.'}`
+            : 'Your registration is approved and your portal account is active.';
+
+      return res.json({ ...payload, message });
+    } catch (err) {
+      logServerError('public.join_status_failed', err, { req, res });
+      return res.status(500).json({ error: 'Could not check registration status.' });
+    }
+  };
+
+  const submitHandler = async (req: import('express').Request, res: import('express').Response) => {
+    try {
+      const ip = req.ip || 'unknown';
+      const slug = (req.params.slug || '').trim().toLowerCase();
+      if (!(await rateLimitFn(`join-submit:${ip}:${slug}`, 20, 15 * 60 * 1000))) {
+        return res.status(429).json({ error: 'Too many registration submissions. Please wait a few minutes.' });
+      }
+
+      const parsed = publicSelfRegistrationSubmitSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid registration details' });
+      }
+
+      const d = parsed.data;
+      const allowResubmit = req.body?.resubmit === true;
+      const prop = await loadSelfRegPropertyBySlug(slug);
+      if (!prop || !prop.selfRegistrationEnabled || !prop.joinCode) {
+        return res.status(404).json({ error: 'Self-registration is currently turned off for this hostel.' });
+      }
+      if (prop.joinCode !== d.joinCode) {
+        return res.status(400).json({ error: 'Incorrect 4-digit Hostel Join Code.' });
+      }
+
+      const cleanPhone = normalizePhone10(d.phone);
+      if (cleanPhone.length !== 10) {
+        return res.status(400).json({ error: 'Enter a valid 10-digit Indian mobile number.' });
+      }
+
+      let passwordHash: string | null = null;
+      let googleUid: string | null = null;
+      let googleEmail: string | null = null;
+
+      if (d.firebaseIdToken) {
+        try {
+          const decoded = await verifyIdTokenFn(d.firebaseIdToken);
+          if (decoded.email_verified !== true || !decoded.uid) {
+            return res.status(400).json({ error: 'Please use a verified Google account.' });
+          }
+          googleUid = decoded.uid;
+          googleEmail = decoded.email?.trim().toLowerCase() || null;
+        } catch {
+          return res.status(400).json({ error: 'Google verification failed. Please connect Google again.' });
+        }
+      } else {
+        const pwCheck = validateNewPassword(
+          d.password,
+          { name: d.name, phone: cleanPhone, email: d.email?.trim() || undefined },
+          'Password'
+        );
+        if (!pwCheck.valid) {
+          return res.status(400).json({ error: pwCheck.message || 'Password does not meet requirements.' });
+        }
+        passwordHash = hashPassword(d.password);
+      }
+
+      const emailLower = (d.email?.trim().toLowerCase() || googleEmail || null);
+
+      const [room] = await database
+        .select()
+        .from(schema.rooms)
+        .where(and(eq(schema.rooms.id, d.roomId), eq(schema.rooms.propertyId, prop.id)))
+        .limit(1);
+      if (!room || room.roomCategory === 'MANAGEMENT') {
+        return res.status(400).json({ error: 'Please select a valid resident room in this hostel.' });
+      }
+
+      // Check existing registrations for this hostel by phone or Google UID so the student gets clear feedback
+      const existingRegs = await database
+        .select()
+        .from(schema.pendingRegistrations)
+        .where(
+          and(
+            eq(schema.pendingRegistrations.propertyId, prop.id),
+            googleUid
+              ? or(
+                  eq(schema.pendingRegistrations.phone, cleanPhone),
+                  eq(schema.pendingRegistrations.googleUid, googleUid)
+                )
+              : eq(schema.pendingRegistrations.phone, cleanPhone)
+          )
+        )
+        .orderBy(desc(schema.pendingRegistrations.createdAt))
+        .limit(5);
+
+      const pendingMatch = existingRegs.find((r) => r.status === 'PENDING');
+      if (pendingMatch) {
+        const statusInfo = await buildRegistrationStatusResponse(prop, pendingMatch);
+        return res.status(409).json({
+          code: 'REGISTRATION_ALREADY_PENDING',
+          error:
+            'Your registration was already submitted and is waiting for hostel owner verification. Please contact your hostel owner.',
+          ...statusInfo,
+        });
+      }
+
+      const approvedMatch = existingRegs.find((r) => r.status === 'APPROVED');
+      if (approvedMatch) {
+        const statusInfo = await buildRegistrationStatusResponse(prop, approvedMatch);
+        if (statusInfo.registration.roomNumber || approvedMatch.approvedTenantId) {
+          return res.status(409).json({
+            code: 'REGISTRATION_ALREADY_APPROVED',
+            error: 'Your hostel registration is already approved! Sign in on the login page.',
+            ...statusInfo,
+          });
+        }
+      }
+
+      const rejectedMatch = existingRegs.find((r) => r.status === 'REJECTED');
+      if (rejectedMatch && !allowResubmit) {
+        const statusInfo = await buildRegistrationStatusResponse(prop, rejectedMatch);
+        return res.status(409).json({
+          code: 'REGISTRATION_PREVIOUSLY_REJECTED',
+          error: rejectedMatch.rejectionReason
+            ? `Your previous submission was declined: ${rejectedMatch.rejectionReason}`
+            : 'Your previous submission was declined by the hostel owner.',
+          ...statusInfo,
+        });
+      }
+
+      // Check active resident in this property
+      const existingPropTenants = await database
+        .select({
+          id: schema.tenants.id,
+          name: schema.tenants.name,
+          phone: schema.tenants.phone,
+          status: schema.tenants.status,
+          userId: schema.tenants.userId,
+        })
+        .from(schema.tenants)
+        .where(
+          and(
+            eq(schema.tenants.propertyId, prop.id),
+            isNull(schema.tenants.deletedAt),
+            inArray(schema.tenants.status, ['ACTIVE', 'NOTICE'])
+          )
+        );
+      const activeResident = existingPropTenants.find((t) => normalizePhone10(t.phone) === cleanPhone);
+      if (activeResident) {
+        return res.status(409).json({
+          code: 'ALREADY_ACTIVE_RESIDENT',
+          error:
+            'This mobile number is already active in this hostel. Sign in at /login or contact your hostel owner.',
+        });
+      }
+
+      // Check conflicting active portal users
+      const conflictCandidates = await database
+        .select({
+          id: schema.users.id,
+          role: schema.users.role,
+          organizationId: schema.users.organizationId,
+          isActive: schema.users.isActive,
+          phone: schema.users.phone,
+          email: schema.users.email,
+          uid: schema.users.uid,
+        })
+        .from(schema.users)
+        .where(
+          or(
+            and(eq(schema.users.phone, cleanPhone), eq(schema.users.isActive, true)),
+            ...(emailLower ? [sql`lower(trim(${schema.users.email})) = ${emailLower}`] : []),
+            ...(googleUid ? [eq(schema.users.uid, googleUid)] : [])
+          )
+        )
+        .limit(5);
+
+      for (const existingUser of conflictCandidates) {
+        if (
+          existingUser.role !== 'TENANT' ||
+          existingUser.organizationId !== prop.organizationId
+        ) {
+          return res.status(409).json({
+            code: 'ACCOUNT_CONFLICT',
+            error:
+              'This mobile number, email, or Google account is already used by another PGMantra account.',
+          });
+        }
+        const [linkedActiveTenant] = await database
+          .select({ id: schema.tenants.id })
+          .from(schema.tenants)
+          .where(
+            and(
+              eq(schema.tenants.userId, existingUser.id),
+              isNull(schema.tenants.deletedAt),
+              inArray(schema.tenants.status, ['ACTIVE', 'NOTICE'])
+            )
+          )
+          .limit(1);
+        if (linkedActiveTenant) {
+          return res.status(409).json({
+            code: 'ACCOUNT_CONFLICT',
+            error:
+              'This login is already linked to an active hostel stay. Please sign in at /login.',
+          });
+        }
+      }
+
+      const [created] = await database
+        .insert(schema.pendingRegistrations)
+        .values({
+          organizationId: prop.organizationId,
+          propertyId: prop.id,
+          roomId: room.id,
+          name: d.name.trim(),
+          phone: cleanPhone,
+          email: emailLower,
+          collegeOrWorkplace: d.collegeOrWorkplace.trim(),
+          joiningMonth: d.joiningMonth || null,
+          passwordHash,
+          googleUid,
+          googleEmail,
+          status: 'PENDING',
+        })
+        .returning();
+
+      return res.status(201).json({
+        registrationId: created.id,
+        status: 'PENDING',
+        roomNumber: room.roomNumber,
+        ownerContact: {
+          name: prop.contactName,
+          phone: prop.contactPhone,
+        },
+        message:
+          'Registration submitted! Your hostel owner will review and approve your room soon. Once approved, sign in using your mobile number or Google.',
+      });
+    } catch (err) {
+      if (isPgUniqueViolation(err)) {
+        return res.status(409).json({
+          code: 'REGISTRATION_ALREADY_PENDING',
+          error:
+            'A pending registration with this mobile number already exists for this hostel. Please wait for owner approval.',
+        });
+      }
+      logServerError('public.join_submit_failed', err, { req, res });
+      return res.status(500).json({ error: 'Could not submit registration right now.' });
+    }
+  };
+
+  return { getMetaHandler, verifyHandler, statusHandler, submitHandler };
+}
+
+const publicSelfRegHandlers = createPublicSelfRegistrationHandlers();
+publicRouter.get('/join/:slug/meta', publicSelfRegHandlers.getMetaHandler);
+publicRouter.post('/join/:slug/verify', publicSelfRegHandlers.verifyHandler);
+publicRouter.post('/join/:slug/status', publicSelfRegHandlers.statusHandler);
+publicRouter.post('/join/:slug/submit', publicSelfRegHandlers.submitHandler);

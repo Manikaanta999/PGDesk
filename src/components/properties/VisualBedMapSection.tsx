@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
+  ArrowLeftRight,
   BedDouble,
   CheckCircle2,
   ChevronRight,
@@ -104,6 +105,7 @@ interface VisualBedMapSectionProps {
   onOpenBulkAddRooms?: () => void;
   onOpenEditRoom: (room: BedMapRoomItem) => void;
   onOpenRoomCapacity: (room: BedMapRoomItem) => void;
+  onOpenRearrangeRoom?: (room: BedMapRoomItem) => void;
   onOpenConvertRoomType?: (room: BedMapRoomItem) => void;
   onSelectBed: (bed: BedMapBedItem, room: BedMapRoomItem) => void;
 }
@@ -150,6 +152,7 @@ export function VisualBedMapSection({
   onOpenBulkAddRooms,
   onOpenEditRoom,
   onOpenRoomCapacity,
+  onOpenRearrangeRoom,
   onOpenConvertRoomType,
   onSelectBed,
 }: VisualBedMapSectionProps) {
@@ -968,6 +971,20 @@ export function VisualBedMapSection({
                                     >
                                       <Layers className="h-3.5 w-3.5" aria-hidden="true" />
                                       <span>{copy.setCapacity} ({room.capacity})</span>
+                                    </button>
+                                  )}
+                                  {!isManagement && onOpenRearrangeRoom && safeBeds.length >= 2 && room.occupiedBeds >= 1 && (
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      onClick={() => {
+                                        setOpenRoomMenuId(null);
+                                        onOpenRearrangeRoom(room);
+                                      }}
+                                      className="flex min-h-[44px] w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-sky-800 hover:bg-sky-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 dark:text-sky-300 dark:hover:bg-sky-950/50"
+                                    >
+                                      <ArrowLeftRight className="h-3.5 w-3.5" aria-hidden="true" />
+                                      <span>{copy.rearrangeBeds}</span>
                                     </button>
                                   )}
                                   {onOpenConvertRoomType && (

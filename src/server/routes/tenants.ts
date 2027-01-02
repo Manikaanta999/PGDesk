@@ -24,6 +24,7 @@ import {
   createTenantSchema,
   moveOutTenantSchema,
   ownerMoveOutReviewSchema,
+  swapTenantBedsSchema,
   transferTenantSchema,
   updateTenantProfileSchema,
 } from '../../lib/validation.ts';
@@ -67,7 +68,7 @@ import {
   type DuplicateConflictRecord,
 } from '../utils/duplicatePrevention.ts';
 
-class AdmissionHttpError extends Error {
+export class AdmissionHttpError extends Error {
   status: number;
   code?: string;
   conflictRecord?: DuplicateConflictRecord;
@@ -498,6 +499,728 @@ tenantsRouter.get('/', requireAuth, requireRole('OWNER', 'MANAGER'), async (req:
   }
 });
 
+export interface AdmitTenantTxParams {
+  tx: Parameters<Parameters<typeof db.transaction>[0]>[0];
+  actor: {
+    id: number;
+    organizationId: number;
+    name: string;
+    role: 'ADMIN' | 'OWNER' | 'MANAGER' | 'TENANT';
+  };
+  data: import('zod').infer<typeof createTenantSchema>;
+  suppressNotifications?: boolean;
+  auditWriter?: typeof recordAuditTx;
+}
+
+export async function admitTenantTx(params: AdmitTenantTxParams) {
+  const { tx, actor: user, data } = params;
+  const auditWriter = params.auditWriter ?? recordAuditTx;
+
+  const cleanPhone = data.phone.replace(/\D/g, '').slice(-10);
+  const emergencyPhone = data.emergencyContactPhone
+    ? data.emergencyContactPhone.replace(/\D/g, '').slice(-10)
+    : '';
+  const emailLower = data.email ? data.email.trim().toLowerCase() : null;
+  const todayStr = getIstTodayYmd();
+  const currentYm = todayStr.slice(0, 7);
+  const resolvedJoinMonth = data.joiningMonth ?? data.joinDate?.slice(0, 7) ?? currentYm;
+  const resolvedJoinDate = data.joinDate ?? `${resolvedJoinMonth}-01`;
+  const pastDuesList = [...(data.pastDues ?? [])].sort((a, b) =>
+    a.periodMonth.localeCompare(b.periodMonth)
+  );
+  if (pastDuesList.some((entry) => entry.periodMonth >= currentYm)) {
+    throw new AdmissionHttpError(400, 'Past due entries must be for months strictly before the current month.');
+  }
+  if (resolvedJoinMonth === currentYm && pastDuesList.length > 0) {
+    throw new AdmissionHttpError(400, 'Residents joining in the current month cannot have past-month dues.');
+  }
+
+  const isBookMigration =
+    data.admissionType === 'BOOK_MIGRATION' ||
+    pastDuesList.length > 0 ||
+    resolvedJoinMonth < currentYm;
+  const hasUnifiedBilling = Boolean(data.currentMonthBilling) || pastDuesList.length > 0;
+  const enableWhatsapp = params.suppressNotifications
+    ? false
+    : hasUnifiedBilling || isBookMigration
+      ? !pastDuesList.length &&
+        resolvedJoinMonth >= currentYm &&
+        data.currentMonthBilling?.status !== 'PAID' &&
+        data.currentMonthBilling?.status !== 'START_NEXT_MONTH' &&
+        data.bookBillingOption !== 'DUE_THIS_MONTH' &&
+        data.sendWhatsappWelcome === true
+      : data.sendWhatsappWelcome !== false;
+  const idDocumentFileId = data.idDocumentUrl ? parseUploadedFileId(data.idDocumentUrl) : null;
+  if (data.idDocumentUrl && idDocumentFileId === null) {
+    throw new AdmissionHttpError(400, 'ID documents must be uploaded before they can be assigned');
+  }
+
+  // Serialize admission requests within an organization so the idempotency key,
+  // tenant, invoice, and audit record are committed as one logical operation.
+  const [lockedOrganization] = await tx
+    .select()
+    .from(schema.organizations)
+    .where(eq(schema.organizations.id, user.organizationId))
+    .for('update')
+    .limit(1);
+  if (!lockedOrganization) throw new AdmissionHttpError(404, 'Organization not found.');
+
+  if (data.idempotencyKey) {
+    const [priorAdmission] = await tx
+      .select({ entityId: schema.auditLogs.entityId, metadata: schema.auditLogs.metadata })
+      .from(schema.auditLogs)
+      .where(
+        and(
+          eq(schema.auditLogs.organizationId, user.organizationId),
+          eq(schema.auditLogs.action, 'TENANT_ONBOARDED'),
+          eq(schema.auditLogs.entityType, 'TENANT'),
+          sql`${schema.auditLogs.metadata}->>'idempotencyKey' = ${data.idempotencyKey}`
+        )
+      )
+      .limit(1);
+    if (priorAdmission) {
+      const tenantId = Number(priorAdmission.entityId);
+      const invoiceId = Number(priorAdmission.metadata.invoiceId);
+      const [existingTenant] = await tx
+        .select()
+        .from(schema.tenants)
+        .where(and(eq(schema.tenants.id, tenantId), eq(schema.tenants.organizationId, user.organizationId)))
+        .limit(1);
+      const [existingBed] = existingTenant?.bedId
+        ? await tx.select().from(schema.beds).where(
+            and(
+              eq(schema.beds.id, existingTenant.bedId),
+              eq(schema.beds.organizationId, user.organizationId),
+              eq(schema.beds.propertyId, existingTenant.propertyId)
+            )
+          ).limit(1)
+        : [];
+      const [existingInvoice] = Number.isSafeInteger(invoiceId) && invoiceId > 0
+        ? await tx.select().from(schema.invoices).where(
+            and(
+              eq(schema.invoices.id, invoiceId),
+              eq(schema.invoices.organizationId, user.organizationId),
+              eq(schema.invoices.tenantId, tenantId)
+            )
+          ).limit(1)
+        : [];
+      if (!existingTenant || !existingBed) {
+        throw new AdmissionHttpError(409, 'The original admission result could not be fully recovered. Contact support before retrying.');
+      }
+      return {
+        tenant: existingTenant,
+        bed: existingBed,
+        invoice: existingInvoice ?? null,
+        payment: null,
+        idempotentReplay: true,
+        enableWhatsapp,
+        isBookMigration,
+      };
+    }
+  }
+
+  const [property] = await tx
+    .select({
+      id: schema.properties.id,
+      recordStatus: schema.properties.recordStatus,
+      deletedAt: schema.properties.deletedAt,
+      billingDay: schema.properties.billingDay,
+      billingMode: schema.properties.billingMode,
+      automationEnabled: schema.properties.automationEnabled,
+      logbookActivatedAt: schema.properties.logbookActivatedAt,
+      logbookActivatedByUserId: schema.properties.logbookActivatedByUserId,
+    })
+    .from(schema.properties)
+    .where(
+      and(
+        eq(schema.properties.id, data.propertyId),
+        eq(schema.properties.organizationId, user.organizationId),
+        isNull(schema.properties.deletedAt)
+      )
+    )
+    .for('update')
+    .limit(1);
+  if (!property) throw new AdmissionHttpError(404, 'Property not found.');
+  if (!isActiveHostelProperty(property)) {
+    throw new AdmissionHttpError(409, 'Archived or closed hostels cannot admit live residents.');
+  }
+
+  if (isSubscriptionsEnabled()) {
+    const [tenantCountRow] = await tx
+      .select({ total: count() })
+      .from(schema.tenants)
+      .where(
+        and(
+          eq(schema.tenants.organizationId, user.organizationId),
+          eq(schema.tenants.recordSource, 'LIVE'),
+          inArray(schema.tenants.status, ['ACTIVE', 'NOTICE']),
+          isNull(schema.tenants.deletedAt)
+        )
+      );
+    const studentFeature = checkPlanFeatureAccess({
+      feature: 'students',
+      planTier: lockedOrganization.planTier,
+      subscription: lockedOrganization,
+    });
+    if (!studentFeature.allowed) {
+      throw new AdmissionHttpError(
+        studentFeature.subscriptionBlocked ? 402 : 403,
+        studentFeature.message || 'Student management is not included in your plan.'
+      );
+    }
+    const tenantLimit = checkPlanTenantLimit({
+      planTier: lockedOrganization.planTier,
+      currentTenants: tenantCountRow?.total ?? 0,
+      tenantsToAdd: 1,
+      subscription: lockedOrganization,
+    });
+    if (!tenantLimit.allowed) {
+      throw new AdmissionHttpError(
+        tenantLimit.subscriptionBlocked ? 402 : 403,
+        tenantLimit.message || 'Resident limit reached.'
+      );
+    }
+  }
+
+  if (idDocumentFileId !== null) {
+    const [file] = await tx
+      .select()
+      .from(schema.uploadedFiles)
+      .where(eq(schema.uploadedFiles.id, idDocumentFileId))
+      .for('update')
+      .limit(1);
+    if (
+      !file ||
+      file.organizationId !== user.organizationId ||
+      file.ownerUserId !== user.id ||
+      !file.isPrivate ||
+      file.status !== 'READY' ||
+      file.tenantId !== null
+    ) {
+      throw new AdmissionHttpError(403, 'Only your own ready unassigned ID document can be linked to a tenant.');
+    }
+  }
+
+  if (data.idempotencyKey) {
+    const [dupPay] = await tx
+      .select({ id: schema.payments.id })
+      .from(schema.payments)
+      .where(
+        and(
+          eq(schema.payments.organizationId, user.organizationId),
+          eq(schema.payments.idempotencyKey, data.idempotencyKey)
+        )
+      )
+      .limit(1);
+    if (dupPay) {
+      throw new AdmissionHttpError(409, 'Duplicate submission detected. Admission payment already recorded.');
+    }
+  }
+
+  const [bed] = await tx
+    .select()
+    .from(schema.beds)
+    .where(
+      and(
+        eq(schema.beds.id, data.bedId),
+        eq(schema.beds.propertyId, data.propertyId),
+        eq(schema.beds.organizationId, user.organizationId)
+      )
+    )
+    .for('update')
+    .limit(1);
+
+  if (!bed) {
+    throw new AdmissionHttpError(404, 'Selected bed not found in this property');
+  }
+  const [bedRoom] = await tx
+    .select({
+      id: schema.rooms.id,
+      roomCategory: schema.rooms.roomCategory,
+      roomNumber: schema.rooms.roomNumber,
+    })
+    .from(schema.rooms)
+    .where(and(eq(schema.rooms.id, bed.roomId), eq(schema.rooms.organizationId, user.organizationId)))
+    .limit(1);
+  if (bedRoom?.roomCategory === 'MANAGEMENT') {
+    throw new AdmissionHttpError(
+      400,
+      `Room ${bedRoom.roomNumber} is a non-billable Management room and cannot be assigned to students.`
+    );
+  }
+  if (bed.status === 'OCCUPIED' || bed.status === 'MAINTENANCE') {
+    throw new AdmissionHttpError(
+      409,
+      `${formatBedLabel(bed.bedLabel)} is currently ${bed.status} and cannot be assigned.`,
+      'BED_UNAVAILABLE',
+      { entityType: 'BED', id: bed.id, label: bed.bedLabel, viewUrl: `/dashboard/properties?propertyId=${data.propertyId}` }
+    );
+  }
+
+  if (cleanPhone.length >= 10 && typeof (tx as { execute?: unknown }).execute === 'function') {
+    await acquireAdvisoryLockIfSupported(tx, `tenant-phone:${data.propertyId}`, cleanPhone);
+    const dupPhoneRows = await tx
+      .select({ id: schema.tenants.id, name: schema.tenants.name, status: schema.tenants.status, phone: schema.tenants.phone })
+      .from(schema.tenants)
+      .where(
+        and(
+          eq(schema.tenants.propertyId, data.propertyId),
+          eq(schema.tenants.organizationId, user.organizationId),
+          isNull(schema.tenants.deletedAt),
+          inArray(schema.tenants.status, ['ACTIVE', 'NOTICE'])
+        )
+      );
+    const dupPhoneTenant = dupPhoneRows.find((t) => normalizePhone10(t.phone) === cleanPhone);
+    if (dupPhoneTenant) {
+      throw new AdmissionHttpError(
+        409,
+        `An existing student (${dupPhoneTenant.name}) with this mobile number was found in this hostel. Review the existing record before creating another.`,
+        'DUPLICATE_STUDENT_PHONE',
+        {
+          entityType: 'TENANT',
+          id: dupPhoneTenant.id,
+          label: `${dupPhoneTenant.name} (${cleanPhone})`,
+          viewUrl: `/dashboard/tenants/${dupPhoneTenant.id}`,
+          editUrl: `/dashboard/tenants/${dupPhoneTenant.id}`,
+          status: dupPhoneTenant.status,
+        }
+      );
+    }
+  }
+
+  const now = new Date();
+  const [tenant] = await tx
+    .insert(schema.tenants)
+    .values({
+      organizationId: user.organizationId,
+      propertyId: data.propertyId,
+      bedId: bed.id,
+      userId: null,
+      name: data.name,
+      phone: cleanPhone,
+      email: emailLower,
+      idType: data.idType || 'Aadhaar',
+      idNumberMasked: data.idNumberMasked || '',
+      idDocumentUrl: data.idDocumentUrl || null,
+      occupation: data.occupation || 'Resident',
+      companyOrCollege: data.companyOrCollege || '',
+      permanentAddress: data.permanentAddress || '',
+      emergencyContactName: data.emergencyContactName || '',
+      emergencyContactPhone: emergencyPhone,
+      joinDate: resolvedJoinDate,
+      status: 'ACTIVE',
+      monthlyRent: data.monthlyRent,
+      securityDeposit: data.securityDeposit,
+      depositStatus: 'HELD',
+      idempotencyKey: data.idempotencyKey,
+      whatsappNotificationConsent: enableWhatsapp,
+      whatsappNotificationConsentAt: enableWhatsapp ? now : null,
+      whatsappNotificationOptOutAt: null,
+    })
+    .returning();
+
+  if (idDocumentFileId !== null) {
+    const [associatedFile] = await tx
+      .update(schema.uploadedFiles)
+      .set({ tenantId: tenant.id })
+      .where(
+        and(
+          eq(schema.uploadedFiles.id, idDocumentFileId),
+          eq(schema.uploadedFiles.organizationId, tenant.organizationId),
+          eq(schema.uploadedFiles.ownerUserId, user.id),
+          eq(schema.uploadedFiles.isPrivate, true),
+          eq(schema.uploadedFiles.status, 'READY'),
+          isNull(schema.uploadedFiles.tenantId)
+        )
+      )
+      .returning({ id: schema.uploadedFiles.id });
+    if (!associatedFile) {
+      throw new AdmissionHttpError(409, 'ID document association changed while creating the tenant.');
+    }
+  }
+
+  await tx
+    .update(schema.beds)
+    .set({ status: 'OCCUPIED', updatedAt: new Date() })
+    .where(eq(schema.beds.id, bed.id));
+
+  const [org] = await tx
+    .select()
+    .from(schema.organizations)
+    .where(eq(schema.organizations.id, user.organizationId))
+    .limit(1);
+
+  const admissionInv = calculateAdmissionInvoice({
+    monthlyRent: data.monthlyRent,
+    joinDate: resolvedJoinDate,
+    gstRatePct: org?.gstRatePct ?? 0,
+    dueDaysAfterInvoice: org?.dueDaysAfterInvoice ?? 5,
+    asOfDate: todayStr,
+  });
+
+  let createdInvoice: typeof schema.invoices.$inferSelect | null = null;
+  let createdPayment: typeof schema.payments.$inferSelect | null = null;
+
+  if (hasUnifiedBilling) {
+    const curParsed = parseYearMonth(currentYm)!;
+    const defaultDueDay = Math.min(28, Math.max(1, (property.billingDay || 1) + (org?.dueDaysAfterInvoice ?? 4)));
+
+    for (const arrear of pastDuesList) {
+      const parsedYm = parseYearMonth(arrear.periodMonth);
+      if (!parsedYm) continue;
+      const daysInPastMonth = new Date(Date.UTC(parsedYm.year, parsedYm.month, 0)).getUTCDate();
+      const periodStart = `${arrear.periodMonth}-01`;
+      const periodEnd = `${arrear.periodMonth}-${String(daysInPastMonth).padStart(2, '0')}`;
+      const dueDate = getMonthDueDateYmd(parsedYm.year, parsedYm.month, defaultDueDay);
+      const invNum = await allocateNextFyInvoiceNumber(
+        user.organizationId,
+        parsedYm.year,
+        parsedYm.month,
+        tx
+      );
+      const [pastInv] = await tx
+        .insert(schema.invoices)
+        .values({
+          organizationId: user.organizationId,
+          propertyId: data.propertyId,
+          tenantId: tenant.id,
+          invoiceNumber: invNum,
+          periodMonth: parsedYm.month,
+          periodYear: parsedYm.year,
+          periodStart,
+          periodEnd,
+          items: [
+            {
+              label: arrear.note?.trim()
+                ? `Past rent due (${arrear.note.trim()})`
+                : 'Past rent due (migrated from register)',
+              type: 'RENT',
+              amount: arrear.dueAmount,
+            },
+          ],
+          amount: arrear.dueAmount,
+          originalRentAmount: arrear.originalRentAmount ?? data.monthlyRent,
+          paidAmount: 0,
+          source: 'HISTORICAL_ARREAR',
+          isHistoricalImport: true,
+          dueDate,
+          status: 'OVERDUE',
+          isProRata: false,
+          notes: arrear.note?.trim() || 'Past due balance imported during onboarding.',
+        })
+        .returning();
+      if (!createdInvoice) createdInvoice = pastInv;
+    }
+
+    if (data.currentMonthBilling) {
+      const daysInCurMonth = new Date(Date.UTC(curParsed.year, curParsed.month, 0)).getUTCDate();
+      const curStart = `${currentYm}-01`;
+      const curEnd = `${currentYm}-${String(daysInCurMonth).padStart(2, '0')}`;
+      const curDueDate =
+        data.currentMonthBilling.dueDate ||
+        getMonthDueDateYmd(curParsed.year, curParsed.month, defaultDueDay);
+      const curInvNum = await allocateNextFyInvoiceNumber(
+        user.organizationId,
+        curParsed.year,
+        curParsed.month,
+        tx
+      );
+
+      if (
+        data.currentMonthBilling.status === 'UNPAID' ||
+        data.currentMonthBilling.status === 'PARTIAL'
+      ) {
+        const isPartial = data.currentMonthBilling.status === 'PARTIAL';
+        const dueAmt = Math.max(
+          1,
+          data.currentMonthBilling.dueAmount ?? data.monthlyRent
+        );
+        const [curInv] = await tx
+          .insert(schema.invoices)
+          .values({
+            organizationId: user.organizationId,
+            propertyId: data.propertyId,
+            tenantId: tenant.id,
+            invoiceNumber: curInvNum,
+            periodMonth: curParsed.month,
+            periodYear: curParsed.year,
+            periodStart: curStart,
+            periodEnd: curEnd,
+            items: [
+              {
+                label: isPartial
+                  ? 'Current month remaining balance'
+                  : 'Monthly Bed Rent',
+                type: 'RENT',
+                amount: dueAmt,
+              },
+            ],
+            amount: dueAmt,
+            originalRentAmount: isPartial ? data.monthlyRent : null,
+            paidAmount: 0,
+            source: 'NORMAL',
+            isHistoricalImport: false,
+            dueDate: curDueDate,
+            status: todayStr > curDueDate ? 'OVERDUE' : 'PENDING',
+            isProRata: false,
+            notes: isPartial
+              ? `Remaining unpaid of ₹${data.monthlyRent.toLocaleString('en-IN')} monthly rent.`
+              : null,
+          })
+          .returning();
+        createdInvoice = curInv;
+      } else {
+        const [markerInv] = await tx
+          .insert(schema.invoices)
+          .values({
+            organizationId: user.organizationId,
+            propertyId: data.propertyId,
+            tenantId: tenant.id,
+            invoiceNumber: curInvNum,
+            periodMonth: curParsed.month,
+            periodYear: curParsed.year,
+            periodStart: curStart,
+            periodEnd: curEnd,
+            items: [
+              {
+                label:
+                  data.currentMonthBilling.status === 'PAID'
+                    ? 'Current month paid before app migration'
+                    : 'Monthly billing starts next month',
+                type: 'RENT',
+                amount: 0,
+              },
+            ],
+            amount: 0,
+            originalRentAmount:
+              data.currentMonthBilling.status === 'PAID' ? data.monthlyRent : null,
+            paidAmount: 0,
+            source: 'NORMAL',
+            isHistoricalImport: true,
+            dueDate: curDueDate,
+            status: 'PAID',
+            isProRata: false,
+            notes:
+              data.currentMonthBilling.status === 'PAID'
+                ? 'Settled before onboarding; auto-billing starts next month.'
+                : 'Current month skipped; auto-billing starts next month.',
+          })
+          .returning();
+        if (!createdInvoice) createdInvoice = markerInv;
+      }
+    }
+  } else if (isBookMigration && data.bookBillingOption) {
+    const periodYear = Number(todayStr.slice(0, 4));
+    const periodMonth = Number(todayStr.slice(5, 7));
+    const daysInMonth = new Date(Date.UTC(periodYear, periodMonth, 0)).getUTCDate();
+    const ymPrefix = todayStr.slice(0, 7);
+    const periodStart = `${ymPrefix}-01`;
+    const periodEnd = `${ymPrefix}-${String(daysInMonth).padStart(2, '0')}`;
+    const invNum = await allocateNextFyInvoiceNumber(
+      user.organizationId,
+      periodYear,
+      periodMonth,
+      tx
+    );
+
+    if (data.bookBillingOption === 'PAID_THIS_MONTH') {
+      const settledAmt =
+        data.paidAmountThisMonth && data.paidAmountThisMonth > 0
+          ? data.paidAmountThisMonth
+          : data.monthlyRent;
+      const [inv] = await tx
+        .insert(schema.invoices)
+        .values({
+          organizationId: user.organizationId,
+          propertyId: data.propertyId,
+          tenantId: tenant.id,
+          invoiceNumber: invNum,
+          periodMonth,
+          periodYear,
+          periodStart,
+          periodEnd,
+          items: [
+            {
+              label: 'Current month rent (migrated from book — Paid)',
+              type: 'RENT',
+              amount: settledAmt,
+            },
+          ],
+          amount: settledAmt,
+          paidAmount: settledAmt,
+          source: 'OPENING_BALANCE',
+          dueDate: todayStr,
+          status: 'PAID',
+          isProRata: false,
+          notes: 'Book migration: marked paid for current month.',
+        })
+        .returning();
+      createdInvoice = inv;
+
+      const [pmt] = await tx
+        .insert(schema.payments)
+        .values({
+          organizationId: user.organizationId,
+          invoiceId: inv.id,
+          tenantId: tenant.id,
+          amount: settledAmt,
+          source: 'HISTORICAL_IMPORT',
+          method: 'CASH',
+          reference: `BOOK-${inv.invoiceNumber}`,
+          approvalStatus: 'APPROVED',
+          paidAt: todayStr,
+          recordedByUserId: user.id,
+          notes: 'Book migration payment imported on admission.',
+        })
+        .returning();
+      createdPayment = pmt ?? null;
+    } else if (data.bookBillingOption === 'DUE_THIS_MONTH') {
+      const pendingAmt = Math.max(1, data.pendingAmountThisMonth ?? data.monthlyRent);
+      const [inv] = await tx
+        .insert(schema.invoices)
+        .values({
+          organizationId: user.organizationId,
+          propertyId: data.propertyId,
+          tenantId: tenant.id,
+          invoiceNumber: invNum,
+          periodMonth,
+          periodYear,
+          periodStart,
+          periodEnd,
+          items: [
+            {
+              label: 'Pending rent due from hostel book (current month)',
+              type: 'RENT',
+              amount: pendingAmt,
+            },
+          ],
+          amount: pendingAmt,
+          paidAmount: 0,
+          source: 'OPENING_BALANCE',
+          dueDate: todayStr,
+          status: 'UNPAID',
+          isProRata: false,
+          notes: 'Book migration: pending current-month balance from physical register.',
+        })
+        .returning();
+      createdInvoice = inv;
+    } else {
+      const [inv] = await tx
+        .insert(schema.invoices)
+        .values({
+          organizationId: user.organizationId,
+          propertyId: data.propertyId,
+          tenantId: tenant.id,
+          invoiceNumber: invNum,
+          periodMonth,
+          periodYear,
+          periodStart,
+          periodEnd,
+          items: [
+            {
+              label: 'Book migration — monthly billing starts next month',
+              type: 'RENT',
+              amount: 0,
+            },
+          ],
+          amount: 0,
+          paidAmount: 0,
+          source: 'OPENING_BALANCE',
+          dueDate: todayStr,
+          status: 'PAID',
+          isProRata: false,
+          notes: 'Book migration: current month skipped; billing starts next month.',
+        })
+        .returning();
+      createdInvoice = inv;
+    }
+  } else if (data.generateJoiningInvoice !== false && admissionInv.amount > 0) {
+    const invNum = await allocateNextFyInvoiceNumber(
+      user.organizationId,
+      admissionInv.periodYear,
+      admissionInv.periodMonth,
+      tx
+    );
+
+    const [inv] = await tx
+      .insert(schema.invoices)
+      .values({
+        organizationId: user.organizationId,
+        propertyId: data.propertyId,
+        tenantId: tenant.id,
+        invoiceNumber: invNum,
+        periodMonth: admissionInv.periodMonth,
+        periodYear: admissionInv.periodYear,
+        periodStart: admissionInv.periodStart,
+        periodEnd: admissionInv.periodEnd,
+        items: admissionInv.items,
+        amount: admissionInv.amount,
+        paidAmount: 0,
+        dueDate: admissionInv.dueDate,
+        status: admissionInv.status,
+        isProRata: admissionInv.isProRata,
+      })
+      .returning();
+    createdInvoice = inv;
+  }
+
+  if (data.enquiryId) {
+    await tx
+      .update(schema.enquiries)
+      .set({ status: 'CONVERTED_TO_STUDENT', updatedAt: new Date() })
+      .where(
+        and(
+          eq(schema.enquiries.id, data.enquiryId),
+          eq(schema.enquiries.organizationId, user.organizationId)
+        )
+      );
+  }
+
+  await auditWriter(tx, {
+    organizationId: user.organizationId,
+    propertyId: tenant.propertyId,
+    actorUserId: user.id,
+    actorName: user.name,
+    actorRole: user.role,
+    action: 'TENANT_ONBOARDED',
+    module: 'STUDENT',
+    eventCategory: 'CREATE',
+    entityType: 'TENANT',
+    entityId: tenant.id,
+    idempotencyKey: `tenant-onboarded:${tenant.id}`,
+    metadata: {
+      propertyId: tenant.propertyId,
+      bedId: bed.id,
+      bedLabel: bed.bedLabel,
+      enquiryId: data.enquiryId ?? null,
+      invoiceId: createdInvoice?.id ?? null,
+      invoiceStatus: createdInvoice?.status ?? null,
+      initialPaidAmount: createdPayment?.amount ?? 0,
+      ...(isBookMigration || hasUnifiedBilling
+        ? {
+            admissionType: data.admissionType,
+            joiningMonth: resolvedJoinMonth,
+            pastDuesCount: pastDuesList.length,
+            pastDuesTotal: pastDuesList.reduce((s, item) => s + item.dueAmount, 0),
+            ...(data.currentMonthBilling ? { currentMonthBillingStatus: data.currentMonthBilling.status } : {}),
+            ...(data.bookBillingOption ? { bookBillingOption: data.bookBillingOption } : {}),
+          }
+        : {}),
+      idempotencyKey: data.idempotencyKey,
+    },
+  });
+
+  return {
+    tenant,
+    bed,
+    invoice: createdInvoice,
+    payment: createdPayment,
+    idempotentReplay: false,
+    enableWhatsapp,
+    isBookMigration,
+  };
+}
+
 export function createAdmitTenantHandler(deps: HistoricalStayHandlersDeps = {}) {
   const database = deps.database ?? db;
   const auditWriter = deps.auditWriter ?? recordAuditTx;
@@ -525,704 +1248,17 @@ export function createAdmitTenantHandler(deps: HistoricalStayHandlersDeps = {}) 
       return res.status(403).json({ error: 'Access denied to this property' });
     }
 
-    const cleanPhone = data.phone.replace(/\D/g, '').slice(-10);
-    const emergencyPhone = data.emergencyContactPhone
-      ? data.emergencyContactPhone.replace(/\D/g, '').slice(-10)
-      : '';
-    const emailLower = data.email ? data.email.trim().toLowerCase() : null;
-    const todayStr = getIstTodayYmd();
-    const currentYm = todayStr.slice(0, 7);
-    const resolvedJoinMonth = data.joiningMonth ?? data.joinDate?.slice(0, 7) ?? currentYm;
-    const resolvedJoinDate = data.joinDate ?? `${resolvedJoinMonth}-01`;
-    const pastDuesList = [...(data.pastDues ?? [])].sort((a, b) =>
-      a.periodMonth.localeCompare(b.periodMonth)
+    const result = await database.transaction((tx) =>
+      admitTenantTx({
+        tx,
+        actor: user,
+        data,
+        auditWriter,
+      })
     );
-    if (pastDuesList.some((entry) => entry.periodMonth >= currentYm)) {
-      return res.status(400).json({
-        error: 'Past due entries must be for months strictly before the current month.',
-      });
-    }
-    if (resolvedJoinMonth === currentYm && pastDuesList.length > 0) {
-      return res.status(400).json({
-        error: 'Residents joining in the current month cannot have past-month dues.',
-      });
-    }
 
-    const isBookMigration =
-      data.admissionType === 'BOOK_MIGRATION' ||
-      pastDuesList.length > 0 ||
-      resolvedJoinMonth < currentYm;
-    const hasUnifiedBilling = Boolean(data.currentMonthBilling) || pastDuesList.length > 0;
-    const enableWhatsapp =
-      hasUnifiedBilling || isBookMigration
-        ? !pastDuesList.length &&
-          resolvedJoinMonth >= currentYm &&
-          data.currentMonthBilling?.status !== 'PAID' &&
-          data.currentMonthBilling?.status !== 'START_NEXT_MONTH' &&
-          data.bookBillingOption !== 'DUE_THIS_MONTH' &&
-          data.sendWhatsappWelcome === true
-        : data.sendWhatsappWelcome !== false;
-    const idDocumentFileId = data.idDocumentUrl ? parseUploadedFileId(data.idDocumentUrl) : null;
-    if (data.idDocumentUrl && idDocumentFileId === null) {
-      return res.status(400).json({ error: 'ID documents must be uploaded before they can be assigned' });
-    }
-
-    const result = await database.transaction(async (tx) => {
-      // Serialize admission requests within an organization so the idempotency key,
-      // tenant, invoice, and audit record are committed as one logical operation.
-      const [lockedOrganization] = await tx
-        .select()
-        .from(schema.organizations)
-        .where(eq(schema.organizations.id, user.organizationId))
-        .for('update')
-        .limit(1);
-      if (!lockedOrganization) throw new AdmissionHttpError(404, 'Organization not found.');
-
-      const [priorAdmission] = await tx
-        .select({ entityId: schema.auditLogs.entityId, metadata: schema.auditLogs.metadata })
-        .from(schema.auditLogs)
-        .where(
-          and(
-            eq(schema.auditLogs.organizationId, user.organizationId),
-            eq(schema.auditLogs.action, 'TENANT_ONBOARDED'),
-            eq(schema.auditLogs.entityType, 'TENANT'),
-            sql`${schema.auditLogs.metadata}->>'idempotencyKey' = ${data.idempotencyKey}`
-          )
-        )
-        .limit(1);
-      if (priorAdmission) {
-        const tenantId = Number(priorAdmission.entityId);
-        const invoiceId = Number(priorAdmission.metadata.invoiceId);
-        const [existingTenant] = await tx
-          .select()
-          .from(schema.tenants)
-          .where(and(eq(schema.tenants.id, tenantId), eq(schema.tenants.organizationId, user.organizationId)))
-          .limit(1);
-        const [existingBed] = existingTenant?.bedId
-          ? await tx.select().from(schema.beds).where(
-              and(
-                eq(schema.beds.id, existingTenant.bedId),
-                eq(schema.beds.organizationId, user.organizationId),
-                eq(schema.beds.propertyId, existingTenant.propertyId)
-              )
-            ).limit(1)
-          : [];
-        const [existingInvoice] = Number.isSafeInteger(invoiceId) && invoiceId > 0
-          ? await tx.select().from(schema.invoices).where(
-              and(
-                eq(schema.invoices.id, invoiceId),
-                eq(schema.invoices.organizationId, user.organizationId),
-                eq(schema.invoices.tenantId, tenantId)
-              )
-            ).limit(1)
-          : [];
-        if (!existingTenant || !existingBed) {
-          throw new AdmissionHttpError(409, 'The original admission result could not be fully recovered. Contact support before retrying.');
-        }
-        return { tenant: existingTenant, bed: existingBed, invoice: existingInvoice ?? null, payment: null, idempotentReplay: true };
-      }
-
-      const [property] = await tx
-        .select({
-          id: schema.properties.id,
-          recordStatus: schema.properties.recordStatus,
-          deletedAt: schema.properties.deletedAt,
-          billingDay: schema.properties.billingDay,
-          billingMode: schema.properties.billingMode,
-          automationEnabled: schema.properties.automationEnabled,
-          logbookActivatedAt: schema.properties.logbookActivatedAt,
-          logbookActivatedByUserId: schema.properties.logbookActivatedByUserId,
-        })
-        .from(schema.properties)
-        .where(
-          and(
-            eq(schema.properties.id, data.propertyId),
-            eq(schema.properties.organizationId, user.organizationId),
-            isNull(schema.properties.deletedAt)
-          )
-        )
-        .for('update')
-        .limit(1);
-      if (!property) throw new AdmissionHttpError(404, 'Property not found.');
-      if (!isActiveHostelProperty(property)) {
-        throw new AdmissionHttpError(409, 'Archived or closed hostels cannot admit live residents.');
-      }
-
-      if (isSubscriptionsEnabled()) {
-        const [tenantCountRow] = await tx
-          .select({ total: count() })
-          .from(schema.tenants)
-          .where(
-            and(
-              eq(schema.tenants.organizationId, user.organizationId),
-              eq(schema.tenants.recordSource, 'LIVE'),
-              inArray(schema.tenants.status, ['ACTIVE', 'NOTICE']),
-              isNull(schema.tenants.deletedAt)
-            )
-          );
-        const studentFeature = checkPlanFeatureAccess({
-          feature: 'students',
-          planTier: lockedOrganization.planTier,
-          subscription: lockedOrganization,
-        });
-        if (!studentFeature.allowed) {
-          throw new AdmissionHttpError(
-            studentFeature.subscriptionBlocked ? 402 : 403,
-            studentFeature.message || 'Student management is not included in your plan.'
-          );
-        }
-        const tenantLimit = checkPlanTenantLimit({
-          planTier: lockedOrganization.planTier,
-          currentTenants: tenantCountRow?.total ?? 0,
-          tenantsToAdd: 1,
-          subscription: lockedOrganization,
-        });
-        if (!tenantLimit.allowed) {
-          throw new AdmissionHttpError(
-            tenantLimit.subscriptionBlocked ? 402 : 403,
-            tenantLimit.message || 'Resident limit reached.'
-          );
-        }
-      }
-
-      if (idDocumentFileId !== null) {
-        const [file] = await tx
-          .select()
-          .from(schema.uploadedFiles)
-          .where(eq(schema.uploadedFiles.id, idDocumentFileId))
-          .for('update')
-          .limit(1);
-        if (
-          !file ||
-          file.organizationId !== user.organizationId ||
-          file.ownerUserId !== user.id ||
-          !file.isPrivate ||
-          file.status !== 'READY' ||
-          file.tenantId !== null
-        ) {
-          throw new AdmissionHttpError(403, 'Only your own ready unassigned ID document can be linked to a tenant.');
-        }
-      }
-
-      if (data.idempotencyKey) {
-        const [dupPay] = await tx
-          .select({ id: schema.payments.id })
-          .from(schema.payments)
-          .where(
-            and(
-              eq(schema.payments.organizationId, user.organizationId),
-              eq(schema.payments.idempotencyKey, data.idempotencyKey)
-            )
-          )
-          .limit(1);
-        if (dupPay) {
-          throw new AdmissionHttpError(409, 'Duplicate submission detected. Admission payment already recorded.');
-        }
-      }
-
-      const [bed] = await tx
-        .select()
-        .from(schema.beds)
-        .where(
-          and(
-            eq(schema.beds.id, data.bedId),
-            eq(schema.beds.propertyId, data.propertyId),
-            eq(schema.beds.organizationId, user.organizationId)
-          )
-        )
-        .for('update')
-        .limit(1);
-
-      if (!bed) {
-        throw new AdmissionHttpError(404, 'Selected bed not found in this property');
-      }
-      const [bedRoom] = await tx
-        .select({
-          id: schema.rooms.id,
-          roomCategory: schema.rooms.roomCategory,
-          roomNumber: schema.rooms.roomNumber,
-        })
-        .from(schema.rooms)
-        .where(and(eq(schema.rooms.id, bed.roomId), eq(schema.rooms.organizationId, user.organizationId)))
-        .limit(1);
-      if (bedRoom?.roomCategory === 'MANAGEMENT') {
-        throw new AdmissionHttpError(
-          400,
-          `Room ${bedRoom.roomNumber} is a non-billable Management room and cannot be assigned to students.`
-        );
-      }
-      if (bed.status === 'OCCUPIED' || bed.status === 'MAINTENANCE') {
-        throw new AdmissionHttpError(
-          409,
-          `${formatBedLabel(bed.bedLabel)} is currently ${bed.status} and cannot be assigned.`,
-          'BED_UNAVAILABLE',
-          { entityType: 'BED', id: bed.id, label: bed.bedLabel, viewUrl: `/dashboard/properties?propertyId=${data.propertyId}` }
-        );
-      }
-
-      if (cleanPhone.length >= 10 && typeof (tx as { execute?: unknown }).execute === 'function') {
-        await acquireAdvisoryLockIfSupported(tx, `tenant-phone:${data.propertyId}`, cleanPhone);
-        const dupPhoneRows = await tx
-          .select({ id: schema.tenants.id, name: schema.tenants.name, status: schema.tenants.status, phone: schema.tenants.phone })
-          .from(schema.tenants)
-          .where(
-            and(
-              eq(schema.tenants.propertyId, data.propertyId),
-              eq(schema.tenants.organizationId, user.organizationId),
-              isNull(schema.tenants.deletedAt),
-              inArray(schema.tenants.status, ['ACTIVE', 'NOTICE'])
-            )
-          );
-        const dupPhoneTenant = dupPhoneRows.find((t) => normalizePhone10(t.phone) === cleanPhone);
-        if (dupPhoneTenant) {
-          throw new AdmissionHttpError(
-            409,
-            `An existing student (${dupPhoneTenant.name}) with this mobile number was found in this hostel. Review the existing record before creating another.`,
-            'DUPLICATE_STUDENT_PHONE',
-            {
-              entityType: 'TENANT',
-              id: dupPhoneTenant.id,
-              label: `${dupPhoneTenant.name} (${cleanPhone})`,
-              viewUrl: `/dashboard/tenants/${dupPhoneTenant.id}`,
-              editUrl: `/dashboard/tenants/${dupPhoneTenant.id}`,
-              status: dupPhoneTenant.status,
-            }
-          );
-        }
-      }
-
-      const now = new Date();
-      const [tenant] = await tx
-        .insert(schema.tenants)
-        .values({
-          organizationId: user.organizationId,
-          propertyId: data.propertyId,
-          bedId: bed.id,
-          userId: null,
-          name: data.name,
-          phone: cleanPhone,
-          email: emailLower,
-          idType: data.idType || 'Aadhaar',
-          idNumberMasked: data.idNumberMasked || '',
-          idDocumentUrl: data.idDocumentUrl || null,
-          occupation: data.occupation || 'Resident',
-          companyOrCollege: data.companyOrCollege || '',
-          permanentAddress: data.permanentAddress || '',
-          emergencyContactName: data.emergencyContactName || '',
-          emergencyContactPhone: emergencyPhone,
-          joinDate: resolvedJoinDate,
-          status: 'ACTIVE',
-          monthlyRent: data.monthlyRent,
-          securityDeposit: data.securityDeposit,
-          depositStatus: 'HELD',
-          idempotencyKey: data.idempotencyKey,
-          whatsappNotificationConsent: enableWhatsapp,
-          whatsappNotificationConsentAt: enableWhatsapp ? now : null,
-          whatsappNotificationOptOutAt: null,
-        })
-        .returning();
-
-      if (idDocumentFileId !== null) {
-        const [associatedFile] = await tx
-          .update(schema.uploadedFiles)
-          .set({ tenantId: tenant.id })
-          .where(
-            and(
-              eq(schema.uploadedFiles.id, idDocumentFileId),
-              eq(schema.uploadedFiles.organizationId, tenant.organizationId),
-              eq(schema.uploadedFiles.ownerUserId, user.id),
-              eq(schema.uploadedFiles.isPrivate, true),
-              eq(schema.uploadedFiles.status, 'READY'),
-              isNull(schema.uploadedFiles.tenantId)
-            )
-          )
-          .returning({ id: schema.uploadedFiles.id });
-        if (!associatedFile) {
-          throw new AdmissionHttpError(409, 'ID document association changed while creating the tenant.');
-        }
-      }
-
-      await tx
-        .update(schema.beds)
-        .set({ status: 'OCCUPIED', updatedAt: new Date() })
-        .where(eq(schema.beds.id, bed.id));
-
-      // Generate admission invoice only when explicitly enabled (default true) and amount > 0
-      const [org] = await tx
-        .select()
-        .from(schema.organizations)
-        .where(eq(schema.organizations.id, user.organizationId))
-        .limit(1);
-
-      const admissionInv = calculateAdmissionInvoice({
-        monthlyRent: data.monthlyRent,
-        joinDate: resolvedJoinDate,
-        gstRatePct: org?.gstRatePct ?? 0,
-        dueDaysAfterInvoice: org?.dueDaysAfterInvoice ?? 5,
-        asOfDate: todayStr,
-      });
-
-      let createdInvoice: typeof schema.invoices.$inferSelect | null = null;
-      let createdPayment: typeof schema.payments.$inferSelect | null = null;
-
-      if (hasUnifiedBilling) {
-        const curParsed = parseYearMonth(currentYm)!;
-        const defaultDueDay = Math.min(28, Math.max(1, (property.billingDay || 1) + (org?.dueDaysAfterInvoice ?? 4)));
-
-        for (const arrear of pastDuesList) {
-          const parsedYm = parseYearMonth(arrear.periodMonth);
-          if (!parsedYm) continue;
-          const daysInPastMonth = new Date(Date.UTC(parsedYm.year, parsedYm.month, 0)).getUTCDate();
-          const periodStart = `${arrear.periodMonth}-01`;
-          const periodEnd = `${arrear.periodMonth}-${String(daysInPastMonth).padStart(2, '0')}`;
-          const dueDate = getMonthDueDateYmd(parsedYm.year, parsedYm.month, defaultDueDay);
-          const invNum = await allocateNextFyInvoiceNumber(
-            user.organizationId,
-            parsedYm.year,
-            parsedYm.month,
-            tx
-          );
-          const [pastInv] = await tx
-            .insert(schema.invoices)
-            .values({
-              organizationId: user.organizationId,
-              propertyId: data.propertyId,
-              tenantId: tenant.id,
-              invoiceNumber: invNum,
-              periodMonth: parsedYm.month,
-              periodYear: parsedYm.year,
-              periodStart,
-              periodEnd,
-              items: [
-                {
-                  label: arrear.note?.trim()
-                    ? `Past rent due (${arrear.note.trim()})`
-                    : 'Past rent due (migrated from register)',
-                  type: 'RENT',
-                  amount: arrear.dueAmount,
-                },
-              ],
-              amount: arrear.dueAmount,
-              originalRentAmount: arrear.originalRentAmount ?? data.monthlyRent,
-              paidAmount: 0,
-              source: 'HISTORICAL_ARREAR',
-              isHistoricalImport: true,
-              dueDate,
-              status: 'OVERDUE',
-              isProRata: false,
-              notes: arrear.note?.trim() || 'Past due balance imported during onboarding.',
-            })
-            .returning();
-          if (!createdInvoice) createdInvoice = pastInv;
-        }
-
-        if (data.currentMonthBilling) {
-          const daysInCurMonth = new Date(Date.UTC(curParsed.year, curParsed.month, 0)).getUTCDate();
-          const curStart = `${currentYm}-01`;
-          const curEnd = `${currentYm}-${String(daysInCurMonth).padStart(2, '0')}`;
-          const curDueDate =
-            data.currentMonthBilling.dueDate ||
-            getMonthDueDateYmd(curParsed.year, curParsed.month, defaultDueDay);
-          const curInvNum = await allocateNextFyInvoiceNumber(
-            user.organizationId,
-            curParsed.year,
-            curParsed.month,
-            tx
-          );
-
-          if (
-            data.currentMonthBilling.status === 'UNPAID' ||
-            data.currentMonthBilling.status === 'PARTIAL'
-          ) {
-            const isPartial = data.currentMonthBilling.status === 'PARTIAL';
-            const dueAmt = Math.max(
-              1,
-              data.currentMonthBilling.dueAmount ?? data.monthlyRent
-            );
-            const [curInv] = await tx
-              .insert(schema.invoices)
-              .values({
-                organizationId: user.organizationId,
-                propertyId: data.propertyId,
-                tenantId: tenant.id,
-                invoiceNumber: curInvNum,
-                periodMonth: curParsed.month,
-                periodYear: curParsed.year,
-                periodStart: curStart,
-                periodEnd: curEnd,
-                items: [
-                  {
-                    label: isPartial
-                      ? 'Current month remaining balance'
-                      : 'Monthly Bed Rent',
-                    type: 'RENT',
-                    amount: dueAmt,
-                  },
-                ],
-                amount: dueAmt,
-                originalRentAmount: isPartial ? data.monthlyRent : null,
-                paidAmount: 0,
-                source: 'NORMAL',
-                isHistoricalImport: false,
-                dueDate: curDueDate,
-                status: todayStr > curDueDate ? 'OVERDUE' : 'PENDING',
-                isProRata: false,
-                notes: isPartial
-                  ? `Remaining unpaid of ₹${data.monthlyRent.toLocaleString('en-IN')} monthly rent.`
-                  : null,
-              })
-              .returning();
-            createdInvoice = curInv;
-          } else {
-            // PAID or START_NEXT_MONTH: record a ₹0 settled marker for the current month so
-            // billing cycle skips double-billing this month without fabricating pre-app revenue.
-            const [markerInv] = await tx
-              .insert(schema.invoices)
-              .values({
-                organizationId: user.organizationId,
-                propertyId: data.propertyId,
-                tenantId: tenant.id,
-                invoiceNumber: curInvNum,
-                periodMonth: curParsed.month,
-                periodYear: curParsed.year,
-                periodStart: curStart,
-                periodEnd: curEnd,
-                items: [
-                  {
-                    label:
-                      data.currentMonthBilling.status === 'PAID'
-                        ? 'Current month paid before app migration'
-                        : 'Monthly billing starts next month',
-                    type: 'RENT',
-                    amount: 0,
-                  },
-                ],
-                amount: 0,
-                originalRentAmount:
-                  data.currentMonthBilling.status === 'PAID' ? data.monthlyRent : null,
-                paidAmount: 0,
-                source: 'NORMAL',
-                isHistoricalImport: true,
-                dueDate: curDueDate,
-                status: 'PAID',
-                isProRata: false,
-                notes:
-                  data.currentMonthBilling.status === 'PAID'
-                    ? 'Settled before onboarding; auto-billing starts next month.'
-                    : 'Current month skipped; auto-billing starts next month.',
-              })
-              .returning();
-            if (!createdInvoice) createdInvoice = markerInv;
-          }
-        }
-      } else if (isBookMigration && data.bookBillingOption) {
-        const periodYear = Number(todayStr.slice(0, 4));
-        const periodMonth = Number(todayStr.slice(5, 7));
-        const daysInMonth = new Date(Date.UTC(periodYear, periodMonth, 0)).getUTCDate();
-        const ymPrefix = todayStr.slice(0, 7);
-        const periodStart = `${ymPrefix}-01`;
-        const periodEnd = `${ymPrefix}-${String(daysInMonth).padStart(2, '0')}`;
-        const invNum = await allocateNextFyInvoiceNumber(
-          user.organizationId,
-          periodYear,
-          periodMonth,
-          tx
-        );
-
-        if (data.bookBillingOption === 'PAID_THIS_MONTH') {
-          const settledAmt =
-            data.paidAmountThisMonth && data.paidAmountThisMonth > 0
-              ? data.paidAmountThisMonth
-              : data.monthlyRent;
-          const [inv] = await tx
-            .insert(schema.invoices)
-            .values({
-              organizationId: user.organizationId,
-              propertyId: data.propertyId,
-              tenantId: tenant.id,
-              invoiceNumber: invNum,
-              periodMonth,
-              periodYear,
-              periodStart,
-              periodEnd,
-              items: [
-                {
-                  label: 'Current month rent (migrated from book — Paid)',
-                  type: 'RENT',
-                  amount: settledAmt,
-                },
-              ],
-              amount: settledAmt,
-              paidAmount: settledAmt,
-              source: 'OPENING_BALANCE',
-              dueDate: todayStr,
-              status: 'PAID',
-              isProRata: false,
-              notes: 'Book migration: marked paid for current month.',
-            })
-            .returning();
-          createdInvoice = inv;
-
-          const [pmt] = await tx
-            .insert(schema.payments)
-            .values({
-              organizationId: user.organizationId,
-              invoiceId: inv.id,
-              tenantId: tenant.id,
-              amount: settledAmt,
-              source: 'HISTORICAL_IMPORT',
-              method: 'CASH',
-              reference: `BOOK-${inv.invoiceNumber}`,
-              approvalStatus: 'APPROVED',
-              paidAt: todayStr,
-              recordedByUserId: user.id,
-              notes: 'Book migration payment imported on admission.',
-            })
-            .returning();
-          createdPayment = pmt ?? null;
-        } else if (data.bookBillingOption === 'DUE_THIS_MONTH') {
-          const pendingAmt = Math.max(1, data.pendingAmountThisMonth ?? data.monthlyRent);
-          const [inv] = await tx
-            .insert(schema.invoices)
-            .values({
-              organizationId: user.organizationId,
-              propertyId: data.propertyId,
-              tenantId: tenant.id,
-              invoiceNumber: invNum,
-              periodMonth,
-              periodYear,
-              periodStart,
-              periodEnd,
-              items: [
-                {
-                  label: 'Pending rent due from hostel book (current month)',
-                  type: 'RENT',
-                  amount: pendingAmt,
-                },
-              ],
-              amount: pendingAmt,
-              paidAmount: 0,
-              source: 'OPENING_BALANCE',
-              dueDate: todayStr,
-              status: 'UNPAID',
-              isProRata: false,
-              notes: 'Book migration: pending current-month balance from physical register.',
-            })
-            .returning();
-          createdInvoice = inv;
-        } else {
-          // START_NEXT_MONTH: record a ₹0 settled coverage marker for this month so
-          // getTenantsWithExistingBillingCoverage prevents double-billing the current month,
-          // shows ₹0 due, and starts normal monthly billing from next month.
-          const [inv] = await tx
-            .insert(schema.invoices)
-            .values({
-              organizationId: user.organizationId,
-              propertyId: data.propertyId,
-              tenantId: tenant.id,
-              invoiceNumber: invNum,
-              periodMonth,
-              periodYear,
-              periodStart,
-              periodEnd,
-              items: [
-                {
-                  label: 'Book migration — monthly billing starts next month',
-                  type: 'RENT',
-                  amount: 0,
-                },
-              ],
-              amount: 0,
-              paidAmount: 0,
-              source: 'OPENING_BALANCE',
-              dueDate: todayStr,
-              status: 'PAID',
-              isProRata: false,
-              notes: 'Book migration: current month skipped; billing starts next month.',
-            })
-            .returning();
-          createdInvoice = inv;
-        }
-      } else if (data.generateJoiningInvoice !== false && admissionInv.amount > 0) {
-        const invNum = await allocateNextFyInvoiceNumber(
-          user.organizationId,
-          admissionInv.periodYear,
-          admissionInv.periodMonth,
-          tx
-        );
-
-        const [inv] = await tx
-          .insert(schema.invoices)
-          .values({
-            organizationId: user.organizationId,
-            propertyId: data.propertyId,
-            tenantId: tenant.id,
-            invoiceNumber: invNum,
-            periodMonth: admissionInv.periodMonth,
-            periodYear: admissionInv.periodYear,
-            periodStart: admissionInv.periodStart,
-            periodEnd: admissionInv.periodEnd,
-            items: admissionInv.items,
-            amount: admissionInv.amount,
-            paidAmount: 0,
-            dueDate: admissionInv.dueDate,
-            status: admissionInv.status,
-            isProRata: admissionInv.isProRata,
-          })
-          .returning();
-        createdInvoice = inv;
-      }
-
-      if (data.enquiryId) {
-        await tx
-          .update(schema.enquiries)
-          .set({ status: 'CONVERTED_TO_STUDENT', updatedAt: new Date() })
-          .where(
-            and(
-              eq(schema.enquiries.id, data.enquiryId),
-              eq(schema.enquiries.organizationId, user.organizationId)
-            )
-          );
-      }
-
-      await auditWriter(tx, {
-        organizationId: user.organizationId,
-        propertyId: tenant.propertyId,
-        actorUserId: user.id,
-        actorName: user.name,
-        actorRole: user.role,
-        action: 'TENANT_ONBOARDED',
-        module: 'STUDENT',
-        eventCategory: 'CREATE',
-        entityType: 'TENANT',
-        entityId: tenant.id,
-        idempotencyKey: `tenant-onboarded:${tenant.id}`,
-        metadata: {
-          propertyId: tenant.propertyId,
-          bedId: bed.id,
-          bedLabel: bed.bedLabel,
-          enquiryId: data.enquiryId ?? null,
-          invoiceId: createdInvoice?.id ?? null,
-          invoiceStatus: createdInvoice?.status ?? null,
-          initialPaidAmount: createdPayment?.amount ?? 0,
-          ...(isBookMigration || hasUnifiedBilling
-            ? {
-                admissionType: data.admissionType,
-                joiningMonth: resolvedJoinMonth,
-                pastDuesCount: pastDuesList.length,
-                pastDuesTotal: pastDuesList.reduce((s, item) => s + item.dueAmount, 0),
-                ...(data.currentMonthBilling ? { currentMonthBillingStatus: data.currentMonthBilling.status } : {}),
-                ...(data.bookBillingOption ? { bookBillingOption: data.bookBillingOption } : {}),
-              }
-            : {}),
-          idempotencyKey: data.idempotencyKey,
-        },
-      });
-
-      return { tenant, bed, invoice: createdInvoice, payment: createdPayment, idempotentReplay: false };
-    });
-
-    const whatsappEnabledForAdmission = enableWhatsapp;
+    const whatsappEnabledForAdmission = result.enableWhatsapp;
+    const isBookMigration = result.isBookMigration;
     let whatsappWelcome: {
       enabled: boolean;
       status: 'SENT' | 'QUEUED' | 'FAILED' | 'SKIPPED' | 'NOT_SENT';
@@ -2529,6 +2565,235 @@ tenantsRouter.patch(
   }
 );
 
+export interface SwapTenantBedsDeps {
+  database?: typeof db;
+  auditTxWriter?: typeof recordAuditTx;
+}
+
+export function createSwapTenantBedsHandler(deps: SwapTenantBedsDeps = {}) {
+  const database = deps.database ?? db;
+  const auditTxWriter = deps.auditTxWriter ?? recordAuditTx;
+
+  return async (req: AuthRequest, res: import('express').Response) => {
+    try {
+      const user = req.user!;
+      const parsed = swapTenantBedsSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid bed swap details' });
+      }
+
+      const { tenantAId, tenantBId, updateRentToTargetRoom } = parsed.data;
+
+      const result = await database.transaction(async (tx) => {
+        const [lockedOrganization] = await tx
+          .select({ id: schema.organizations.id })
+          .from(schema.organizations)
+          .where(eq(schema.organizations.id, user.organizationId))
+          .for('update')
+          .limit(1);
+        if (!lockedOrganization) throw new AdmissionHttpError(404, 'Organization not found.');
+
+        const orderedTenantIds = [tenantAId, tenantBId].sort((a, b) => a - b);
+        const lockedTenants = await tx
+          .select()
+          .from(schema.tenants)
+          .where(
+            and(
+              inArray(schema.tenants.id, orderedTenantIds),
+              eq(schema.tenants.organizationId, user.organizationId),
+              isNull(schema.tenants.deletedAt)
+            )
+          )
+          .orderBy(asc(schema.tenants.id))
+          .for('update');
+
+        const tenantA = lockedTenants.find((t) => t.id === tenantAId);
+        const tenantB = lockedTenants.find((t) => t.id === tenantBId);
+        if (!tenantA || !tenantB) {
+          throw new AdmissionHttpError(404, 'One or both residents were not found.');
+        }
+        if (!canAccessProperty(user, tenantA.propertyId) || !canAccessProperty(user, tenantB.propertyId)) {
+          throw new AdmissionHttpError(403, 'Access denied to one of these hostels.');
+        }
+        if (isHistoricalTenantRecord(tenantA) || isHistoricalTenantRecord(tenantB)) {
+          throw new AdmissionHttpError(409, 'Historical logbook stays cannot participate in bed swaps.');
+        }
+        if (tenantA.status === 'LEFT' || tenantB.status === 'LEFT') {
+          throw new AdmissionHttpError(409, 'Checked-out residents cannot participate in bed swaps.');
+        }
+        if (!tenantA.bedId || !tenantB.bedId) {
+          throw new AdmissionHttpError(
+            409,
+            'Both residents must be assigned to beds before swapping. Use Shift to move an unassigned resident.'
+          );
+        }
+        if (tenantA.bedId === tenantB.bedId) {
+          throw new AdmissionHttpError(409, 'Both residents appear to reference the same bed.');
+        }
+
+        const propertyIds = [...new Set([tenantA.propertyId, tenantB.propertyId])].sort((a, b) => a - b);
+        const lockedProperties = await tx
+          .select()
+          .from(schema.properties)
+          .where(
+            and(
+              inArray(schema.properties.id, propertyIds),
+              eq(schema.properties.organizationId, user.organizationId),
+              isNull(schema.properties.deletedAt)
+            )
+          )
+          .orderBy(asc(schema.properties.id))
+          .for('update');
+        if (lockedProperties.length !== propertyIds.length) {
+          throw new AdmissionHttpError(404, 'Property not found.');
+        }
+        if (lockedProperties.some((p) => !isActiveHostelProperty(p))) {
+          throw new AdmissionHttpError(409, 'Archived or closed hostels cannot participate in live bed swaps.');
+        }
+
+        const orderedBedIds = [tenantA.bedId, tenantB.bedId].sort((a, b) => a - b);
+        const lockedBeds = await tx
+          .select()
+          .from(schema.beds)
+          .where(
+            and(
+              inArray(schema.beds.id, orderedBedIds),
+              eq(schema.beds.organizationId, user.organizationId)
+            )
+          )
+          .orderBy(asc(schema.beds.id))
+          .for('update');
+        const bedA = lockedBeds.find((b) => b.id === tenantA.bedId);
+        const bedB = lockedBeds.find((b) => b.id === tenantB.bedId);
+        if (!bedA || !bedB || bedA.propertyId !== tenantA.propertyId || bedB.propertyId !== tenantB.propertyId) {
+          throw new AdmissionHttpError(409, 'A bed assignment changed during the swap.');
+        }
+
+        const roomIds = [...new Set([bedA.roomId, bedB.roomId])].sort((a, b) => a - b);
+        const roomsList = await tx
+          .select({
+            id: schema.rooms.id,
+            roomCategory: schema.rooms.roomCategory,
+            roomNumber: schema.rooms.roomNumber,
+            rentPerBed: schema.rooms.rentPerBed,
+          })
+          .from(schema.rooms)
+          .where(and(inArray(schema.rooms.id, roomIds), eq(schema.rooms.organizationId, user.organizationId)));
+        const roomA = roomsList.find((r) => r.id === bedA.roomId);
+        const roomB = roomsList.find((r) => r.id === bedB.roomId);
+        if (!roomA || !roomB) {
+          throw new AdmissionHttpError(404, 'Room record not found.');
+        }
+        if (roomA.roomCategory === 'MANAGEMENT' || roomB.roomCategory === 'MANAGEMENT') {
+          throw new AdmissionHttpError(400, 'Management rooms cannot participate in resident swaps.');
+        }
+
+        const rentForA = updateRentToTargetRoom
+          ? (bedB.monthlyRentOverride ?? roomB.rentPerBed)
+          : tenantA.monthlyRent;
+        const rentForB = updateRentToTargetRoom
+          ? (bedA.monthlyRentOverride ?? roomA.rentPerBed)
+          : tenantB.monthlyRent;
+        const now = new Date();
+
+        // Clear tenantA.bedId first so tenants_active_bed_idx partial unique index never collides
+        await tx
+          .update(schema.tenants)
+          .set({ bedId: null, updatedAt: now })
+          .where(and(eq(schema.tenants.id, tenantA.id), eq(schema.tenants.organizationId, user.organizationId)));
+
+        const [updatedTenantB] = await tx
+          .update(schema.tenants)
+          .set({
+            propertyId: bedA.propertyId,
+            bedId: bedA.id,
+            ...(updateRentToTargetRoom ? { monthlyRent: rentForB } : {}),
+            updatedAt: now,
+          })
+          .where(and(eq(schema.tenants.id, tenantB.id), eq(schema.tenants.organizationId, user.organizationId)))
+          .returning();
+
+        const [updatedTenantA] = await tx
+          .update(schema.tenants)
+          .set({
+            propertyId: bedB.propertyId,
+            bedId: bedB.id,
+            ...(updateRentToTargetRoom ? { monthlyRent: rentForA } : {}),
+            updatedAt: now,
+          })
+          .where(and(eq(schema.tenants.id, tenantA.id), eq(schema.tenants.organizationId, user.organizationId)))
+          .returning();
+
+        await tx
+          .update(schema.beds)
+          .set({ status: 'OCCUPIED', updatedAt: now })
+          .where(and(inArray(schema.beds.id, orderedBedIds), eq(schema.beds.organizationId, user.organizationId)));
+
+        await auditTxWriter(tx, {
+          organizationId: user.organizationId,
+          propertyId: bedB.propertyId,
+          actorUserId: user.id,
+          actorName: user.name,
+          actorRole: user.role,
+          action: 'TENANT_BEDS_SWAPPED',
+          module: 'STUDENT',
+          eventCategory: 'STATUS_CHANGE',
+          entityType: 'TENANT',
+          entityId: tenantA.id,
+          previousValue: {
+            tenantA: { id: tenantA.id, propertyId: tenantA.propertyId, bedId: bedA.id, monthlyRent: tenantA.monthlyRent },
+            tenantB: { id: tenantB.id, propertyId: tenantB.propertyId, bedId: bedB.id, monthlyRent: tenantB.monthlyRent },
+          },
+          newValue: {
+            tenantA: { id: tenantA.id, propertyId: bedB.propertyId, bedId: bedB.id, monthlyRent: rentForA },
+            tenantB: { id: tenantB.id, propertyId: bedA.propertyId, bedId: bedA.id, monthlyRent: rentForB },
+          },
+          metadata: {
+            propertyId: bedB.propertyId,
+            tenantAId: tenantA.id,
+            tenantBId: tenantB.id,
+            fromBedId: bedA.id,
+            toBedId: bedB.id,
+            fromPropertyId: tenantA.propertyId,
+            toPropertyId: bedB.propertyId,
+            rentSynced: updateRentToTargetRoom,
+          },
+        });
+
+        return {
+          tenantA: updatedTenantA,
+          tenantB: updatedTenantB,
+          swap: {
+            tenantAId: tenantA.id,
+            tenantBId: tenantB.id,
+            bedAId: bedA.id,
+            bedBId: bedB.id,
+            rentSynced: updateRentToTargetRoom,
+          },
+        };
+      });
+
+      return res.json(result);
+    } catch (err) {
+      if (err instanceof AdmissionHttpError) {
+        return res.status(err.status).json({ error: err.message });
+      }
+      if (isPgUniqueViolation(err)) {
+        return res.status(409).json({ error: 'A bed assignment changed during the swap. Please try again.' });
+      }
+      logServerError('tenants.swap_beds_failed', err, {
+        req,
+        res,
+        actorId: req.user?.id,
+        organizationId: req.user?.organizationId,
+      });
+      return res.status(500).json({ error: 'Bed swap could not be completed.' });
+    }
+  };
+}
+
+tenantsRouter.post('/swap-beds', requireAuth, requireRole('OWNER', 'MANAGER'), createSwapTenantBedsHandler());
+
 tenantsRouter.post('/:id/transfer', requireAuth, requireRole('OWNER', 'MANAGER'),  async (req: AuthRequest, res) => {
   try {
     const user = req.user!;
@@ -2656,6 +2921,7 @@ tenantsRouter.post('/:id/transfer', requireAuth, requireRole('OWNER', 'MANAGER')
         .set({
           propertyId: target.propertyId,
           bedId: target.id,
+          ...(parsed.data.monthlyRent !== undefined ? { monthlyRent: parsed.data.monthlyRent } : {}),
           updatedAt: new Date(),
         })
         .where(
@@ -2691,14 +2957,24 @@ tenantsRouter.post('/:id/transfer', requireAuth, requireRole('OWNER', 'MANAGER')
         eventCategory: 'STATUS_CHANGE',
         entityType: 'TENANT',
         entityId: updatedTenant.id,
-        previousValue: { propertyId: tenant.propertyId, bedId: tenant.bedId },
-        newValue: { propertyId: target.propertyId, bedId: target.id },
+        previousValue: {
+          propertyId: tenant.propertyId,
+          bedId: tenant.bedId,
+          monthlyRent: tenant.monthlyRent,
+        },
+        newValue: {
+          propertyId: target.propertyId,
+          bedId: target.id,
+          monthlyRent: updatedTenant.monthlyRent,
+        },
         metadata: {
           propertyId: target.propertyId,
           fromPropertyId: tenant.propertyId,
           fromBedId: tenant.bedId,
           toPropertyId: target.propertyId,
           toBedId: target.id,
+          monthlyRentUpdated:
+            parsed.data.monthlyRent !== undefined && parsed.data.monthlyRent !== tenant.monthlyRent,
           invoiceAndPaymentRecordsReassigned: false,
         },
       });

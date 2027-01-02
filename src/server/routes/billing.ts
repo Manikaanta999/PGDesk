@@ -988,6 +988,8 @@ export function createRecordPaymentHandler(deps: BillingPaymentMutationDeps = {}
                 remainingBalance: summary.remainingBalance,
                 paidDate: summary.paidDate,
                 paymentMethod: summary.paymentMethod,
+                periodLabel: formatMonthYear(result.invoice.periodMonth, result.invoice.periodYear),
+                confirmationToken: confirmToken.rawToken,
                 confirmUrl,
               },
             });
@@ -2782,6 +2784,8 @@ export function createRecordTenantFifoPaymentHandler(deps: BillingPaymentMutatio
               remainingBalance: result.totalRemainingAfter,
               paidDate: summary.paidDate,
               paymentMethod: primaryPayment.method,
+              periodLabel: formatMonthYear(primaryInvoice.periodMonth, primaryInvoice.periodYear),
+              confirmationToken: confirmToken.rawToken,
               confirmUrl,
             },
           });

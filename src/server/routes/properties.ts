@@ -9,10 +9,12 @@ import {
   createFloorSchema,
   createPropertySchema,
   createRoomSchema,
+  rearrangeRoomBedsSchema,
   updateRoomCapacitySchema,
   updateRoomSchema,
   updateBedStatusSchema,
 } from '../../lib/validation.ts';
+import { createSelfRegistrationSettingsHandlers } from './registrations.ts';
 import {
   formatFloorDisplayName,
   inferRoomTypeFromSharing,
@@ -2247,10 +2249,246 @@ export function createBulkRoomsHandler(deps: PropertyAttachmentDeps = {}) {
   };
 }
 
+export function createRearrangeRoomBedsHandler(deps: PropertyAttachmentDeps = {}) {
+  const database = deps.database ?? db;
+  const auditTxWriter = deps.auditTxWriter ?? recordAuditTx;
+
+  return async (req: AuthRequest, res: import('express').Response) => {
+    try {
+      const user = req.user!;
+      const propId = Number(req.params.id);
+      const roomId = Number(req.params.roomId);
+      if (!Number.isSafeInteger(propId) || propId < 1 || !Number.isSafeInteger(roomId) || roomId < 1) {
+        return res.status(404).json({ error: 'Room not found' });
+      }
+      if (!canAccessProperty(user, propId)) {
+        return res.status(403).json({ error: 'Access denied' });
+      }
+
+      const parsed = rearrangeRoomBedsSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid bed arrangement payload' });
+      }
+
+      const { assignments } = parsed.data;
+      const seenBedIds = new Set<number>();
+      const seenTenantIds = new Set<number>();
+      for (const item of assignments) {
+        if (seenBedIds.has(item.bedId)) {
+          return res.status(400).json({ error: 'Duplicate bed in arrangement list.' });
+        }
+        seenBedIds.add(item.bedId);
+        if (item.tenantId !== null) {
+          if (seenTenantIds.has(item.tenantId)) {
+            return res.status(400).json({ error: 'Same resident cannot be assigned to multiple beds.' });
+          }
+          seenTenantIds.add(item.tenantId);
+        }
+      }
+
+      const outcome = await database.transaction(async (tx) => {
+        const [prop] = await tx
+          .select({
+            id: schema.properties.id,
+            recordStatus: schema.properties.recordStatus,
+            deletedAt: schema.properties.deletedAt,
+          })
+          .from(schema.properties)
+          .where(and(eq(schema.properties.id, propId), eq(schema.properties.organizationId, user.organizationId)))
+          .for('update')
+          .limit(1);
+        if (!prop || !isActiveHostelProperty(prop)) {
+          throw new RoomCapacityError(409, 'Archived or closed hostels cannot rearrange room beds.');
+        }
+
+        const [room] = await tx
+          .select()
+          .from(schema.rooms)
+          .where(
+            and(
+              eq(schema.rooms.id, roomId),
+              eq(schema.rooms.propertyId, propId),
+              eq(schema.rooms.organizationId, user.organizationId)
+            )
+          )
+          .for('update')
+          .limit(1);
+        if (!room) {
+          throw new RoomCapacityError(404, 'Room not found.');
+        }
+        if (room.roomCategory === 'MANAGEMENT') {
+          throw new RoomCapacityError(400, 'Management rooms do not have billable beds to rearrange.');
+        }
+
+        const roomBeds = await tx
+          .select()
+          .from(schema.beds)
+          .where(and(eq(schema.beds.roomId, room.id), eq(schema.beds.organizationId, user.organizationId)))
+          .orderBy(asc(schema.beds.id))
+          .for('update');
+        const roomBedMap = new Map(roomBeds.map((b) => [b.id, b]));
+        const roomBedIds = roomBeds.map((b) => b.id);
+
+        for (const item of assignments) {
+          const targetBed = roomBedMap.get(item.bedId);
+          if (!targetBed) {
+            throw new RoomCapacityError(400, 'All beds in the arrangement must belong to this room.');
+          }
+          if (item.tenantId !== null && targetBed.status === 'MAINTENANCE') {
+            throw new RoomCapacityError(
+              400,
+              `${targetBed.bedLabel} is under Maintenance. Mark it vacant before assigning a resident.`
+            );
+          }
+        }
+
+        const roomTenants =
+          roomBedIds.length > 0
+            ? await tx
+                .select()
+                .from(schema.tenants)
+                .where(
+                  and(
+                    inArray(schema.tenants.bedId, roomBedIds),
+                    eq(schema.tenants.organizationId, user.organizationId),
+                    isNull(schema.tenants.deletedAt),
+                    inArray(schema.tenants.status, ['ACTIVE', 'NOTICE'])
+                  )
+                )
+                .orderBy(asc(schema.tenants.id))
+                .for('update')
+            : [];
+        const roomTenantMap = new Map(roomTenants.map((t) => [t.id, t]));
+
+        for (const tenantId of seenTenantIds) {
+          if (!roomTenantMap.has(tenantId)) {
+            throw new RoomCapacityError(
+              409,
+              'Only residents currently staying in this room can be rearranged here. Use Shift / Swap to move across rooms.'
+            );
+          }
+        }
+        for (const tenant of roomTenants) {
+          if (!seenTenantIds.has(tenant.id)) {
+            throw new RoomCapacityError(
+              400,
+              'Every active resident in this room must keep a bed assignment.'
+            );
+          }
+        }
+
+        const movedTenants: Array<{ tenant: typeof roomTenants[number]; newBedId: number }> = [];
+        for (const item of assignments) {
+          if (item.tenantId === null) continue;
+          const existingTenant = roomTenantMap.get(item.tenantId)!;
+          if (existingTenant.bedId !== item.bedId) {
+            movedTenants.push({ tenant: existingTenant, newBedId: item.bedId });
+          }
+        }
+
+        if (movedTenants.length === 0) {
+          return { movedCount: 0, beds: roomBeds };
+        }
+
+        const now = new Date();
+        // Clear moving tenants' bedId first so tenants_active_bed_idx never collides during swaps
+        await tx
+          .update(schema.tenants)
+          .set({ bedId: null, updatedAt: now })
+          .where(
+            and(
+              inArray(
+                schema.tenants.id,
+                movedTenants.map((m) => m.tenant.id)
+              ),
+              eq(schema.tenants.organizationId, user.organizationId)
+            )
+          );
+
+        for (const { tenant, newBedId } of movedTenants) {
+          await tx
+            .update(schema.tenants)
+            .set({ bedId: newBedId, updatedAt: now })
+            .where(and(eq(schema.tenants.id, tenant.id), eq(schema.tenants.organizationId, user.organizationId)));
+        }
+
+        const assignedByBedId = new Map(assignments.map((a) => [a.bedId, a.tenantId]));
+        for (const bed of roomBeds) {
+          const finalTenantId = assignedByBedId.has(bed.id)
+            ? assignedByBedId.get(bed.id)!
+            : (roomTenants.find((t) => t.bedId === bed.id)?.id ?? null);
+          const nextStatus =
+            finalTenantId !== null
+              ? 'OCCUPIED'
+              : bed.status === 'OCCUPIED'
+                ? 'VACANT'
+                : bed.status;
+          if (nextStatus !== bed.status) {
+            await tx
+              .update(schema.beds)
+              .set({ status: nextStatus, updatedAt: now })
+              .where(and(eq(schema.beds.id, bed.id), eq(schema.beds.organizationId, user.organizationId)));
+          }
+        }
+
+        await auditTxWriter(tx, {
+          organizationId: user.organizationId,
+          propertyId: propId,
+          actorUserId: user.id,
+          actorName: user.name,
+          actorRole: user.role,
+          action: 'ROOM_BEDS_REARRANGED',
+          module: 'ROOM',
+          eventCategory: 'UPDATE',
+          entityType: 'ROOM',
+          entityId: room.id,
+          previousValue: {
+            assignments: roomTenants.map((t) => ({ tenantId: t.id, bedId: t.bedId })),
+          },
+          newValue: {
+            moved: movedTenants.map((m) => ({ tenantId: m.tenant.id, bedId: m.newBedId })),
+          },
+          metadata: {
+            propertyId: propId,
+            roomId: room.id,
+            roomNumber: room.roomNumber,
+            movedCount: movedTenants.length,
+          },
+        });
+
+        const updatedBeds = await tx
+          .select()
+          .from(schema.beds)
+          .where(and(eq(schema.beds.roomId, room.id), eq(schema.beds.organizationId, user.organizationId)))
+          .orderBy(asc(schema.beds.id));
+        return { movedCount: movedTenants.length, beds: updatedBeds };
+      });
+
+      return res.json(outcome);
+    } catch (err) {
+      if (err instanceof RoomCapacityError) {
+        return res.status(err.status).json({ error: err.message });
+      }
+      if (isPgUniqueViolation(err)) {
+        return res.status(409).json({ error: 'Bed assignment changed while rearranging. Please try again.' });
+      }
+      logServerError('properties.rearrange_beds_failed', err, {
+        req,
+        res,
+        actorId: req.user?.id,
+        organizationId: req.user?.organizationId,
+      });
+      return res.status(500).json({ error: 'Failed to rearrange room beds' });
+    }
+  };
+}
+
 const roomAndBedHandlers = createRoomAndBedMutationHandlers();
 const bulkRoomsHandler = createBulkRoomsHandler();
+const rearrangeRoomBedsHandler = createRearrangeRoomBedsHandler();
 
 propertiesRouter.post('/:id/rooms/bulk', requireAuth, requireRole('OWNER', 'MANAGER'), bulkRoomsHandler);
+propertiesRouter.post('/:id/rooms/:roomId/rearrange-beds', requireAuth, requireRole('OWNER', 'MANAGER'), rearrangeRoomBedsHandler);
 propertiesRouter.patch('/rooms/:roomId', requireAuth, requireRole('OWNER', 'MANAGER'), roomAndBedHandlers.updateRoomHandler);
 propertiesRouter.patch('/rooms/:roomId/type', requireAuth, requireRole('OWNER', 'MANAGER'), roomAndBedHandlers.convertRoomCategoryHandler);
 propertiesRouter.patch('/rooms/:roomId/category', requireAuth, requireRole('OWNER', 'MANAGER'), roomAndBedHandlers.convertRoomCategoryHandler);
@@ -2612,6 +2850,9 @@ export function createHistoricalPropertyHandlers(deps: PropertyAttachmentDeps = 
 }
 
 const historicalPropertyHandlers = createHistoricalPropertyHandlers();
+const selfRegHandlers = createSelfRegistrationSettingsHandlers();
+propertiesRouter.get('/:id/self-registration', requireAuth, requireRole('OWNER', 'MANAGER'), selfRegHandlers.getSettingsHandler);
+propertiesRouter.patch('/:id/self-registration', requireAuth, requireRole('OWNER', 'MANAGER'), selfRegHandlers.updateSettingsHandler);
 propertiesRouter.post('/historical', requireAuth, requireRole('OWNER'), historicalPropertyHandlers.createArchivedPropertyHandler);
 propertiesRouter.post('/:id/archive', requireAuth, requireRole('OWNER'), historicalPropertyHandlers.archivePropertyHandler);
 propertiesRouter.post('/:id/restore', requireAuth, requireRole('OWNER'), historicalPropertyHandlers.restorePropertyHandler);

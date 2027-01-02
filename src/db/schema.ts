@@ -323,6 +323,8 @@ export const properties = pgTable(
     billingMode: billingModeEnum('billing_mode').notNull().default('FIXED_1ST'),
     billingDay: integer('billing_day').notNull().default(1),
     automationEnabled: boolean('automation_enabled').notNull().default(false),
+    selfRegistrationEnabled: boolean('self_registration_enabled').notNull().default(false),
+    joinCode: text('join_code'),
     recordStatus: text('record_status').notNull().default('ACTIVE'),
     listingOrigin: text('listing_origin').notNull().default('OWNER_CREATED'),
     ownerClaimStatus: text('owner_claim_status').notNull().default('CLAIMED'),
@@ -372,6 +374,10 @@ export const properties = pgTable(
     check(
       'properties_automation_activation_check',
       sql`NOT ${table.automationEnabled} OR (${table.logbookActivatedAt} IS NOT NULL AND ${table.logbookActivatedByUserId} IS NOT NULL)`
+    ),
+    check(
+      'properties_join_code_check',
+      sql`${table.joinCode} IS NULL OR ${table.joinCode} ~ '^[0-9]{4}$'`
     ),
   ]
 );
@@ -585,6 +591,55 @@ export const tenants = pgTable(
     check(
       'tenants_whatsapp_notification_consent_check',
       sql`NOT ${table.whatsappNotificationConsent} OR (${table.whatsappNotificationConsentAt} IS NOT NULL AND ${table.whatsappNotificationOptOutAt} IS NULL)`
+    ),
+  ]
+);
+
+export const pendingRegistrations = pgTable(
+  'pending_registrations',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id)
+      .notNull(),
+    propertyId: integer('property_id')
+      .references(() => properties.id)
+      .notNull(),
+    roomId: integer('room_id').references(() => rooms.id),
+    preferredBedId: integer('preferred_bed_id').references(() => beds.id),
+    name: text('name').notNull(),
+    phone: text('phone').notNull(),
+    email: text('email'),
+    collegeOrWorkplace: text('college_or_workplace'),
+    joiningMonth: text('joining_month'),
+    passwordHash: text('password_hash'),
+    googleUid: text('google_uid'),
+    googleEmail: text('google_email'),
+    status: text('status').notNull().default('PENDING'),
+    rejectionReason: text('rejection_reason'),
+    reviewedByUserId: integer('reviewed_by_user_id').references(() => users.id),
+    reviewedAt: timestamp('reviewed_at'),
+    approvedTenantId: integer('approved_tenant_id').references(() => tenants.id),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('pending_registrations_org_idx').on(table.organizationId),
+    index('pending_registrations_prop_status_room_idx').on(
+      table.propertyId,
+      table.status,
+      table.roomId
+    ),
+    uniqueIndex('pending_registrations_prop_phone_pending_idx')
+      .on(table.propertyId, table.phone)
+      .where(sql`${table.status} = 'PENDING'`),
+    check(
+      'pending_registrations_status_check',
+      sql`${table.status} IN ('PENDING', 'APPROVED', 'REJECTED')`
+    ),
+    check(
+      'pending_registrations_credential_check',
+      sql`${table.passwordHash} IS NOT NULL OR ${table.googleUid} IS NOT NULL`
     ),
   ]
 );

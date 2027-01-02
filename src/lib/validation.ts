@@ -355,6 +355,126 @@ export const currentMonthBillingSchema = z.object({
   dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD format').optional(),
 });
 
+export const verifyJoinCodeSchema = z.object({
+  joinCode: z
+    .string()
+    .trim()
+    .regex(/^\d{4}$/, 'Enter the 4-digit Hostel Join Code'),
+});
+
+export const publicSelfRegistrationSubmitSchema = z
+  .object({
+    joinCode: z
+      .string()
+      .trim()
+      .regex(/^\d{4}$/, 'Enter the 4-digit Hostel Join Code'),
+    name: z.string().trim().min(2, 'Full name is required').max(120),
+    phone: indianPhoneSchema,
+    email: z.string().trim().email('Enter a valid email address').optional().or(z.literal('')),
+    collegeOrWorkplace: z
+      .string()
+      .trim()
+      .min(2, 'College or workplace is required')
+      .max(120),
+    roomId: z.coerce.number().int().positive('Select your room'),
+    joiningMonth: yearMonthSchema.optional().or(z.literal('')),
+    password: z.string().optional().default(''),
+    firebaseIdToken: z.string().trim().optional().default(''),
+  })
+  .superRefine((val, ctx) => {
+    const hasPassword = Boolean(val.password && val.password.length > 0);
+    const hasGoogle = Boolean(val.firebaseIdToken && val.firebaseIdToken.length > 0);
+    if (!hasPassword && !hasGoogle) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Create a password or connect Google so you can log in once approved.',
+        path: ['password'],
+      });
+    }
+  });
+
+export const publicJoinStatusCheckSchema = z
+  .object({
+    joinCode: z
+      .string()
+      .trim()
+      .regex(/^\d{4}$/, 'Enter the 4-digit Hostel Join Code'),
+    phone: optionalIndianPhoneSchema,
+    firebaseIdToken: z.string().trim().optional().default(''),
+  })
+  .superRefine((val, ctx) => {
+    const digits = (val.phone || '').replace(/\D/g, '');
+    const hasPhone = digits.length >= 10;
+    const hasGoogle = Boolean(val.firebaseIdToken && val.firebaseIdToken.length > 0);
+    if (!hasPhone && !hasGoogle) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Enter your 10-digit mobile number or check with Google.',
+        path: ['phone'],
+      });
+    }
+  });
+
+export const updateSelfRegistrationSettingsSchema = z.object({
+  selfRegistrationEnabled: z.boolean().optional(),
+  regenerateCode: z.boolean().optional().default(false),
+});
+
+export const approveRegistrationSchema = z.object({
+  name: z.string().trim().min(2, 'Full name is required').max(120).optional(),
+  phone: indianPhoneSchema.optional(),
+  email: z.string().trim().email('Enter a valid email address').optional().or(z.literal('')).nullable(),
+  collegeOrWorkplace: z.string().trim().max(120).optional(),
+  roomId: z.coerce.number().int().positive().optional(),
+  bedId: z.coerce.number().int().positive().optional(),
+  monthlyRent: z.coerce.number().int().min(1000).max(200000),
+  securityDeposit: z.coerce.number().int().min(0).max(500000).optional().default(0),
+  joiningMonth: yearMonthSchema.optional(),
+  currentMonthBilling: currentMonthBillingSchema.optional(),
+  pastDues: z.array(pastDueEntrySchema).max(60).optional().default([]),
+}).superRefine((val, ctx) => {
+  if (
+    val.currentMonthBilling?.status === 'PARTIAL' &&
+    (!val.currentMonthBilling.dueAmount || val.currentMonthBilling.dueAmount < 1)
+  ) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Enter unpaid balance due (> ₹0) for Partially Paid status.',
+      path: ['currentMonthBilling', 'dueAmount'],
+    });
+  }
+});
+
+export const bulkApproveRegistrationsSchema = z.object({
+  propertyId: z.coerce.number().int().positive(),
+  defaultJoiningMonth: yearMonthSchema.optional(),
+  defaultCurrentMonthStatus: z
+    .enum(['START_NEXT_MONTH', 'PAID', 'UNPAID'])
+    .default('START_NEXT_MONTH'),
+  items: z
+    .array(
+      z.object({
+        registrationId: z.coerce.number().int().positive(),
+        name: z.string().trim().min(2).max(120).optional(),
+        phone: indianPhoneSchema.optional(),
+        email: z.string().trim().email().optional().or(z.literal('')).nullable(),
+        collegeOrWorkplace: z.string().trim().max(120).optional(),
+        roomId: z.coerce.number().int().positive().optional(),
+        bedId: z.coerce.number().int().positive().optional(),
+        monthlyRent: z.coerce.number().int().min(1000).max(200000).optional(),
+        joiningMonth: yearMonthSchema.optional(),
+        currentMonthBilling: currentMonthBillingSchema.optional(),
+        pastDues: z.array(pastDueEntrySchema).max(60).optional(),
+      })
+    )
+    .min(1)
+    .max(100),
+});
+
+export const rejectRegistrationSchema = z.object({
+  reason: z.string().trim().max(240).optional().default(''),
+});
+
 export const createTenantSchema = z
   .object({
     name: z.string().trim().min(2, 'Full name is required').max(120),
@@ -554,6 +674,29 @@ export const moveOutTenantSchema = z.object({
 
 export const transferTenantSchema = z.object({
   targetBedId: z.coerce.number().int().positive(),
+  monthlyRent: z.coerce.number().int().min(0).max(500000).optional(),
+});
+
+export const swapTenantBedsSchema = z
+  .object({
+    tenantAId: z.coerce.number().int().positive(),
+    tenantBId: z.coerce.number().int().positive(),
+    updateRentToTargetRoom: z.boolean().default(false),
+  })
+  .refine((d) => d.tenantAId !== d.tenantBId, {
+    message: 'Select two different residents to swap beds.',
+  });
+
+export const rearrangeRoomBedsSchema = z.object({
+  assignments: z
+    .array(
+      z.object({
+        bedId: z.coerce.number().int().positive(),
+        tenantId: z.coerce.number().int().positive().nullable(),
+      })
+    )
+    .min(1)
+    .max(24),
 });
 
 export const generateInvoicesSchema = z.object({

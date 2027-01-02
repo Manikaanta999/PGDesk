@@ -50,6 +50,9 @@ export interface BedMapCopy {
   callStudent: string;
   recordRent: string;
   shiftBed: string;
+  swapBed: string;
+  rearrangeBeds: string;
+  viewProfile: string;
   vacateBed: string;
   bedNoteLabel: string;
   tapBedHint: string;
@@ -108,7 +111,10 @@ const BED_MAP_COPY: Record<LanguageCode, BedMapCopy> = {
     markVacant: 'Mark Vacant',
     callStudent: 'Call',
     recordRent: 'Record Rent',
-    shiftBed: 'Shift',
+    shiftBed: 'Shift / Swap',
+    swapBed: 'Swap',
+    rearrangeBeds: 'Rearrange Beds',
+    viewProfile: 'View Profile',
     vacateBed: 'Vacate',
     bedNoteLabel: 'Bed Note (Optional)',
     tapBedHint: 'Tap any bed tile to assign, hold, or manage student.',
@@ -165,7 +171,10 @@ const BED_MAP_COPY: Record<LanguageCode, BedMapCopy> = {
     markVacant: 'ఖాళీ చేయి',
     callStudent: 'కాల్',
     recordRent: 'అద్దె కట్టు',
-    shiftBed: 'బదిలీ',
+    shiftBed: 'మార్చు / స్వాప్',
+    swapBed: 'స్వాప్',
+    rearrangeBeds: 'బెడ్లు మార్చు',
+    viewProfile: 'ప్రొఫైల్',
     vacateBed: 'ఖాళీ చేయి',
     bedNoteLabel: 'బెడ్ నోట్ (ఐచ్ఛికం)',
     tapBedHint: 'వివరాలు చూడటానికి లేదా చేర్చడానికి బెడ్ నొక్కండి.',

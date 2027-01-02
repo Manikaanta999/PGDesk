@@ -136,6 +136,9 @@ export function createNotificationProviders(
           receiptNumber: String(p.receiptNumber ?? input.invoiceNumber ?? ''),
           ...(typeof p.tenantName === 'string' ? { tenantName: p.tenantName } : {}),
           ...(typeof p.invoiceNumber === 'string' ? { invoiceNumber: p.invoiceNumber } : { invoiceNumber: input.invoiceNumber }),
+          ...(typeof p.paymentMethod === 'string' ? { paymentMethod: p.paymentMethod } : {}),
+          ...(typeof p.periodLabel === 'string' ? { periodLabel: p.periodLabel } : {}),
+          ...(typeof p.confirmationToken === 'string' ? { confirmationToken: p.confirmationToken } : {}),
           ...(totalRent !== undefined ? { totalRent } : {}),
           ...(previouslyPaid !== undefined ? { previouslyPaid } : {}),
           ...(remainingBalance !== undefined ? { remainingBalance } : {}),
@@ -154,12 +157,13 @@ export function createNotificationProviders(
       }
       if (nType === 'TENANT_INVITATION') {
         const invitationUrl = String(input.payloadJson?.invitationUrl ?? '').trim();
-        if (!invitationUrl) {
+        const invitationToken = String(input.payloadJson?.invitationToken ?? '').trim();
+        if (!invitationUrl && !invitationToken) {
           return {
             kind: 'unavailable',
             channel: 'none',
             skipped: true,
-            reason: 'Missing invitation URL for WhatsApp tenant invitation.',
+            reason: 'Missing invitation token or URL for WhatsApp tenant invitation.',
           };
         }
         return sendWhatsApp({
@@ -169,7 +173,8 @@ export function createNotificationProviders(
           propertyName: String(input.payloadJson?.propertyName ?? input.propertyName ?? 'Your Hostel'),
           tenantName: String(input.payloadJson?.tenantName ?? 'Resident'),
           roomLabel: String(input.payloadJson?.roomLabel ?? input.propertyName ?? 'Student Portal'),
-          invitationUrl,
+          ...(invitationUrl ? { invitationUrl } : {}),
+          ...(invitationToken ? { token: invitationToken } : {}),
         });
       }
       if (nType === 'COMPLAINT_UPDATE' || nType === 'COMPLAINT_STATUS') {

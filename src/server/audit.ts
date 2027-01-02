@@ -321,6 +321,9 @@ export const AUDIT_METADATA_ALLOWLIST: Readonly<Record<string, ReadonlySet<strin
   ]),
   TENANT_UPDATED: new Set(['propertyId', 'changedFields']),
   TENANT_ACCOUNT_UNLINKED: new Set(['propertyId']),
+  SELF_REGISTRATION_UPDATED: new Set(['propertyId', 'selfRegistrationEnabled', 'codeRotated']),
+  REGISTRATION_APPROVED: new Set(['propertyId', 'tenantId', 'bedId', 'loginType', 'bulk']),
+  REGISTRATION_REJECTED: new Set(['propertyId']),
   TENANT_KYC_STATUS_UPDATED: new Set(['propertyId', 'kycVerifiedStatus']),
   TENANT_TRANSFERRED: new Set([
     'propertyId',
@@ -328,8 +331,20 @@ export const AUDIT_METADATA_ALLOWLIST: Readonly<Record<string, ReadonlySet<strin
     'fromBedId',
     'toPropertyId',
     'toBedId',
+    'monthlyRentUpdated',
     'invoiceAndPaymentRecordsReassigned',
   ]),
+  TENANT_BEDS_SWAPPED: new Set([
+    'propertyId',
+    'tenantAId',
+    'tenantBId',
+    'fromBedId',
+    'toBedId',
+    'fromPropertyId',
+    'toPropertyId',
+    'rentSynced',
+  ]),
+  ROOM_BEDS_REARRANGED: new Set(['propertyId', 'roomId', 'roomNumber', 'movedCount']),
   TENANT_MOVED_OUT: new Set(['propertyId', 'leaveDate', 'netRefundable', 'depositStatus']),
   HISTORICAL_STAY_CREATED: new Set(['propertyId', 'joinDate', 'leaveDate', 'paymentsCount']),
   HISTORICAL_STAY_UPDATED: new Set(['propertyId', 'changedFields']),
@@ -728,12 +743,22 @@ export function formatAuditEventDescription(input: {
     }
     case 'TENANT_TRANSFERRED':
       return `${actor} shifted student #${id} from bed #${String(meta.fromBedId ?? '—')} to bed #${String(meta.toBedId ?? '—')}.`;
+    case 'TENANT_BEDS_SWAPPED':
+      return `${actor} swapped beds between student #${String(meta.tenantAId ?? id)} (bed #${String(meta.fromBedId ?? '—')}) and student #${String(meta.tenantBId ?? '—')} (bed #${String(meta.toBedId ?? '—')}).`;
+    case 'ROOM_BEDS_REARRANGED':
+      return `${actor} rearranged beds in Room ${String(meta.roomNumber ?? `#${String(meta.roomId ?? id)}`)} (${String(meta.movedCount ?? 0)} bed(s) updated).`;
     case 'TENANT_MOVED_OUT':
       return `${actor} completed move-out settlement for student #${id}${meta.leaveDate ? ` (${String(meta.leaveDate)})` : ''}.`;
     case 'TENANT_KYC_STATUS_UPDATED':
       return `${actor} set KYC verification status of student #${id} to ${String(meta.kycVerifiedStatus ?? 'updated')}.`;
     case 'TENANT_ACCOUNT_UNLINKED':
       return `${actor} unlinked portal login from student #${id}.`;
+    case 'SELF_REGISTRATION_UPDATED':
+      return `${actor} ${meta.selfRegistrationEnabled ? 'enabled' : 'disabled'} self-registration link${meta.codeRotated ? ' and rotated the join code' : ''} for hostel #${String(meta.propertyId ?? id)}.`;
+    case 'REGISTRATION_APPROVED':
+      return `${actor} approved resident registration #${id} into bed #${String(meta.bedId ?? '—')}.`;
+    case 'REGISTRATION_REJECTED':
+      return `${actor} declined resident registration #${id}.`;
     case 'HISTORICAL_STAY_CREATED':
       return `${actor} recorded past stay #${id}${meta.joinDate && meta.leaveDate ? ` (${String(meta.joinDate)} to ${String(meta.leaveDate)})` : ''}.`;
     case 'HISTORICAL_STAY_UPDATED':

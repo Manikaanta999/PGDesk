@@ -1,5 +1,5 @@
 import { Request, Response, Router } from 'express';
-import { and, eq, isNull, or } from 'drizzle-orm';
+import { and, desc, eq, isNull, or, sql } from 'drizzle-orm';
 import { db, schema } from '../../db/index.ts';
 import { ensureSeeded } from '../../db/seed.ts';
 import {
@@ -60,7 +60,7 @@ import {
   type OtpGuardStore,
   type OtpGuardTransaction,
 } from '../otpGuard.ts';
-import { revokeFirebaseRefreshTokens } from '../../lib/firebase-admin.ts';
+import { adminAuth, revokeFirebaseRefreshTokens } from '../../lib/firebase-admin.ts';
 
 export interface AuthRouterDeps {
   otpGuard?: OtpGuardStore;
@@ -210,6 +210,46 @@ export function createAuthRouter(deps: AuthRouterDeps = {}) {
     try {
       const resolved = await resolveFirebaseSessionUser(idToken);
       if (!resolved) {
+        if (adminAuth) {
+          try {
+            const decoded = await adminAuth.verifyIdToken(idToken, true);
+            if (decoded?.uid) {
+              const regRows = await db
+                .select({
+                  status: schema.pendingRegistrations.status,
+                  rejectionReason: schema.pendingRegistrations.rejectionReason,
+                  propertyId: schema.pendingRegistrations.propertyId,
+                })
+                .from(schema.pendingRegistrations)
+                .where(eq(schema.pendingRegistrations.googleUid, decoded.uid))
+                .orderBy(desc(schema.pendingRegistrations.createdAt))
+                .limit(1);
+              const pendingReg = regRows[0];
+              if (pendingReg) {
+                const [propRow] = await db
+                  .select({ name: schema.properties.name })
+                  .from(schema.properties)
+                  .where(eq(schema.properties.id, pendingReg.propertyId))
+                  .limit(1);
+                const hostelLabel = propRow?.name || 'your hostel';
+                if (pendingReg.status === 'PENDING') {
+                  return res.status(403).json({
+                    code: 'REGISTRATION_PENDING',
+                    error: `Your self-registration for ${hostelLabel} has not been verified by the hostel owner yet. Please contact your hostel owner to approve it.`,
+                  });
+                }
+                if (pendingReg.status === 'REJECTED') {
+                  return res.status(403).json({
+                    code: 'REGISTRATION_REJECTED',
+                    error: `Your self-registration for ${hostelLabel} was declined${pendingReg.rejectionReason ? `: ${pendingReg.rejectionReason}` : '.'}`,
+                  });
+                }
+              }
+            }
+          } catch {
+            // Fall through to standard 401 when token invalid
+          }
+        }
         return res.status(401).json({ error: 'Invalid Firebase authentication' });
       }
       if ('authError' in resolved) {
@@ -979,6 +1019,51 @@ export function createAuthRouter(deps: AuthRouterDeps = {}) {
       const candidates = await findLoginCandidates(identifier, normalizedPhone);
 
       if (candidates.length === 0) {
+        if (!deps.findLoginCandidates) {
+          const regMatches = await db
+            .select({
+              id: schema.pendingRegistrations.id,
+              status: schema.pendingRegistrations.status,
+              passwordHash: schema.pendingRegistrations.passwordHash,
+              rejectionReason: schema.pendingRegistrations.rejectionReason,
+              propertyId: schema.pendingRegistrations.propertyId,
+            })
+            .from(schema.pendingRegistrations)
+            .where(
+              normalizedPhone.length === 10
+                ? or(
+                    eq(schema.pendingRegistrations.phone, normalizedPhone),
+                    sql`lower(trim(${schema.pendingRegistrations.email})) = ${identifier}`
+                  )
+                : sql`lower(trim(${schema.pendingRegistrations.email})) = ${identifier}`
+            )
+            .orderBy(desc(schema.pendingRegistrations.createdAt))
+            .limit(5);
+
+          const matchedReg = regMatches.find(
+            (r) => r.passwordHash && verifyPassword(parsed.data.password, r.passwordHash)
+          );
+          if (matchedReg) {
+            const [propRow] = await db
+              .select({ name: schema.properties.name })
+              .from(schema.properties)
+              .where(eq(schema.properties.id, matchedReg.propertyId))
+              .limit(1);
+            const hostelLabel = propRow?.name || 'your hostel';
+            if (matchedReg.status === 'PENDING') {
+              return res.status(403).json({
+                code: 'REGISTRATION_PENDING',
+                error: `Your registration for ${hostelLabel} has not been verified by the hostel owner yet. Please contact your hostel owner to approve it.`,
+              });
+            }
+            if (matchedReg.status === 'REJECTED') {
+              return res.status(403).json({
+                code: 'REGISTRATION_REJECTED',
+                error: `Your registration for ${hostelLabel} was declined${matchedReg.rejectionReason ? `: ${matchedReg.rejectionReason}` : '.'}`,
+              });
+            }
+          }
+        }
         return res.status(401).json({
           code: 'INVALID_CREDENTIALS',
           error: 'Invalid email/mobile number or password',

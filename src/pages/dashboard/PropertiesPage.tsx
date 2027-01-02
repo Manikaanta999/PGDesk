@@ -34,6 +34,8 @@ import { BulkRoomSetupModal } from '../../components/properties/BulkRoomSetupMod
 import { ExactLocationPinField } from '../../components/properties/ExactLocationPinField';
 import { HostelAmenitiesRulesEditor } from '../../components/properties/HostelAmenitiesRulesEditor';
 import { HostelMediaEditor } from '../../components/properties/HostelMediaEditor';
+import { RearrangeRoomBedsModal } from '../../components/properties/RearrangeRoomBedsModal';
+import { ShiftOrSwapBedModal } from '../../components/properties/ShiftOrSwapBedModal';
 import { VisualBedMapSection } from '../../components/properties/VisualBedMapSection';
 import {
   detectRoomFloorMismatch,
@@ -338,6 +340,12 @@ export function PropertiesPage() {
   const [convertPurpose, setConvertPurpose] = useState<ManagementPurpose>('OWNER_STAY');
   const [convertNote, setConvertNote] = useState<string>('');
   const [convertingRoom, setConvertingRoom] = useState<boolean>(false);
+  const [shiftSwapTarget, setShiftSwapTarget] = useState<{
+    bed: BedMapBed;
+    room: BedMapRoom;
+    tenant: NonNullable<BedMapBed['tenant']>;
+  } | null>(null);
+  const [rearrangeRoomTarget, setRearrangeRoomTarget] = useState<BedMapRoom | null>(null);
 
   // Configure existing room capacity
   const [capacityRoom, setCapacityRoom] = useState<BedMapRoom | null>(null);
@@ -1263,6 +1271,9 @@ export function PropertiesPage() {
               setCapacityRoom(room);
               setCapacityDraft(room.capacity);
             }}
+            onOpenRearrangeRoom={(room) => {
+              setRearrangeRoomTarget(room);
+            }}
             onOpenConvertRoomType={(room) => {
               setConvertRoomTarget(room);
               setConvertPurpose((room.managementPurpose as ManagementPurpose) || 'OWNER_STAY');
@@ -1417,13 +1428,25 @@ export function PropertiesPage() {
                     <IndianRupee className="h-5 w-5" />
                     <span>{bedMapCopy.recordRent}</span>
                   </Link>
-                  <Link
-                    to={`/dashboard/tenants/${selectedBed.bed.tenant.id}`}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const activeBed = selectedBed.bed;
+                      const activeRoom = selectedBed.room;
+                      const activeTenant = activeBed.tenant;
+                      if (!activeTenant) return;
+                      setSelectedBed(null);
+                      setShiftSwapTarget({
+                        bed: activeBed,
+                        room: activeRoom,
+                        tenant: activeTenant,
+                      });
+                    }}
                     className="flex min-h-[68px] flex-col items-center justify-center gap-1.5 rounded-2xl border border-sky-500/30 bg-sky-500/10 px-2 py-2.5 text-xs font-semibold text-sky-800 hover:bg-sky-500/20 dark:text-sky-300"
                   >
                     <ArrowRightLeft className="h-5 w-5" />
                     <span>{bedMapCopy.shiftBed}</span>
-                  </Link>
+                  </button>
                   <Link
                     to={`/dashboard/tenants/${selectedBed.bed.tenant.id}?moveOut=1`}
                     className="flex min-h-[68px] flex-col items-center justify-center gap-1.5 rounded-2xl border border-rose-500/30 bg-rose-500/10 px-2 py-2.5 text-xs font-semibold text-rose-700 hover:bg-rose-500/20 dark:text-rose-300"
@@ -1432,6 +1455,12 @@ export function PropertiesPage() {
                     <span>{bedMapCopy.vacateBed}</span>
                   </Link>
                 </div>
+                <Link
+                  to={`/dashboard/tenants/${selectedBed.bed.tenant.id}`}
+                  className="flex min-h-[40px] w-full items-center justify-center rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-white/10 dark:text-slate-200 dark:hover:bg-white/5"
+                >
+                  {bedMapCopy.viewProfile}
+                </Link>
               </div>
             ) : (
               <div className="mt-4 space-y-4">
@@ -3180,6 +3209,46 @@ export function PropertiesPage() {
             </div>
           </form>
         </AccessibleModal>
+      )}
+
+      {shiftSwapTarget && activePropId && (
+        <ShiftOrSwapBedModal
+          open
+          onClose={() => setShiftSwapTarget(null)}
+          sourcePropertyId={activePropId}
+          allProperties={properties.map((p) => ({ id: p.id, name: p.name }))}
+          currentRoom={{
+            id: shiftSwapTarget.room.id,
+            roomNumber: shiftSwapTarget.room.roomNumber,
+            isAc: shiftSwapTarget.room.isAc,
+            rentPerBed: shiftSwapTarget.room.rentPerBed,
+          }}
+          currentBed={{
+            id: shiftSwapTarget.bed.id,
+            bedLabel: shiftSwapTarget.bed.bedLabel,
+            effectiveRent: shiftSwapTarget.bed.effectiveRent,
+          }}
+          sourceTenant={{
+            id: shiftSwapTarget.tenant.id,
+            name: shiftSwapTarget.tenant.name,
+            monthlyRent: shiftSwapTarget.tenant.monthlyRent,
+          }}
+          onCompleted={async () => {
+            await Promise.all([loadProperties(), loadBedMap(activePropId)]);
+          }}
+        />
+      )}
+
+      {rearrangeRoomTarget && activePropId && (
+        <RearrangeRoomBedsModal
+          open
+          onClose={() => setRearrangeRoomTarget(null)}
+          propertyId={activePropId}
+          room={rearrangeRoomTarget}
+          onSaved={async () => {
+            await Promise.all([loadProperties(), loadBedMap(activePropId)]);
+          }}
+        />
       )}
 
       <ConfirmDialog

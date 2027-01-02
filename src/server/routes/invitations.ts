@@ -762,6 +762,7 @@ invitationsRouter.post(
                 tenantName: item.tenant.name,
                 roomLabel: item.roomLabel ?? item.propertyName,
                 invitationUrl,
+                invitationToken: created.token,
               },
             });
           }
@@ -1089,6 +1090,7 @@ invitationsRouter.post(
               tenantName: tenant.name,
               roomLabel: roomLabel ?? property.name,
               invitationUrl,
+              invitationToken: created.token,
             },
           });
           whatsappQueued = true;

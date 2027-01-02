@@ -18,6 +18,7 @@ import {
   Pencil,
   Phone,
   Plus,
+  QrCode,
   Search,
   ShieldCheck,
   Upload,
@@ -34,6 +35,8 @@ import {
 } from '../../components/billing/RecordPaymentModal';
 import { DueSplitBadges } from '../../components/billing/DueSplitBadges';
 import { BulkInviteModal } from '../../components/tenants/BulkInviteModal';
+import { SelfRegistrationLinkModal } from '../../components/tenants/SelfRegistrationLinkModal';
+import { PendingRegistrationsPanel } from '../../components/tenants/PendingRegistrationsPanel';
 import { SendManualWhatsappModal, type ManualWhatsappTarget } from '../../components/whatsapp/SendManualWhatsappModal';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { AccessibleModal } from '../../components/ui/AccessibleModal';
@@ -274,6 +277,11 @@ export function TenantsPage() {
     message: string;
   } | null>(null);
   const [bulkInviteOpen, setBulkInviteOpen] = useState(false);
+  const [selfRegOpen, setSelfRegOpen] = useState(false);
+  const [pendingRegCount, setPendingRegCount] = useState(0);
+  const [pendingTabActive, setPendingTabActive] = useState(
+    () => (searchParams.get('tab') || '').toLowerCase() === 'pending'
+  );
   const [admissionIdempotencyKey, setAdmissionIdempotencyKey] = useState(() =>
     typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `adm-${Date.now()}`
   );
@@ -411,7 +419,10 @@ export function TenantsPage() {
     setLoadError(null);
     if (!opts?.keepScroll) setLoading(true);
     try {
-      const [tRes, pRes] = await Promise.all([
+      const regQs = propertyFilter
+        ? `?status=PENDING&propertyId=${encodeURIComponent(propertyFilter)}`
+        : '?status=PENDING';
+      const [tRes, pRes, regRes] = await Promise.all([
         apiFetch<{
           tenants: TenantRow[];
           total?: number;
@@ -420,7 +431,15 @@ export function TenantsPage() {
           counts?: { dues: number; all: number; movedOut: number };
         }>(`/api/tenants?${params.toString()}`),
         apiFetch<{ properties: PropertyBrief[]; archivedProperties?: PropertyBrief[] }>('/api/properties'),
+        (isOwner || user?.role === 'MANAGER')
+          ? apiFetch<{ summary?: { pendingCount?: number } }>(`/api/registrations${regQs}`).catch(() => ({
+              summary: { pendingCount: 0 },
+            }))
+          : Promise.resolve({ summary: { pendingCount: 0 } }),
       ]);
+      if (typeof regRes?.summary?.pendingCount === 'number') {
+        setPendingRegCount(regRes.summary.pendingCount);
+      }
       const list = Array.isArray(tRes.tenants) ? tRes.tenants : [];
       setTenants(list);
       setTotalTenants(typeof tRes.total === 'number' ? tRes.total : list.length);
@@ -1142,6 +1161,19 @@ export function TenantsPage() {
               type="button"
               onClick={() => {
                 preserveScroll();
+                setSelfRegOpen(true);
+              }}
+              className="pg-btn-secondary min-h-[44px] px-3.5 py-2 text-xs whitespace-nowrap"
+            >
+              <QrCode className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
+              <span>{isTe ? 'జాయిన్ లింక్ & QR' : 'Join Link & QR'}</span>
+            </button>
+          )}
+          {(isOwner || user?.role === 'MANAGER') && (
+            <button
+              type="button"
+              onClick={() => {
+                preserveScroll();
                 setBulkInviteOpen(true);
               }}
               className="pg-btn-secondary min-h-[44px] px-3.5 py-2 text-xs whitespace-nowrap"
@@ -1276,14 +1308,17 @@ export function TenantsPage() {
                   { id: 'LEFT' as const, label: isTe ? 'ఖాళీ చేసినవారు' : 'Moved out', count: counts.movedOut },
                 ] as const
               ).map((tab) => {
-                const selected = activeTabFilter === tab.id;
+                const selected = !pendingTabActive && activeTabFilter === tab.id;
                 return (
                   <button
                     key={tab.id}
                     type="button"
                     role="tab"
                     aria-selected={selected}
-                    onClick={() => setActiveTabFilter(tab.id)}
+                    onClick={() => {
+                      setPendingTabActive(false);
+                      setActiveTabFilter(tab.id);
+                    }}
                     className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border px-3.5 py-2 text-sm font-semibold transition-colors ${
                       selected
                         ? 'border-[#065F46] bg-[#065F46] text-white dark:border-emerald-400 dark:bg-emerald-500 dark:text-slate-950'
@@ -1304,15 +1339,53 @@ export function TenantsPage() {
               {(isOwner || user?.role === 'MANAGER') && (
                 <button
                   type="button"
-                  onClick={() => {
-                    preserveScroll();
-                    setBulkInviteOpen(true);
-                  }}
-                  className="ml-auto inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-xs font-semibold text-[#065F46] transition-colors hover:bg-emerald-500/15 md:hidden dark:border-emerald-400/35 dark:bg-emerald-500/15 dark:text-emerald-300"
+                  role="tab"
+                  aria-selected={pendingTabActive}
+                  onClick={() => setPendingTabActive(true)}
+                  className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border px-3.5 py-2 text-sm font-semibold whitespace-nowrap transition-colors ${
+                    pendingTabActive
+                      ? 'border-amber-500 bg-amber-500/15 text-amber-800 dark:border-amber-400/50 dark:bg-amber-500/20 dark:text-amber-200'
+                      : 'border-slate-200 bg-white text-slate-700 hover:border-amber-500/40 dark:border-slate-700/80 dark:bg-[#0B1220] dark:text-slate-200'
+                  }`}
                 >
-                  <Mail className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  <span>{isTe ? 'బల్క్ ఆహ్వానం' : 'Invite'}</span>
+                  <UserCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{isTe ? 'పెండింగ్ ఆమోదాలు' : 'Pending Approvals'}</span>
+                  <span
+                    className={`rounded-full px-2 py-0.5 font-mono text-xs tabular-nums ${
+                      pendingRegCount > 0
+                        ? 'bg-amber-500 font-bold text-slate-950'
+                        : 'bg-slate-200/70 text-slate-600 dark:bg-white/10 dark:text-slate-300'
+                    }`}
+                  >
+                    {pendingRegCount}
+                  </span>
                 </button>
+              )}
+              {(isOwner || user?.role === 'MANAGER') && (
+                <div className="ml-auto flex items-center gap-2 md:hidden">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      preserveScroll();
+                      setSelfRegOpen(true);
+                    }}
+                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-xs font-semibold text-[#065F46] transition-colors hover:bg-emerald-500/15 dark:border-emerald-400/35 dark:bg-emerald-500/15 dark:text-emerald-300"
+                  >
+                    <QrCode className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>{isTe ? 'జాయిన్ QR' : 'Join QR'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      preserveScroll();
+                      setBulkInviteOpen(true);
+                    }}
+                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-xs font-semibold text-[#065F46] transition-colors hover:bg-emerald-500/15 dark:border-emerald-400/35 dark:bg-emerald-500/15 dark:text-emerald-300"
+                  >
+                    <Mail className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>{isTe ? 'బల్క్ ఆహ్వానం' : 'Invite'}</span>
+                  </button>
+                </div>
               )}
             </div>
           </div>
@@ -1327,8 +1400,22 @@ export function TenantsPage() {
           />
         )}
 
+        {pendingTabActive && (isOwner || user?.role === 'MANAGER') && (
+          <PendingRegistrationsPanel
+            propertyId={propertyFilter ? Number(propertyFilter) : undefined}
+            onCountChange={(count) => setPendingRegCount(count)}
+            onApprovedAny={async () => {
+              await loadTenants({ keepScroll: true });
+            }}
+            onOpenSelfRegSettings={() => {
+              preserveScroll();
+              setSelfRegOpen(true);
+            }}
+          />
+        )}
+
         {/* 4. Container Query Resident List: 1 col (<640px) -> 2 cols (>=640px) -> Table (>=1100px) */}
-        <div className="@container min-w-0">
+        <div className={pendingTabActive && (isOwner || user?.role === 'MANAGER') ? 'hidden' : '@container min-w-0'}>
           {loading ? (
             <div
               aria-busy="true"
@@ -3022,6 +3109,16 @@ export function TenantsPage() {
           }}
         />
       )}
+
+      <SelfRegistrationLinkModal
+        open={selfRegOpen}
+        onClose={() => {
+          setSelfRegOpen(false);
+          restoreScrollIfSaved();
+        }}
+        properties={properties}
+        initialPropertyId={propertyFilter ? Number(propertyFilter) : undefined}
+      />
 
       {whatsappTarget && (
         <SendManualWhatsappModal

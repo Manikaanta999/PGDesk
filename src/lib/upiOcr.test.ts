@@ -104,13 +104,61 @@ test('extractAmountFromOcrText falls back to MEDIUM/LOW confidence when currency
   assert.equal(mediumRes.amount, 80);
   assert.equal(mediumRes.confidence, 'MEDIUM');
 
-  const blurryLow = `
+  const completedHero = `
     Completed
     3000
     UPI Ref 402918273645
     02/01/2027
   `;
-  const lowRes = extractAmountFromOcrText(blurryLow);
-  assert.equal(lowRes.amount, 3000);
-  assert.equal(lowRes.confidence, 'LOW');
+  const completedRes = extractAmountFromOcrText(completedHero);
+  assert.equal(completedRes.amount, 3000);
+  assert.equal(completedRes.confidence, 'MEDIUM');
+
+  const isolatedLow = `
+    Hello
+    1250
+    Done
+  `;
+  const isolatedLowRes = extractAmountFromOcrText(isolatedLow);
+  assert.equal(isolatedLowRes.amount, 1250);
+  assert.equal(isolatedLowRes.confidence, 'LOW');
+});
+
+test('extractAmountFromOcrText catches wide PhonePe rows, Paytm Rupees words, misread symbols, and ignores room/balance lines', () => {
+  const phonePeWide = `
+    Transaction Successful
+    Paid to Sri Sai Boys Hostel       500
+    UPI Lite balance ₹200
+    Room 101 Bed 2
+    UTR: 501288449021
+  `;
+  const wideRes = extractAmountFromOcrText(phonePeWide);
+  assert.equal(wideRes.amount, 500);
+  assert.equal(wideRes.confidence, 'HIGH');
+
+  const paytmWords = `
+    Paid Successfully
+    Z 500
+    Rupees Five Hundred Only
+    UPI Ref. No: 412377889900
+  `;
+  const wordsRes = extractAmountFromOcrText(paytmWords);
+  assert.equal(wordsRes.amount, 500);
+  assert.equal(wordsRes.confidence, 'HIGH');
+
+  const rupeeThreeThousandWords = `
+    Paid Successfully
+    Rupees Three Thousand Only
+  `;
+  assert.equal(extractAmountFromOcrText(rupeeThreeThousandWords).amount, 3000);
+
+  const nextLineHero = `
+    Paid to Hostel Owner
+    80
+    Completed
+    2 Jan 2027, 4:05 pm
+  `;
+  const heroRes = extractAmountFromOcrText(nextLineHero);
+  assert.equal(heroRes.amount, 80);
+  assert.equal(heroRes.confidence, 'MEDIUM');
 });
