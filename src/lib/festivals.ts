@@ -394,9 +394,7 @@ export function resolveActiveFestival(options?: {
 
   const searchStr =
     options?.search ?? (typeof window !== 'undefined' ? window.location.search : '');
-  const allowPreview =
-    options?.allowPreview ??
-    Boolean(typeof import.meta !== 'undefined' && import.meta.env?.DEV);
+  const allowPreview = options?.allowPreview ?? true;
 
   let matched: FestivalDefinition | undefined;
   let isPreview = false;
