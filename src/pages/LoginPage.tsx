@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { AlertCircle, ArrowLeft, ArrowRight, Eye, EyeOff, LogOut, Moon, Sun } from 'lucide-react';
 import { LanguageSwitcher } from '../components/ui/LanguageSwitcher';
 import { PgMantraaLogo } from '../components/brand/PgMantraaLogo';
+import { FestivalWishBanner } from '../components/common/FestivalWishBanner';
 import { SeoHead } from '../components/seo/SeoHead';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
@@ -362,6 +363,7 @@ export function LoginPage() {
           <div className="mb-4 flex justify-center">
             <PgMantraaLogo shape="circle" size="xl" />
           </div>
+          <FestivalWishBanner variant="subtle" className="mb-4" />
           {authError && (
             <div
               role="alert"

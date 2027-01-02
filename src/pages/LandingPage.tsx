@@ -26,6 +26,7 @@ import {
   X,
 } from 'lucide-react';
 import { DemoRequestForm } from '../components/public/DemoRequestForm';
+import { FestivalWishBanner } from '../components/common/FestivalWishBanner';
 import { HeroDeviceShowcase } from '../components/public/HeroDeviceShowcase';
 import { PublicFooter } from '../components/public/PublicFooter';
 import { PublicNavbar } from '../components/public/PublicNavbar';
@@ -240,6 +241,7 @@ export function LandingPage() {
       {/* SCREEN 1: GLASSMORPHIC HERO (FIRST-TIME & RETURNING EXPERIENCE) */}
       <section className="relative overflow-hidden border-b border-white/60 py-7 sm:py-12 dark:border-white/10">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+          <FestivalWishBanner variant="landing" className="mb-4" />
           {/* Top Switchers: Role Pill + Returning/Overview Mode Toggle + Telugu Voice */}
           <div className="mb-6 flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex flex-wrap items-center gap-2.5">

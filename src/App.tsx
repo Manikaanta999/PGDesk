@@ -4,6 +4,7 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 import { LanguageProvider } from './context/LanguageContext';
 import { ToastProvider } from './context/ToastContext';
 import { RouteErrorBoundary } from './components/ui/RouteErrorBoundary';
+import { FestivalAmbientLayer } from './components/common/FestivalAmbientLayer';
 import { getDashboardRouteForRole } from './lib/authRoles';
 import { LandingPage } from './pages/LandingPage';
 import { HostelDirectoryPage } from './pages/HostelDirectoryPage';
@@ -215,6 +216,7 @@ export default function App() {
       <ToastProvider>
         <LanguageProvider>
           <AuthProvider>
+            <FestivalAmbientLayer />
             <RoutedErrorBoundaryShell>
               <Suspense fallback={<RouteLoadingFallback />}>
                 <Routes>

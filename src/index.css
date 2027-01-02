@@ -239,6 +239,62 @@
   }
 }
 
+@keyframes pg-festival-drift-up {
+  0%, 100% {
+    transform: translate3d(0, 12px, 0) rotate(-3deg);
+  }
+  50% {
+    transform: translate3d(6px, -14px, 0) rotate(3deg);
+  }
+}
+
+@keyframes pg-festival-drift-down {
+  0%, 100% {
+    transform: translate3d(0, -10px, 0) rotate(-4deg);
+  }
+  50% {
+    transform: translate3d(8px, 12px, 0) rotate(5deg);
+  }
+}
+
+@keyframes pg-festival-float-gentle {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(0.96);
+    opacity: 0.72;
+  }
+  50% {
+    transform: translate3d(0, -8px, 0) scale(1.06);
+    opacity: 1;
+  }
+}
+
+.pg-festival-drift-up {
+  animation-name: pg-festival-drift-up;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+  will-change: transform;
+}
+
+.pg-festival-drift-down {
+  animation-name: pg-festival-drift-down;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+  will-change: transform;
+}
+
+.pg-festival-float-gentle {
+  animation-name: pg-festival-float-gentle;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+  will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pg-festival-ambient {
+    display: none !important;
+  }
+}
+
 .pg-snowflake {
   position: absolute;
   top: -10px;

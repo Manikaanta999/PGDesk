@@ -35,6 +35,7 @@ import { AccountSettingsPanel } from '../../components/account/AccountSettingsPa
 import { AboutPgMantraContent } from '../../components/about/AboutPgMantraContent';
 import { PgMantraaLogo } from '../../components/brand/PgMantraaLogo';
 import { DueSplitBadges } from '../../components/billing/DueSplitBadges';
+import { FestivalWishBanner } from '../../components/common/FestivalWishBanner';
 import { AccessibleModal } from '../../components/ui/AccessibleModal';
 import { AuthorizedImage } from '../../components/ui/AuthorizedImage';
 import { DuplicateConflictBanner } from '../../components/ui/DuplicateConflictBanner';
@@ -1178,6 +1179,10 @@ export function TenantPortalPage() {
         ) : (
           /* STUDENT HOME SCREEN (ACTIVE STAY) */
           <div className="space-y-6">
+            <FestivalWishBanner
+              variant="student"
+              hostelName={data.property?.name || data.organization?.name}
+            />
             {/* Current Hostel, Room & Bed Card */}
             <div className="pg-card-static p-5 sm:p-6">
               <div className="flex flex-col justify-between gap-4 md:flex-row md:items-center">

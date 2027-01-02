@@ -46,6 +46,7 @@ import { DueSplitBadges } from '../../components/billing/DueSplitBadges';
 import type { WhatsappReceiptInfo } from '../../components/billing/WhatsappReceiptBadge';
 import type { ResidentDueBreakdown } from '../../lib/billing';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
+import { FestivalWishBanner } from '../../components/common/FestivalWishBanner';
 import { AccessibleModal } from '../../components/ui/AccessibleModal';
 import { ErrorRetryCard } from '../../components/ui/ErrorRetryCard';
 import { PageSkeleton } from '../../components/ui/PageSkeleton';
@@ -773,6 +774,16 @@ export function OverviewPage() {
         </div>
       ) : (
         <div className="space-y-3.5 sm:space-y-4">
+          <FestivalWishBanner
+            variant="owner"
+            hostelName={
+              selectedPropertyId
+                ? safeProperties.find((p) => String(p.id) === selectedPropertyId)?.name
+                : safeProperties.length === 1
+                  ? safeProperties[0]?.name
+                  : undefined
+            }
+          />
           {/* 1. Hostel Selector + Hero KPI Strip (2x2 on mobile, 4-up on desktop) */}
           <section aria-label="Hostel Status Summary">
             <div className="mb-2.5 flex justify-end">{hostelFilterControl}</div>
