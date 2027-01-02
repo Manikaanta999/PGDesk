@@ -1012,6 +1012,8 @@ export function PropertiesPage() {
               <div className="md:col-span-2 lg:col-span-3">
                 <EmptyState
                   icon={<Building2 className="h-5 w-5" />}
+                  imageSrc="/images/illustrations/empty-hostel-onboarding.jpg"
+                  imageAlt="Replace paper hostel register with digital PG floor and bed management"
                   title="No active hostels yet"
                   description="Add your first hostel or PG property to publish your listing and map floors and beds."
                   action={

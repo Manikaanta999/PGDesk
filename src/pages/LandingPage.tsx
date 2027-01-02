@@ -1138,6 +1138,76 @@ export function LandingPage() {
         </div>
       </section>
 
+      {/* SCREEN 4.5: HOW IT WORKS IN 3 SIMPLE STEPS */}
+      <section className="border-t border-slate-200/80 py-10 sm:py-14 dark:border-slate-800">
+        <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
+          <div className="flex flex-wrap items-end justify-between gap-4">
+            <div>
+              <p className="text-xs font-bold uppercase tracking-wider text-[#065F46] dark:text-emerald-400">
+                30-Second Onboarding
+              </p>
+              <h2 className="mt-1.5 font-display text-2xl font-bold text-slate-900 sm:text-3xl dark:text-white">
+                How Hostel Owners Go Digital in 3 Steps
+              </h2>
+            </div>
+            <img
+              src="/images/hostels/hostel-owner-reception.jpg"
+              alt="Indian hostel owner managing rooms on smartphone"
+              loading="lazy"
+              className="hidden h-14 w-24 rounded-xl border border-emerald-500/30 object-cover sm:block"
+            />
+          </div>
+
+          <div className="mt-6 grid gap-5 md:grid-cols-3">
+            {[
+              {
+                step: 'Step 1',
+                title: 'Paint Floors & Rooms in 30s',
+                desc: 'Create 5 floors of rooms at once, mark AC/Non-AC, and separate Owner/Warden Stay rooms from student beds.',
+                img: '/images/illustrations/step1-bulk-rooms.jpg',
+                alt: 'Bulk floor and room setup grid on tablet',
+              },
+              {
+                step: 'Step 2',
+                title: 'Share 1 QR Link in WhatsApp',
+                desc: 'Students enter their own Name, Mobile, Room, and Login with a 4-digit Join Code — you set Rent & Past Dues in one tap.',
+                img: '/images/illustrations/step2-qr-registration.jpg',
+                alt: 'Hostel QR self-registration and owner approval',
+              },
+              {
+                step: 'Step 3',
+                title: 'Collect Rent & Confirm Two-Way',
+                desc: 'Approve UPI screenshots with OCR checks, collect digital student sign-offs, and choose Free Group or ₹0.14 Auto WhatsApp.',
+                img: '/images/illustrations/step3-upi-signoff.jpg',
+                alt: 'UPI rent collection, receipt, and WhatsApp confirmation',
+              },
+            ].map((card) => (
+              <div key={card.step} className="pg-card-static overflow-hidden">
+                <div className="aspect-4/3 w-full overflow-hidden bg-[#091120]">
+                  <img
+                    src={card.img}
+                    alt={card.alt}
+                    loading="lazy"
+                    className="h-full w-full object-cover"
+                  />
+                </div>
+                <div className="p-4 sm:p-5">
+                  <span className="inline-block rounded-full bg-emerald-500/12 px-2.5 py-0.5 text-[11px] font-bold text-[#065F46] dark:text-emerald-300">
+                    {card.step}
+                  </span>
+                  <h3 className="mt-2 font-display text-base font-bold text-slate-900 dark:text-white">
+                    {card.title}
+                  </h3>
+                  <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                    {card.desc}
+                  </p>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
       {/* SCREEN 5: ONE PRICE CARD + TRUST + DEMO FORM */}
       <section
         id="price-trust"

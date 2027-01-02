@@ -506,7 +506,12 @@ export function PendingRegistrationsPanel({
   if (registrations.length === 0) {
     return (
       <div className="pg-card-static space-y-3 p-6 text-center">
-        <Users className="mx-auto h-8 w-8 text-emerald-600 dark:text-emerald-400" />
+        <img
+          src="/images/illustrations/step2-qr-registration.jpg"
+          alt="Share your hostel QR code so residents self-register"
+          loading="lazy"
+          className="mx-auto h-36 w-auto rounded-xl border border-emerald-500/25 object-cover shadow-md"
+        />
         <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
           No Pending Registrations
         </h3>

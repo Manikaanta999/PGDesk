@@ -26,6 +26,7 @@ const [
   { SelfRegistrationLinkModal },
   { PendingRegistrationsPanel },
   { PublicJoinPage },
+  { buildJoinWhatsappInviteText },
   { ToastProvider },
   { LanguageProvider },
 ] = await Promise.all([
@@ -38,6 +39,7 @@ const [
   import('../components/tenants/SelfRegistrationLinkModal.tsx'),
   import('../components/tenants/PendingRegistrationsPanel.tsx'),
   import('../pages/PublicJoinPage.tsx'),
+  import('../lib/joinBannerImage.ts'),
   import('../context/ToastContext.tsx'),
   import('../context/LanguageContext.tsx'),
 ]);
@@ -855,5 +857,13 @@ test('SSR smoke render: PublicJoinPage, SelfRegistrationLinkModal, PendingRegist
       React.createElement(PublicJoinPage)
     )
   );
+  const inviteMsg = buildJoinWhatsappInviteText({
+    propertyName: 'Sri Sai Boys Hostel',
+    joinUrl: 'https://pgmantra.in/join/sri-sai-boys',
+    joinCode: '4821',
+  });
+  assert.match(inviteMsg, /Sri Sai Boys Hostel/);
+  assert.match(inviteMsg, /https:\/\/pgmantra\.in\/join\/sri-sai-boys/);
+  assert.match(inviteMsg, /4821/);
   assert.match(publicJoinHtml, /PGMantra/);
 });
