@@ -73,6 +73,7 @@ import {
   buildConflictPayload,
   extractRequestIdempotencyKey,
   isPgUniqueViolation,
+  normalizeComparableText,
 } from '../utils/duplicatePrevention.ts';
 
 export const publicRouter = Router();
@@ -105,13 +106,35 @@ publicRouter.post('/demo-requests', async (req, res) => {
       parsed.data.referralCode ? `Referral / Vendor Code: ${parsed.data.referralCode}` : '',
       parsed.data.message ? `Message: ${parsed.data.message}` : '',
     ].filter(Boolean);
-    const fingerprint = createHash('sha256').update(`${parsed.data.hostelName.toLowerCase()}|${email}|${phone}`).digest('hex');
+    const fingerprint = createHash('sha256').update(`${normalizeComparableText(parsed.data.hostelName)}|${email}|${phone}`).digest('hex');
     const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000);
-    const created = await db.transaction(async (tx) => {
-      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${fingerprint}, 0))`);
+    const createdOutcome = await db.transaction(async (tx) => {
+      await acquireAdvisoryLockIfSupported(tx, 'demo-req', phone || email || fingerprint);
       const [existing] = await tx.select({ id: schema.platformDemoLeads.id }).from(schema.platformDemoLeads)
         .where(and(eq(schema.platformDemoLeads.submissionFingerprint, fingerprint), gt(schema.platformDemoLeads.createdAt, cutoff))).limit(1);
-      if (existing) return false;
+      if (existing) return { duplicate: true as const, id: existing.id };
+
+      if (phone.length >= 10) {
+        const activeLeads = await tx
+          .select({
+            id: schema.platformDemoLeads.id,
+            contactName: schema.platformDemoLeads.contactName,
+            hostelName: schema.platformDemoLeads.hostelName,
+            phone: schema.platformDemoLeads.phone,
+            status: schema.platformDemoLeads.status,
+          })
+          .from(schema.platformDemoLeads)
+          .where(inArray(schema.platformDemoLeads.status, ['NEW', 'CONTACTED', 'SCHEDULED']))
+          .limit(200);
+        const dupLead = activeLeads.find(
+          (l) =>
+            normalizePhone10(l.phone) === phone &&
+            (normalizeComparableText(l.contactName) === normalizeComparableText(parsed.data.contactName) ||
+              normalizeComparableText(l.hostelName) === normalizeComparableText(parsed.data.hostelName))
+        );
+        if (dupLead) return { duplicate: true as const, id: dupLead.id };
+      }
+
       const [leadRow] = await tx.insert(schema.platformDemoLeads).values({
         hostelName: parsed.data.hostelName, contactName: parsed.data.contactName, email, phone,
         city: parsed.data.city, estimatedBedCount: parsed.data.estimatedBedCount,
@@ -128,8 +151,19 @@ publicRouter.post('/demo-requests', async (req, res) => {
           note: noteLines.join(' | ') || 'Submitted via public demo request form.',
         });
       }
-      return true;
+      return { duplicate: false as const, id: leadRow?.id ?? 0 };
     });
+
+    if (createdOutcome.duplicate) {
+      return res.status(409).json(
+        buildConflictPayload({
+          error: 'A demo request with the same name and mobile number is already active. Our team will reach out shortly.',
+          code: 'DUPLICATE_DEMO_REQUEST',
+        })
+      );
+    }
+
+    const created = !createdOutcome.duplicate;
 
     if (created && isEmailDeliveryConfigured()) {
       const origin = resolvePublicAppOrigin();
@@ -1187,23 +1221,33 @@ publicRouter.post('/enquiries', async (req, res) => {
         if (replay) return { enquiry: replay, duplicate: true as const };
       }
 
-      if (normalizedPhone) {
-        const recentCutoff = new Date(Date.now() - 24 * 60 * 60 * 1000);
-        const [recentActive] = await tx
-          .select()
-          .from(schema.enquiries)
-          .where(
-            and(
-              eq(schema.enquiries.propertyId, prop.id),
-              eq(schema.enquiries.phone, normalizedPhone),
-              inArray(schema.enquiries.status, ['NEW_ENQUIRY', 'CONTACTED', 'APPROVED']),
-              gt(schema.enquiries.createdAt, recentCutoff)
-            )
+      const activePropEnquiries = await tx
+        .select()
+        .from(schema.enquiries)
+        .where(
+          and(
+            eq(schema.enquiries.propertyId, prop.id),
+            inArray(schema.enquiries.status, ['NEW_ENQUIRY', 'CONTACTED', 'APPROVED'])
           )
-          .limit(1);
-        if (recentActive) {
-          return { duplicateActive: recentActive };
+        );
+      const normEnqName = normalizeComparableText(parsed.data.name);
+      const normEnqEmail = parsed.data.email ? parsed.data.email.trim().toLowerCase() : '';
+      const recentActive = activePropEnquiries.find((enq) => {
+        const enqPhone = normalizePhone10(enq.phone);
+        if (normalizedPhone && enqPhone === normalizedPhone) {
+          return true;
         }
+        if (
+          normEnqEmail &&
+          enq.email?.trim().toLowerCase() === normEnqEmail &&
+          normalizeComparableText(enq.name) === normEnqName
+        ) {
+          return true;
+        }
+        return false;
+      });
+      if (recentActive) {
+        return { duplicateActive: recentActive };
       }
 
       const [inserted] = await tx
@@ -1317,17 +1361,22 @@ publicRouter.post('/properties/:slug/claim', async (req, res) => {
         if (replayClaim) return { kind: 'REPLAY' as const, claim: replayClaim };
       }
 
-      const [existingClaim] = await tx
+      const pendingClaims = await tx
         .select()
         .from(schema.hostelClaimRequests)
         .where(
           and(
             eq(schema.hostelClaimRequests.propertyId, prop.id),
-            eq(schema.hostelClaimRequests.claimantEmail, emailCheck.normalizedEmail),
             inArray(schema.hostelClaimRequests.status, ['PENDING', 'INVITATION_SENT'])
           )
-        )
-        .limit(1);
+        );
+      const existingClaim = pendingClaims.find(
+        (c) =>
+          c.claimantEmail === emailCheck.normalizedEmail ||
+          (phone10.length >= 10 && normalizePhone10(c.claimantPhone) === phone10) ||
+          (normalizeComparableText(c.claimantName) === normalizeComparableText(parsed.data.claimantName) &&
+            normalizePhone10(c.claimantPhone) === phone10)
+      );
       if (existingClaim) {
         return { kind: 'DUPLICATE' as const, claim: existingClaim };
       }
@@ -1836,7 +1885,10 @@ export function createPublicSelfRegistrationHandlers(deps: PublicSelfRegistratio
           googleUid = decoded.uid;
           googleEmail = decoded.email?.trim().toLowerCase() || null;
         } catch {
-          return res.status(400).json({ error: 'Could not verify your Google login. Please try again.' });
+          return res.status(400).json({
+            code: 'GOOGLE_SIGNIN_FAILED',
+            error: 'Something wrong with Google Sign-In. Try checking with your mobile number instead.',
+          });
         }
       }
 
@@ -1925,7 +1977,10 @@ export function createPublicSelfRegistrationHandlers(deps: PublicSelfRegistratio
           googleUid = decoded.uid;
           googleEmail = decoded.email?.trim().toLowerCase() || null;
         } catch {
-          return res.status(400).json({ error: 'Google verification failed. Please connect Google again.' });
+          return res.status(400).json({
+            code: 'GOOGLE_SIGNIN_FAILED',
+            error: 'Something wrong with Google Sign-In. Please try Password instead.',
+          });
         }
       } else {
         const pwCheck = validateNewPassword(
@@ -1940,6 +1995,7 @@ export function createPublicSelfRegistrationHandlers(deps: PublicSelfRegistratio
       }
 
       const emailLower = (d.email?.trim().toLowerCase() || googleEmail || null);
+      const normName = normalizeComparableText(d.name);
 
       const [room] = await database
         .select()
@@ -1950,39 +2006,202 @@ export function createPublicSelfRegistrationHandlers(deps: PublicSelfRegistratio
         return res.status(400).json({ error: 'Please select a valid resident room in this hostel.' });
       }
 
-      // Check existing registrations for this hostel by phone or Google UID so the student gets clear feedback
-      const existingRegs = await database
-        .select()
-        .from(schema.pendingRegistrations)
-        .where(
-          and(
-            eq(schema.pendingRegistrations.propertyId, prop.id),
-            googleUid
-              ? or(
-                  eq(schema.pendingRegistrations.phone, cleanPhone),
-                  eq(schema.pendingRegistrations.googleUid, googleUid)
-                )
-              : eq(schema.pendingRegistrations.phone, cleanPhone)
-          )
-        )
-        .orderBy(desc(schema.pendingRegistrations.createdAt))
-        .limit(5);
+      const txOutcome = await database.transaction(async (tx) => {
+        await acquireAdvisoryLockIfSupported(tx, `join-submit:${prop.id}`, cleanPhone);
+        await acquireAdvisoryLockIfSupported(tx, `join-submit-org:${prop.organizationId}`, `${normName}:${cleanPhone}`);
 
-      const pendingMatch = existingRegs.find((r) => r.status === 'PENDING');
-      if (pendingMatch) {
-        const statusInfo = await buildRegistrationStatusResponse(prop, pendingMatch);
+        // Check existing registrations across this organization so same name+phone or same hostel phone cannot duplicate
+        const orgRegs = await tx
+          .select()
+          .from(schema.pendingRegistrations)
+          .where(eq(schema.pendingRegistrations.organizationId, prop.organizationId))
+          .orderBy(desc(schema.pendingRegistrations.createdAt));
+
+        const propRegs = orgRegs.filter((r) => {
+          if (r.propertyId !== prop.id) return false;
+          const rPhone = normalizePhone10(r.phone);
+          const samePhone = rPhone === cleanPhone;
+          const sameGoogle = Boolean(googleUid && r.googleUid === googleUid);
+          const sameEmail = Boolean(emailLower && r.email?.trim().toLowerCase() === emailLower);
+          const sameNamePhone =
+            normalizeComparableText(r.name) === normName && samePhone;
+          return samePhone || sameGoogle || sameEmail || sameNamePhone;
+        });
+
+        const pendingMatch = propRegs.find((r) => r.status === 'PENDING');
+        if (pendingMatch) {
+          return { kind: 'PENDING' as const, reg: pendingMatch };
+        }
+
+        const otherHostelPending = orgRegs.find(
+          (r) =>
+            r.propertyId !== prop.id &&
+            r.status === 'PENDING' &&
+            normalizeComparableText(r.name) === normName &&
+            normalizePhone10(r.phone) === cleanPhone
+        );
+        if (otherHostelPending) {
+          return { kind: 'DUP_ORG_PENDING' as const, reg: otherHostelPending };
+        }
+
+        const approvedMatch = propRegs.find((r) => r.status === 'APPROVED');
+        if (approvedMatch) {
+          return { kind: 'APPROVED_CHECK' as const, reg: approvedMatch };
+        }
+
+        const rejectedMatch = propRegs.find((r) => r.status === 'REJECTED');
+        if (rejectedMatch) {
+          if (!allowResubmit) {
+            return { kind: 'REJECTED' as const, reg: rejectedMatch };
+          }
+          const isUnchanged =
+            normalizeComparableText(rejectedMatch.name) === normName &&
+            normalizePhone10(rejectedMatch.phone) === cleanPhone &&
+            rejectedMatch.roomId === room.id &&
+            normalizeComparableText(rejectedMatch.collegeOrWorkplace) ===
+              normalizeComparableText(d.collegeOrWorkplace) &&
+            (rejectedMatch.email?.trim().toLowerCase() || null) === emailLower;
+          if (isUnchanged) {
+            return { kind: 'REJECTED_UNCHANGED' as const, reg: rejectedMatch };
+          }
+        }
+
+        // Check active residents across property (by phone) AND across org (by normalized name + phone)
+        const activeOrgTenants = await tx
+          .select({
+            id: schema.tenants.id,
+            propertyId: schema.tenants.propertyId,
+            name: schema.tenants.name,
+            phone: schema.tenants.phone,
+            status: schema.tenants.status,
+            userId: schema.tenants.userId,
+          })
+          .from(schema.tenants)
+          .where(
+            and(
+              eq(schema.tenants.organizationId, prop.organizationId),
+              isNull(schema.tenants.deletedAt),
+              inArray(schema.tenants.status, ['ACTIVE', 'NOTICE'])
+            )
+          );
+        const activeResident = activeOrgTenants.find((t) => {
+          const tPhone = normalizePhone10(t.phone);
+          if (t.propertyId === prop.id && tPhone === cleanPhone) return true;
+          return (
+            tPhone === cleanPhone && normalizeComparableText(t.name) === normName
+          );
+        });
+        if (activeResident) {
+          return { kind: 'ACTIVE_RESIDENT' as const, tenant: activeResident };
+        }
+
+        // Check conflicting active portal users
+        const conflictCandidates = await tx
+          .select({
+            id: schema.users.id,
+            role: schema.users.role,
+            organizationId: schema.users.organizationId,
+            isActive: schema.users.isActive,
+            phone: schema.users.phone,
+            email: schema.users.email,
+            uid: schema.users.uid,
+          })
+          .from(schema.users)
+          .where(
+            or(
+              and(eq(schema.users.phone, cleanPhone), eq(schema.users.isActive, true)),
+              ...(emailLower ? [sql`lower(trim(${schema.users.email})) = ${emailLower}`] : []),
+              ...(googleUid ? [eq(schema.users.uid, googleUid)] : [])
+            )
+          )
+          .limit(5);
+
+        for (const existingUser of conflictCandidates) {
+          if (
+            existingUser.role !== 'TENANT' ||
+            existingUser.organizationId !== prop.organizationId
+          ) {
+            return { kind: 'ACCOUNT_CONFLICT' as const };
+          }
+          const [linkedActiveTenant] = await tx
+            .select({ id: schema.tenants.id })
+            .from(schema.tenants)
+            .where(
+              and(
+                eq(schema.tenants.userId, existingUser.id),
+                isNull(schema.tenants.deletedAt),
+                inArray(schema.tenants.status, ['ACTIVE', 'NOTICE'])
+              )
+            )
+            .limit(1);
+          if (linkedActiveTenant) {
+            return { kind: 'ACCOUNT_CONFLICT_ACTIVE' as const };
+          }
+        }
+
+        if (rejectedMatch && allowResubmit) {
+          const [resubmitted] = await tx
+            .update(schema.pendingRegistrations)
+            .set({
+              roomId: room.id,
+              name: d.name.trim(),
+              phone: cleanPhone,
+              email: emailLower,
+              collegeOrWorkplace: d.collegeOrWorkplace.trim(),
+              joiningMonth: d.joiningMonth || null,
+              passwordHash,
+              googleUid,
+              googleEmail,
+              status: 'PENDING',
+              rejectionReason: null,
+              reviewedByUserId: null,
+              reviewedAt: null,
+              updatedAt: new Date(),
+            })
+            .where(eq(schema.pendingRegistrations.id, rejectedMatch.id))
+            .returning();
+          return { kind: 'CREATED' as const, reg: resubmitted };
+        }
+
+        const [created] = await tx
+          .insert(schema.pendingRegistrations)
+          .values({
+            organizationId: prop.organizationId,
+            propertyId: prop.id,
+            roomId: room.id,
+            name: d.name.trim(),
+            phone: cleanPhone,
+            email: emailLower,
+            collegeOrWorkplace: d.collegeOrWorkplace.trim(),
+            joiningMonth: d.joiningMonth || null,
+            passwordHash,
+            googleUid,
+            googleEmail,
+            status: 'PENDING',
+          })
+          .returning();
+        return { kind: 'CREATED' as const, reg: created };
+      });
+
+      if (txOutcome.kind === 'PENDING') {
+        const statusInfo = await buildRegistrationStatusResponse(prop, txOutcome.reg);
         return res.status(409).json({
           code: 'REGISTRATION_ALREADY_PENDING',
           error:
-            'Your registration was already submitted and is waiting for hostel owner verification. Please contact your hostel owner.',
+            'Duplicate submission blocked: your registration request for this name/mobile is already pending owner approval.',
           ...statusInfo,
         });
       }
-
-      const approvedMatch = existingRegs.find((r) => r.status === 'APPROVED');
-      if (approvedMatch) {
-        const statusInfo = await buildRegistrationStatusResponse(prop, approvedMatch);
-        if (statusInfo.registration.roomNumber || approvedMatch.approvedTenantId) {
+      if (txOutcome.kind === 'DUP_ORG_PENDING') {
+        return res.status(409).json({
+          code: 'DUPLICATE_REGISTRATION',
+          error:
+            'Duplicate submission blocked: a pending registration with this name and mobile number already exists.',
+        });
+      }
+      if (txOutcome.kind === 'APPROVED_CHECK') {
+        const statusInfo = await buildRegistrationStatusResponse(prop, txOutcome.reg);
+        if (statusInfo.registration.roomNumber || txOutcome.reg.approvedTenantId) {
           return res.status(409).json({
             code: 'REGISTRATION_ALREADY_APPROVED',
             error: 'Your hostel registration is already approved! Sign in on the login page.',
@@ -1990,114 +2209,47 @@ export function createPublicSelfRegistrationHandlers(deps: PublicSelfRegistratio
           });
         }
       }
-
-      const rejectedMatch = existingRegs.find((r) => r.status === 'REJECTED');
-      if (rejectedMatch && !allowResubmit) {
-        const statusInfo = await buildRegistrationStatusResponse(prop, rejectedMatch);
+      if (txOutcome.kind === 'REJECTED') {
+        const statusInfo = await buildRegistrationStatusResponse(prop, txOutcome.reg);
         return res.status(409).json({
           code: 'REGISTRATION_PREVIOUSLY_REJECTED',
-          error: rejectedMatch.rejectionReason
-            ? `Your previous submission was declined: ${rejectedMatch.rejectionReason}`
+          error: txOutcome.reg.rejectionReason
+            ? `Your previous submission was declined: ${txOutcome.reg.rejectionReason}`
             : 'Your previous submission was declined by the hostel owner.',
           ...statusInfo,
         });
       }
-
-      // Check active resident in this property
-      const existingPropTenants = await database
-        .select({
-          id: schema.tenants.id,
-          name: schema.tenants.name,
-          phone: schema.tenants.phone,
-          status: schema.tenants.status,
-          userId: schema.tenants.userId,
-        })
-        .from(schema.tenants)
-        .where(
-          and(
-            eq(schema.tenants.propertyId, prop.id),
-            isNull(schema.tenants.deletedAt),
-            inArray(schema.tenants.status, ['ACTIVE', 'NOTICE'])
-          )
-        );
-      const activeResident = existingPropTenants.find((t) => normalizePhone10(t.phone) === cleanPhone);
-      if (activeResident) {
+      if (txOutcome.kind === 'REJECTED_UNCHANGED') {
+        const statusInfo = await buildRegistrationStatusResponse(prop, txOutcome.reg);
+        return res.status(409).json({
+          code: 'REGISTRATION_UNCHANGED_RESUBMIT',
+          error: 'Please update the rejected details (such as name, mobile, college, or room) before submitting again.',
+          ...statusInfo,
+        });
+      }
+      if (txOutcome.kind === 'ACTIVE_RESIDENT') {
         return res.status(409).json({
           code: 'ALREADY_ACTIVE_RESIDENT',
           error:
-            'This mobile number is already active in this hostel. Sign in at /login or contact your hostel owner.',
+            'This mobile number or resident record is already active in this hostel. Sign in at /login or contact your hostel owner.',
+        });
+      }
+      if (txOutcome.kind === 'ACCOUNT_CONFLICT') {
+        return res.status(409).json({
+          code: 'ACCOUNT_CONFLICT',
+          error:
+            'This mobile number, email, or Google account is already used by another PGMantra account.',
+        });
+      }
+      if (txOutcome.kind === 'ACCOUNT_CONFLICT_ACTIVE') {
+        return res.status(409).json({
+          code: 'ACCOUNT_CONFLICT',
+          error:
+            'This login is already linked to an active hostel stay. Please sign in at /login.',
         });
       }
 
-      // Check conflicting active portal users
-      const conflictCandidates = await database
-        .select({
-          id: schema.users.id,
-          role: schema.users.role,
-          organizationId: schema.users.organizationId,
-          isActive: schema.users.isActive,
-          phone: schema.users.phone,
-          email: schema.users.email,
-          uid: schema.users.uid,
-        })
-        .from(schema.users)
-        .where(
-          or(
-            and(eq(schema.users.phone, cleanPhone), eq(schema.users.isActive, true)),
-            ...(emailLower ? [sql`lower(trim(${schema.users.email})) = ${emailLower}`] : []),
-            ...(googleUid ? [eq(schema.users.uid, googleUid)] : [])
-          )
-        )
-        .limit(5);
-
-      for (const existingUser of conflictCandidates) {
-        if (
-          existingUser.role !== 'TENANT' ||
-          existingUser.organizationId !== prop.organizationId
-        ) {
-          return res.status(409).json({
-            code: 'ACCOUNT_CONFLICT',
-            error:
-              'This mobile number, email, or Google account is already used by another PGMantra account.',
-          });
-        }
-        const [linkedActiveTenant] = await database
-          .select({ id: schema.tenants.id })
-          .from(schema.tenants)
-          .where(
-            and(
-              eq(schema.tenants.userId, existingUser.id),
-              isNull(schema.tenants.deletedAt),
-              inArray(schema.tenants.status, ['ACTIVE', 'NOTICE'])
-            )
-          )
-          .limit(1);
-        if (linkedActiveTenant) {
-          return res.status(409).json({
-            code: 'ACCOUNT_CONFLICT',
-            error:
-              'This login is already linked to an active hostel stay. Please sign in at /login.',
-          });
-        }
-      }
-
-      const [created] = await database
-        .insert(schema.pendingRegistrations)
-        .values({
-          organizationId: prop.organizationId,
-          propertyId: prop.id,
-          roomId: room.id,
-          name: d.name.trim(),
-          phone: cleanPhone,
-          email: emailLower,
-          collegeOrWorkplace: d.collegeOrWorkplace.trim(),
-          joiningMonth: d.joiningMonth || null,
-          passwordHash,
-          googleUid,
-          googleEmail,
-          status: 'PENDING',
-        })
-        .returning();
+      const created = txOutcome.reg;
 
       return res.status(201).json({
         registrationId: created.id,

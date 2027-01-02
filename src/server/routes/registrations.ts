@@ -23,7 +23,11 @@ import { resolvePublicAppOrigin } from '../emailTemplates.ts';
 import { isActiveHostelProperty } from '../historicalLogbookPolicy.ts';
 import { getIstTodayYmd } from '../paymentReceiptHelpers.ts';
 import { logServerError } from '../safeLogger.ts';
-import { isPgUniqueViolation } from '../utils/duplicatePrevention.ts';
+import {
+  acquireAdvisoryLockIfSupported,
+  isPgUniqueViolation,
+  normalizeComparableText,
+} from '../utils/duplicatePrevention.ts';
 import { AdmissionHttpError, admitTenantTx } from './tenants.ts';
 
 export class RegistrationHttpError extends Error {
@@ -437,6 +441,38 @@ async function approveSingleRegistrationTx(params: {
     (compareYearMonth(resolvedJoiningMonth, currentYm) >= 0
       ? todayStr
       : `${resolvedJoiningMonth}-01`);
+
+  if (typeof (tx as { execute?: unknown }).execute === 'function') {
+    await acquireAdvisoryLockIfSupported(tx, `reg-approve:${reg.propertyId}`, finalPhone);
+    const activeOrgResidents = await tx
+      .select({
+        id: schema.tenants.id,
+        propertyId: schema.tenants.propertyId,
+        name: schema.tenants.name,
+        phone: schema.tenants.phone,
+      })
+      .from(schema.tenants)
+      .where(
+        and(
+          eq(schema.tenants.organizationId, actor.organizationId),
+          isNull(schema.tenants.deletedAt),
+          inArray(schema.tenants.status, ['ACTIVE', 'NOTICE'])
+        )
+      );
+    const normFinalName = normalizeComparableText(finalName);
+    const duplicateActive = activeOrgResidents.find((t) => {
+      const tPhone = normalizePhone10(t.phone);
+      if (t.propertyId === reg.propertyId && tPhone === finalPhone) return true;
+      return tPhone === finalPhone && normalizeComparableText(t.name) === normFinalName;
+    });
+    if (duplicateActive) {
+      throw new RegistrationHttpError(
+        409,
+        `Duplicate resident blocked: ${duplicateActive.name} (${finalPhone}) is already active.`,
+        'DUPLICATE_STUDENT_PHONE'
+      );
+    }
+  }
   const pastDues = (input.pastDues ?? [])
     .filter((d) => d.periodMonth < currentYm)
     .map((d) => ({

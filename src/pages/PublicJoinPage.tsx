@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useState } from 'react';
+import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
   AlertCircle,
@@ -16,8 +16,8 @@ import {
 import { signInWithPopup } from 'firebase/auth';
 import { PgMantraaLogo } from '../components/brand/PgMantraaLogo';
 import { SeoHead } from '../components/seo/SeoHead';
-import { Select } from '../components/ui/Select';
 import { apiFetch } from '../lib/api';
+import { formatShortOrdinalFloor } from '../lib/bedMapCopy';
 import { auth, googleAuthProvider, isFirebaseConfigured } from '../lib/firebase';
 import { formatDateIN, formatTitleCase } from '../lib/format';
 import { PASSWORD_MIN_LENGTH, validateNewPassword } from '../lib/passwordPolicy';
@@ -93,8 +93,12 @@ export function PublicJoinPage() {
   const [firebaseIdToken, setFirebaseIdToken] = useState('');
   const [googleEmail, setGoogleEmail] = useState('');
   const [googleBusy, setGoogleBusy] = useState(false);
+  const [googleErrorMsg, setGoogleErrorMsg] = useState<string | null>(null);
 
   const [submitting, setSubmitting] = useState(false);
+  const submitLockRef = useRef(false);
+  const [selectedFloor, setSelectedFloor] = useState<number | 'ALL'>('ALL');
+  const [roomSearch, setRoomSearch] = useState('');
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [resubmitMode, setResubmitMode] = useState(false);
 
@@ -167,6 +171,7 @@ export function PublicJoinPage() {
     if (!isFirebaseConfigured || !auth || !googleAuthProvider || googleBusy) return;
     setGoogleBusy(true);
     setSubmitError(null);
+    setGoogleErrorMsg(null);
     try {
       const cred = await signInWithPopup(auth, googleAuthProvider);
       const token = await cred.user.getIdToken();
@@ -176,10 +181,11 @@ export function PublicJoinPage() {
       if (!email && linkedMail) setEmail(linkedMail);
       if (!name && cred.user.displayName) setName(cred.user.displayName);
       setLoginMode('GOOGLE');
-    } catch (err: unknown) {
-      setSubmitError(
-        err instanceof Error ? err.message : 'Could not link Google account. Please try again.'
-      );
+    } catch {
+      setFirebaseIdToken('');
+      setGoogleEmail('');
+      setLoginMode('PASSWORD');
+      setGoogleErrorMsg('Something wrong with Google Sign-In. Please try Password instead.');
     } finally {
       setGoogleBusy(false);
     }
@@ -193,7 +199,7 @@ export function PublicJoinPage() {
       let idTokenToUse = '';
       if (useGoogle) {
         if (!isFirebaseConfigured || !auth || !googleAuthProvider) {
-          setSubmitError('Google Sign-In is unavailable on this browser.');
+          setSubmitError('Something wrong with Google Sign-In. Try checking with your mobile number instead.');
           setCheckingStatus(false);
           return;
         }
@@ -212,15 +218,43 @@ export function PublicJoinPage() {
       );
       setStatusCard(res);
     } catch (err: unknown) {
-      setSubmitError(err instanceof Error ? err.message : 'Could not check status.');
+      setSubmitError(
+        useGoogle
+          ? 'Something wrong with Google Sign-In. Try checking with your mobile number instead.'
+          : err instanceof Error
+            ? err.message
+            : 'Could not check status.'
+      );
     } finally {
       setCheckingStatus(false);
     }
   };
 
+  const roomFloors = useMemo(() => {
+    const rooms = verifiedHostel?.rooms ?? [];
+    const counts = new Map<number, number>();
+    for (const r of rooms) {
+      counts.set(r.floorNumber, (counts.get(r.floorNumber) ?? 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .sort(([a], [b]) => a - b)
+      .map(([floorNumber, count]) => ({ floorNumber, count }));
+  }, [verifiedHostel?.rooms]);
+
+  const visibleHostelRooms = useMemo(() => {
+    const rooms = verifiedHostel?.rooms ?? [];
+    const q = roomSearch.trim().toLowerCase();
+    return rooms.filter((r) => {
+      if (q) {
+        return r.roomNumber.toLowerCase().includes(q) || `room ${r.roomNumber}`.toLowerCase().includes(q);
+      }
+      return selectedFloor === 'ALL' || r.floorNumber === selectedFloor;
+    });
+  }, [verifiedHostel?.rooms, roomSearch, selectedFloor]);
+
   const handleSubmitRegistration = async (e: FormEvent) => {
     e.preventDefault();
-    if (!verifiedHostel || submitting) return;
+    if (!verifiedHostel || submitting || submitLockRef.current) return;
     setSubmitError(null);
 
     const digits = phone.replace(/\D/g, '');
@@ -253,6 +287,7 @@ export function PublicJoinPage() {
       }
     }
 
+    submitLockRef.current = true;
     setSubmitting(true);
     try {
       const res = await apiFetch<{
@@ -303,8 +338,10 @@ export function PublicJoinPage() {
         data &&
         (data.code === 'REGISTRATION_ALREADY_PENDING' ||
           data.code === 'REGISTRATION_ALREADY_APPROVED' ||
-          data.code === 'REGISTRATION_PREVIOUSLY_REJECTED')
+          data.code === 'REGISTRATION_PREVIOUSLY_REJECTED' ||
+          data.code === 'REGISTRATION_UNCHANGED_RESUBMIT')
       ) {
+        setSubmitError(err?.message || 'Duplicate registration blocked.');
         setStatusCard({
           status: data.status,
           rejectionReason: data.rejectionReason,
@@ -312,10 +349,17 @@ export function PublicJoinPage() {
           registration: data.registration,
           message: err.message,
         });
+      } else if (data?.code === 'GOOGLE_SIGNIN_FAILED') {
+        setFirebaseIdToken('');
+        setGoogleEmail('');
+        setLoginMode('PASSWORD');
+        setGoogleErrorMsg('Something wrong with Google Sign-In. Please try Password instead.');
+        setSubmitError('Something wrong with Google Sign-In. Please try Password instead.');
       } else {
         setSubmitError(err?.message || 'Submission failed. Please check your details.');
       }
     } finally {
+      submitLockRef.current = false;
       setSubmitting(false);
     }
   };
@@ -437,6 +481,15 @@ export function PublicJoinPage() {
             </form>
           ) : statusCard && statusCard.status !== 'NOT_FOUND' ? (
             <div className="space-y-4">
+              {submitError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-xl border border-rose-300 bg-rose-50 p-3 text-xs font-medium text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200"
+                >
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{submitError}</span>
+                </div>
+              )}
               {statusCard.status === 'PENDING' && (
                 <div className="space-y-3 rounded-2xl border border-amber-400/50 bg-amber-50/75 p-4 dark:border-amber-600/40 dark:bg-amber-950/25">
                   <div className="flex items-start gap-2.5">
@@ -687,41 +740,102 @@ export function PublicJoinPage() {
                   />
                 </div>
 
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div>
-                    <label htmlFor="join-room" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                      Room Number *
-                    </label>
-                    <Select
-                      id="join-room"
-                      required
-                      value={String(roomId || '')}
-                      onChange={(e) => setRoomId(Number(e.target.value))}
-                      className="mt-1 h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-base md:text-sm dark:border-slate-700 dark:bg-slate-950"
-                    >
-                      {verifiedHostel.rooms.length === 0 ? (
-                        <option value="">No rooms available</option>
-                      ) : (
-                        verifiedHostel.rooms.map((r) => (
-                          <option key={r.id} value={r.id}>
-                            Room {r.roomNumber} ({r.roomType} · {r.isAc ? 'AC' : 'Non-AC'})
-                          </option>
-                        ))
+                <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/60 p-3 dark:border-slate-800 dark:bg-slate-950/50">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                      Select Your Room *
+                    </span>
+                    {roomId > 0 && (
+                      <span className="font-mono text-xs font-bold text-emerald-700 dark:text-emerald-400">
+                        Room {verifiedHostel.rooms.find((r) => r.id === roomId)?.roomNumber || ''}
+                      </span>
+                    )}
+                  </div>
+
+                  {verifiedHostel.rooms.length === 0 ? (
+                    <p className="text-xs text-amber-700 dark:text-amber-300">No rooms available right now.</p>
+                  ) : (
+                    <>
+                      <div className="relative">
+                        <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                        <input
+                          type="search"
+                          value={roomSearch}
+                          onChange={(e) => setRoomSearch(e.target.value)}
+                          placeholder="Search room # (e.g. 101)..."
+                          aria-label="Search room number"
+                          className="pg-input h-10 w-full pl-8 text-base md:text-xs"
+                        />
+                      </div>
+
+                      {!roomSearch.trim() && roomFloors.length > 1 && (
+                        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedFloor('ALL')}
+                            className={`min-h-8 shrink-0 rounded-full border px-2.5 text-[11px] font-semibold ${
+                              selectedFloor === 'ALL'
+                                ? 'border-[#065F46] bg-[#065F46] text-white'
+                                : 'border-slate-200 bg-white text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200'
+                            }`}
+                          >
+                            All ({verifiedHostel.rooms.length})
+                          </button>
+                          {roomFloors.map((f) => (
+                            <button
+                              key={f.floorNumber}
+                              type="button"
+                              onClick={() => setSelectedFloor(f.floorNumber)}
+                              className={`min-h-8 shrink-0 rounded-full border px-2.5 text-[11px] font-semibold ${
+                                selectedFloor === f.floorNumber
+                                  ? 'border-[#065F46] bg-[#065F46] text-white'
+                                  : 'border-slate-200 bg-white text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200'
+                              }`}
+                            >
+                              {formatShortOrdinalFloor(f.floorNumber, `Floor ${f.floorNumber}`)} ({f.count})
+                            </button>
+                          ))}
+                        </div>
                       )}
-                    </Select>
-                  </div>
-                  <div>
-                    <label htmlFor="join-month" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                      Joining Month (Optional)
-                    </label>
-                    <input
-                      id="join-month"
-                      type="month"
-                      value={joiningMonth}
-                      onChange={(e) => setJoiningMonth(e.target.value)}
-                      className="pg-input mt-1 h-11 w-full text-base md:text-sm"
-                    />
-                  </div>
+
+                      <div className="grid max-h-48 grid-cols-2 gap-1.5 overflow-y-auto pr-0.5 sm:grid-cols-3">
+                        {visibleHostelRooms.map((r) => {
+                          const selected = roomId === r.id;
+                          return (
+                            <button
+                              key={r.id}
+                              type="button"
+                              aria-pressed={selected}
+                              onClick={() => setRoomId(r.id)}
+                              className={`flex min-h-11 flex-col items-start justify-center rounded-xl border px-2.5 py-1.5 text-left transition-colors ${
+                                selected
+                                  ? 'border-[#065F46] bg-emerald-500/15 text-[#065F46] ring-1 ring-emerald-500/50 dark:border-emerald-400 dark:text-emerald-300'
+                                  : 'border-slate-200 bg-white text-slate-800 hover:border-emerald-500/40 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100'
+                              }`}
+                            >
+                              <span className="font-mono text-xs font-bold">Rm {r.roomNumber}</span>
+                              <span className="text-[10px] opacity-75">
+                                {formatShortOrdinalFloor(r.floorNumber, `Floor ${r.floorNumber}`)} · {r.isAc ? 'AC' : 'Non-AC'}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                <div>
+                  <label htmlFor="join-month" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Joining Month (Optional)
+                  </label>
+                  <input
+                    id="join-month"
+                    type="month"
+                    value={joiningMonth}
+                    onChange={(e) => setJoiningMonth(e.target.value)}
+                    className="pg-input mt-1 h-11 w-full text-base md:text-sm"
+                  />
                 </div>
 
                 <div>
@@ -752,7 +866,10 @@ export function PublicJoinPage() {
                     <div className="grid grid-cols-2 gap-2">
                       <button
                         type="button"
-                        onClick={() => setLoginMode('PASSWORD')}
+                        onClick={() => {
+                          setGoogleErrorMsg(null);
+                          setLoginMode('PASSWORD');
+                        }}
                         className={`min-h-10 rounded-xl px-2.5 py-1.5 text-xs font-semibold transition-colors ${
                           loginMode === 'PASSWORD'
                             ? 'bg-[#065F46] text-white'
@@ -763,7 +880,10 @@ export function PublicJoinPage() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => setLoginMode('GOOGLE')}
+                        onClick={() => {
+                          setGoogleErrorMsg(null);
+                          setLoginMode('GOOGLE');
+                        }}
                         className={`min-h-10 rounded-xl px-2.5 py-1.5 text-xs font-semibold transition-colors ${
                           loginMode === 'GOOGLE'
                             ? 'bg-[#065F46] text-white'
@@ -772,6 +892,16 @@ export function PublicJoinPage() {
                       >
                         Use Google
                       </button>
+                    </div>
+                  )}
+
+                  {googleErrorMsg && (
+                    <div
+                      role="alert"
+                      className="flex items-start gap-2 rounded-xl border border-amber-400/50 bg-amber-50 p-2.5 text-xs font-medium text-amber-900 dark:border-amber-600/40 dark:bg-amber-950/35 dark:text-amber-200"
+                    >
+                      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                      <span>{googleErrorMsg}</span>
                     </div>
                   )}
 

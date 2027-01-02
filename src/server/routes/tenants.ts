@@ -759,23 +759,42 @@ export async function admitTenantTx(params: AdmitTenantTxParams) {
 
   if (cleanPhone.length >= 10 && typeof (tx as { execute?: unknown }).execute === 'function') {
     await acquireAdvisoryLockIfSupported(tx, `tenant-phone:${data.propertyId}`, cleanPhone);
-    const dupPhoneRows = await tx
-      .select({ id: schema.tenants.id, name: schema.tenants.name, status: schema.tenants.status, phone: schema.tenants.phone })
+    await acquireAdvisoryLockIfSupported(
+      tx,
+      `tenant-org-name-phone:${user.organizationId}`,
+      `${normalizeComparableText(data.name)}:${cleanPhone}`
+    );
+    const activeOrgTenants = await tx
+      .select({
+        id: schema.tenants.id,
+        propertyId: schema.tenants.propertyId,
+        name: schema.tenants.name,
+        status: schema.tenants.status,
+        phone: schema.tenants.phone,
+      })
       .from(schema.tenants)
       .where(
         and(
-          eq(schema.tenants.propertyId, data.propertyId),
           eq(schema.tenants.organizationId, user.organizationId),
           isNull(schema.tenants.deletedAt),
           inArray(schema.tenants.status, ['ACTIVE', 'NOTICE'])
         )
       );
-    const dupPhoneTenant = dupPhoneRows.find((t) => normalizePhone10(t.phone) === cleanPhone);
+    const normIncomingName = normalizeComparableText(data.name);
+    const dupPhoneTenant = activeOrgTenants.find((t) => {
+      const tPhone = normalizePhone10(t.phone);
+      if (t.propertyId === data.propertyId && tPhone === cleanPhone) return true;
+      return tPhone === cleanPhone && normalizeComparableText(t.name) === normIncomingName;
+    });
     if (dupPhoneTenant) {
       throw new AdmissionHttpError(
         409,
-        `An existing student (${dupPhoneTenant.name}) with this mobile number was found in this hostel. Review the existing record before creating another.`,
-        'DUPLICATE_STUDENT_PHONE',
+        dupPhoneTenant.propertyId === data.propertyId
+          ? `An existing student (${dupPhoneTenant.name}) with this mobile number was found in this hostel. Review the existing record before creating another.`
+          : `Duplicate student blocked: ${dupPhoneTenant.name} (${cleanPhone}) is already active in another hostel of this organization.`,
+        dupPhoneTenant.propertyId === data.propertyId
+          ? 'DUPLICATE_STUDENT_PHONE'
+          : 'DUPLICATE_STUDENT_IN_ORG',
         {
           entityType: 'TENANT',
           id: dupPhoneTenant.id,
@@ -2303,30 +2322,48 @@ export function createUpdateTenantHandler(deps: { database?: typeof db; auditWri
         }
 
         const normNextPhone10 = normalizePhone10(nextPhone);
+        const normNextName = normalizeComparableText(d.name);
         if (
           normNextPhone10.length >= 10 &&
           (lockedTenant.status === 'ACTIVE' || lockedTenant.status === 'NOTICE') &&
           typeof (tx as { execute?: unknown }).execute === 'function'
         ) {
           await acquireAdvisoryLockIfSupported(tx, `tenant-phone:${lockedTenant.propertyId}`, normNextPhone10);
-          const samePropActive = await tx
-            .select({ id: schema.tenants.id, name: schema.tenants.name, phone: schema.tenants.phone, status: schema.tenants.status })
+          await acquireAdvisoryLockIfSupported(
+            tx,
+            `tenant-org-name-phone:${lockedTenant.organizationId}`,
+            `${normNextName}:${normNextPhone10}`
+          );
+          const sameOrgActive = await tx
+            .select({
+              id: schema.tenants.id,
+              propertyId: schema.tenants.propertyId,
+              name: schema.tenants.name,
+              phone: schema.tenants.phone,
+              status: schema.tenants.status,
+            })
             .from(schema.tenants)
             .where(
               and(
-                eq(schema.tenants.propertyId, lockedTenant.propertyId),
                 eq(schema.tenants.organizationId, lockedTenant.organizationId),
                 isNull(schema.tenants.deletedAt),
                 inArray(schema.tenants.status, ['ACTIVE', 'NOTICE'])
               )
             );
-          const dupPhoneOther = samePropActive.find(
-            (other) => other.id !== lockedTenant.id && normalizePhone10(other.phone) === normNextPhone10
-          );
+          const dupPhoneOther = sameOrgActive.find((other) => {
+            if (other.id === lockedTenant.id) return false;
+            const otherPhone = normalizePhone10(other.phone);
+            if (other.propertyId === lockedTenant.propertyId && otherPhone === normNextPhone10) {
+              return true;
+            }
+            return otherPhone === normNextPhone10 && normalizeComparableText(other.name) === normNextName;
+          });
           if (dupPhoneOther) {
             throw new AdmissionHttpError(
               409,
-              `Another active resident (${dupPhoneOther.name}) already uses mobile number ${normNextPhone10} in this hostel.`,
+              dupPhoneOther.propertyId === lockedTenant.propertyId
+                ? `Another active resident (${dupPhoneOther.name}) already uses mobile number ${normNextPhone10} in this hostel.`
+                : `Duplicate resident blocked: ${dupPhoneOther.name} (${normNextPhone10}) is already active in another hostel.`,
               'DUPLICATE_STUDENT_PHONE',
               {
                 entityType: 'TENANT',

@@ -14,6 +14,7 @@ import {
   MoveRight,
   Pencil,
   Plus,
+  Search,
   ShieldCheck,
   Trash2,
   Unlink,
@@ -25,10 +26,14 @@ import { WhatsappReceiptBadge, type WhatsappReceiptInfo } from '../../components
 import { SendManualWhatsappModal, type ManualWhatsappTarget } from '../../components/whatsapp/SendManualWhatsappModal';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { ShiftOrSwapBedModal } from '../../components/properties/ShiftOrSwapBedModal';
+import { BedPickerModal } from '../../components/properties/BedPickerModal';
 import { AccessibleModal } from '../../components/ui/AccessibleModal';
 import { AuthorizedImage } from '../../components/ui/AuthorizedImage';
 import { useAuth } from '../../context/AuthContext';
+import { useLanguage } from '../../context/LanguageContext';
 import { useToast } from '../../context/ToastContext';
+import { formatShortOrdinalFloor } from '../../lib/bedMapCopy';
+import { getLogbookCopy, type SetupBedInfo } from '../../lib/logbookCopy';
 import { ApiError, apiFetch, downloadAuthorizedFile } from '../../lib/api';
 import {
   addMonthsToYearMonth,
@@ -157,9 +162,12 @@ export function TenantDetailPage() {
   const [transferProperties, setTransferProperties] = useState<Array<{ id: number; name: string }>>([]);
   const [transferPropertyId, setTransferPropertyId] = useState('');
   const [transferBedId, setTransferBedId] = useState('');
-  const [transferBeds, setTransferBeds] = useState<Array<{ id: number; label: string }>>([]);
+  const [transferSetupBeds, setTransferSetupBeds] = useState<SetupBedInfo[]>([]);
+  const [transferBedPickerOpen, setTransferBedPickerOpen] = useState(false);
   const [transferBedsLoading, setTransferBedsLoading] = useState(false);
   const transferBedsRequestId = useRef(0);
+  const { language } = useLanguage();
+  const transferPickerCopy = useMemo(() => getLogbookCopy(language), [language]);
 
   const [editOpen, setEditOpen] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
@@ -242,26 +250,51 @@ export function TenantDetailPage() {
   const loadTransferBeds = async (propertyId: number) => {
     const requestId = ++transferBedsRequestId.current;
     setTransferBedsLoading(true);
-    setTransferBeds([]);
+    setTransferSetupBeds([]);
     try {
       const result = await apiFetch<{
         floors: Array<{
+          floorNumber: number;
+          name: string;
           rooms: Array<{
             roomNumber: string;
-            beds: Array<{ id: number; bedLabel: string; status: string; tenant: unknown }>;
+            roomCategory?: string;
+            roomType?: string;
+            isAc?: boolean;
+            rentPerBed?: number;
+            beds: Array<{
+              id: number;
+              bedLabel: string;
+              status: 'VACANT' | 'OCCUPIED' | 'RESERVED' | 'MAINTENANCE';
+              monthlyRentOverride?: number | null;
+              tenant?: { name: string } | null;
+            }>;
           }>;
         }>;
       }>(`/api/properties/${propertyId}/bed-map`);
       if (requestId === transferBedsRequestId.current) {
-        setTransferBeds(
-          result.floors.flatMap((floor) =>
-            floor.rooms.flatMap((room) =>
-              room.beds
-                .filter((bed) => bed.status === 'VACANT' && bed.tenant === null)
-                .map((bed) => ({ id: bed.id, label: `Room ${room.roomNumber} · ${bed.bedLabel}` }))
-            )
-          )
-        );
+        const mapped: SetupBedInfo[] = [];
+        for (const floor of result.floors ?? []) {
+          for (const room of floor.rooms ?? []) {
+            if (room.roomCategory === 'MANAGEMENT') continue;
+            for (const b of room.beds ?? []) {
+              mapped.push({
+                id: b.id,
+                floorNumber: floor.floorNumber,
+                floorName: floor.name,
+                roomNumber: room.roomNumber,
+                roomType: room.roomType,
+                isAc: room.isAc,
+                rentPerBed: room.rentPerBed,
+                monthlyRentOverride: b.monthlyRentOverride,
+                bedLabel: b.bedLabel,
+                status: b.status,
+                tenantName: b.tenant?.name ?? null,
+              });
+            }
+          }
+        }
+        setTransferSetupBeds(mapped);
       }
     } catch (error: any) {
       if (requestId === transferBedsRequestId.current) {
@@ -1574,22 +1607,32 @@ export function TenantDetailPage() {
                 ))}
               </Select>
             </label>
-            <label className="mt-4 block text-xs font-medium">
-              Available destination bed
-              <Select
-                name="targetBedId"
-                required
-                value={transferBedId}
-                onChange={(event) => setTransferBedId(event.target.value)}
-                disabled={transferBedsLoading || transferBeds.length === 0}
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950"
-              >
-                <option value="" disabled>
-                  {transferBedsLoading ? 'Loading beds...' : transferBeds.length ? 'Select a bed' : 'No available beds'}
-                </option>
-                {transferBeds.map((bed) => <option key={bed.id} value={bed.id}>{bed.label}</option>)}
-              </Select>
-            </label>
+            <div className="mt-4">
+              <span className="block text-xs font-medium">Available destination bed *</span>
+              {(() => {
+                const chosenBed = transferSetupBeds.find((b) => String(b.id) === transferBedId);
+                const vacantCount = transferSetupBeds.filter((b) => b.status === 'VACANT').length;
+                return (
+                  <button
+                    type="button"
+                    disabled={transferBedsLoading || vacantCount === 0}
+                    onClick={() => setTransferBedPickerOpen(true)}
+                    className="mt-1.5 flex min-h-11 w-full items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-left text-sm transition-colors hover:border-emerald-500 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950"
+                  >
+                    <span className="truncate font-medium text-slate-900 dark:text-white">
+                      {transferBedsLoading
+                        ? 'Loading floors & rooms...'
+                        : chosenBed
+                          ? `${formatShortOrdinalFloor(chosenBed.floorNumber, chosenBed.floorName)} · Room ${chosenBed.roomNumber} · ${chosenBed.bedLabel}`
+                          : vacantCount === 0
+                            ? 'No vacant beds available'
+                            : `Choose Floor, Room & Bed (${vacantCount} free)`}
+                    </span>
+                    <Search className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                  </button>
+                );
+              })()}
+            </div>
             <div className="mt-6 flex justify-end gap-2">
               <button
                 type="button"
@@ -1600,7 +1643,7 @@ export function TenantDetailPage() {
               </button>
               <button
                 type="submit"
-                disabled={transferBusy || transferBedsLoading || transferBeds.length === 0}
+                disabled={transferBusy || transferBedsLoading || !transferBedId}
                 className="rounded-lg bg-[#065F46] px-4 py-2 text-xs font-semibold text-white disabled:opacity-60"
               >
                 {transferBusy ? 'Transferring...' : 'Confirm transfer'}
@@ -1609,6 +1652,19 @@ export function TenantDetailPage() {
           </form>
         </AccessibleModal>
       ) : null}
+
+      <BedPickerModal
+        open={transferBedPickerOpen}
+        beds={transferSetupBeds}
+        selectedBedId={transferBedId ? Number(transferBedId) : undefined}
+        takenBedToStudentLabel={new Map()}
+        copy={transferPickerCopy}
+        onSelectBed={(picked) => {
+          setTransferBedId(String(picked.id));
+          setTransferBedPickerOpen(false);
+        }}
+        onClose={() => setTransferBedPickerOpen(false)}
+      />
 
       {/* Move-Out & Deposit Settlement Modal */}
       {moveOutOpen && (

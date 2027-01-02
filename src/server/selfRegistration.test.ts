@@ -471,6 +471,23 @@ test('Public self-registration supports private hostels, hides MANAGEMENT rooms,
     assert.equal(blockedReapply.status, 409);
     assert.equal(((await blockedReapply.json()) as any).code, 'REGISTRATION_PREVIOUSLY_REJECTED');
 
+    // Blocked even with resubmit: true if nothing changed from the rejected submission
+    const unchangedResubmit = await fetch(`${baseUrl}/api/public/join/sri-sai-boys-hostel/submit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        joinCode: '4821',
+        name: 'Vinay Ch',
+        phone: '9876543210',
+        collegeOrWorkplace: 'VR Siddhartha',
+        roomId: 101,
+        password: 'MyHostelPassword#2027',
+        resubmit: true,
+      }),
+    });
+    assert.equal(unchangedResubmit.status, 409);
+    assert.equal(((await unchangedResubmit.json()) as any).code, 'REGISTRATION_UNCHANGED_RESUBMIT');
+
     // Allowed with resubmit: true (Google auth path)
     const resubmitGoogle = await fetch(`${baseUrl}/api/public/join/sri-sai-boys-hostel/submit`, {
       method: 'POST',

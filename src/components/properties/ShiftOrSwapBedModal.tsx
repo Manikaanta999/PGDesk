@@ -4,6 +4,7 @@ import { AccessibleModal } from '../ui/AccessibleModal';
 import { Select } from '../ui/Select';
 import { apiFetch } from '../../lib/api';
 import { formatINR, formatTitleCase } from '../../lib/format';
+import { formatShortOrdinalFloor } from '../../lib/bedMapCopy';
 import { useToast } from '../../context/ToastContext';
 import type { BedMapFloorItem } from './VisualBedMapSection';
 
@@ -28,6 +29,7 @@ interface FlatBedCandidate {
   roomNumber: string;
   roomType: string;
   isAc: boolean;
+  floorNumber: number;
   floorName: string;
   isSameRoom: boolean;
   tenant: {
@@ -54,6 +56,7 @@ export function ShiftOrSwapBedModal({
   const [floors, setFloors] = useState<BedMapFloorItem[]>([]);
   const [loadingBeds, setLoadingBeds] = useState(false);
   const [search, setSearch] = useState('');
+  const [selectedFloorNumber, setSelectedFloorNumber] = useState<number | 'ALL'>('ALL');
   const [selectedTargetBedId, setSelectedTargetBedId] = useState<number | null>(null);
   const [syncRent, setSyncRent] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -63,6 +66,7 @@ export function ShiftOrSwapBedModal({
     setMode(initialMode);
     setTargetPropertyId(sourcePropertyId);
     setSearch('');
+    setSelectedFloorNumber('ALL');
     setSelectedTargetBedId(null);
     setSyncRent(false);
   }, [open, initialMode, sourcePropertyId, currentBed.id, sourceTenant.id]);
@@ -104,6 +108,7 @@ export function ShiftOrSwapBedModal({
             roomNumber: r.roomNumber,
             roomType: r.roomType,
             isAc: r.isAc,
+            floorNumber: f.floorNumber,
             floorName: f.name,
             isSameRoom: targetPropertyId === sourcePropertyId && r.id === currentRoom.id,
             tenant: b.tenant
@@ -148,12 +153,69 @@ export function ShiftOrSwapBedModal({
       .sort((a, b) => Number(b.isSameRoom) - Number(a.isSameRoom));
   }, [candidates, query, sourceTenant.id]);
 
+  const activeModeCandidates = useMemo(
+    () => (mode === 'shift' ? vacantCandidates : occupiedCandidates),
+    [mode, vacantCandidates, occupiedCandidates]
+  );
+
+  const floorTabs = useMemo(() => {
+    const byFloor = new Map<number, { floorNumber: number; floorName: string; count: number }>();
+    for (const c of activeModeCandidates) {
+      const existing = byFloor.get(c.floorNumber);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        byFloor.set(c.floorNumber, {
+          floorNumber: c.floorNumber,
+          floorName: c.floorName,
+          count: 1,
+        });
+      }
+    }
+    return Array.from(byFloor.values()).sort((a, b) => a.floorNumber - b.floorNumber);
+  }, [activeModeCandidates]);
+
+  const groupedRooms = useMemo(() => {
+    const visible = activeModeCandidates.filter(
+      (c) => query || selectedFloorNumber === 'ALL' || c.floorNumber === selectedFloorNumber
+    );
+    const byRoom = new Map<
+      number,
+      {
+        roomId: number;
+        roomNumber: string;
+        roomType: string;
+        isAc: boolean;
+        floorNumber: number;
+        floorName: string;
+        isSameRoom: boolean;
+        beds: FlatBedCandidate[];
+      }
+    >();
+    for (const c of visible) {
+      const group = byRoom.get(c.roomId) ?? {
+        roomId: c.roomId,
+        roomNumber: c.roomNumber,
+        roomType: c.roomType,
+        isAc: c.isAc,
+        floorNumber: c.floorNumber,
+        floorName: c.floorName,
+        isSameRoom: c.isSameRoom,
+        beds: [],
+      };
+      group.beds.push(c);
+      byRoom.set(c.roomId, group);
+    }
+    return Array.from(byRoom.values()).sort((a, b) => {
+      if (a.isSameRoom !== b.isSameRoom) return a.isSameRoom ? -1 : 1;
+      if (a.floorNumber !== b.floorNumber) return a.floorNumber - b.floorNumber;
+      return a.roomNumber.localeCompare(b.roomNumber, undefined, { numeric: true });
+    });
+  }, [activeModeCandidates, query, selectedFloorNumber]);
+
   const selectedCandidate = useMemo(
-    () =>
-      (mode === 'shift' ? vacantCandidates : occupiedCandidates).find(
-        (c) => c.bedId === selectedTargetBedId
-      ) ?? null,
-    [mode, vacantCandidates, occupiedCandidates, selectedTargetBedId]
+    () => activeModeCandidates.find((c) => c.bedId === selectedTargetBedId) ?? null,
+    [activeModeCandidates, selectedTargetBedId]
   );
 
   const sourceCurrentRent = sourceTenant.monthlyRent ?? currentBed.effectiveRent;
@@ -249,6 +311,7 @@ export function ShiftOrSwapBedModal({
             type="button"
             onClick={() => {
               setMode('shift');
+              setSelectedFloorNumber('ALL');
               setSelectedTargetBedId(null);
               setSyncRent(false);
             }}
@@ -265,6 +328,7 @@ export function ShiftOrSwapBedModal({
             type="button"
             onClick={() => {
               setMode('swap');
+              setSelectedFloorNumber('ALL');
               setSelectedTargetBedId(null);
               setSyncRent(false);
             }}
@@ -292,6 +356,7 @@ export function ShiftOrSwapBedModal({
                   value={String(targetPropertyId)}
                   onChange={(e) => {
                     setTargetPropertyId(Number(e.target.value));
+                    setSelectedFloorNumber('ALL');
                     setSelectedTargetBedId(null);
                   }}
                   className="mt-1 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs dark:border-slate-700 dark:bg-slate-950"
@@ -332,10 +397,46 @@ export function ShiftOrSwapBedModal({
             </div>
           </div>
 
+          {/* Floor Tabs (hidden when search filters across all floors) */}
+          {!loadingBeds && !query && floorTabs.length > 0 && (
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+              <button
+                type="button"
+                aria-pressed={selectedFloorNumber === 'ALL'}
+                onClick={() => setSelectedFloorNumber('ALL')}
+                className={`inline-flex min-h-[38px] shrink-0 items-center gap-1 rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
+                  selectedFloorNumber === 'ALL'
+                    ? 'border-[#065F46] bg-[#065F46] text-white'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200'
+                }`}
+              >
+                All Floors ({activeModeCandidates.length})
+              </button>
+              {floorTabs.map((ft) => {
+                const active = selectedFloorNumber === ft.floorNumber;
+                return (
+                  <button
+                    key={ft.floorNumber}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setSelectedFloorNumber(ft.floorNumber)}
+                    className={`inline-flex min-h-[38px] shrink-0 items-center gap-1 rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
+                      active
+                        ? 'border-[#065F46] bg-[#065F46] text-white'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200'
+                    }`}
+                  >
+                    {formatShortOrdinalFloor(ft.floorNumber, ft.floorName)} ({ft.count})
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
           {loadingBeds ? (
             <p className="py-8 text-center text-xs text-slate-500 dark:text-slate-400">Loading rooms and beds...</p>
-          ) : mode === 'shift' ? (
-            vacantCandidates.length === 0 ? (
+          ) : groupedRooms.length === 0 ? (
+            mode === 'shift' ? (
               <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-center text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-300">
                 No vacant beds available{search ? ' matching your search' : ''}. Switch to{' '}
                 <button
@@ -348,89 +449,68 @@ export function ShiftOrSwapBedModal({
                 if the target room is full.
               </div>
             ) : (
-              <div className="space-y-1.5">
-                {vacantCandidates.map((c) => {
-                  const selected = selectedTargetBedId === c.bedId;
-                  return (
-                    <button
-                      key={c.bedId}
-                      type="button"
-                      onClick={() => setSelectedTargetBedId(c.bedId)}
-                      className={`flex min-h-[52px] w-full items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left text-xs transition-colors ${
-                        selected
-                          ? 'border-emerald-600 bg-emerald-500/12 text-slate-950 dark:border-emerald-400 dark:bg-emerald-500/15 dark:text-white'
-                          : 'border-slate-200 bg-white hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-950/50 dark:hover:bg-slate-900'
-                      }`}
-                    >
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-mono font-bold text-slate-900 dark:text-white">
-                            Room {c.roomNumber} · {c.bedLabel}
-                          </span>
-                          {c.isSameRoom && (
-                            <span className="rounded-full bg-sky-500/15 px-2 py-0.5 text-[10px] font-semibold text-sky-800 dark:text-sky-300">
-                              Same Room
-                            </span>
-                          )}
-                        </div>
-                        <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                          {c.floorName} · {c.roomType} · {c.isAc ? 'AC' : 'Non-AC'}
-                        </p>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-2">
-                        <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
-                          {formatINR(c.effectiveRent)}/mo
-                        </span>
-                        {selected && <Check className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />}
-                      </div>
-                    </button>
-                  );
-                })}
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-center text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-300">
+                No other occupied beds found to swap with.
               </div>
             )
-          ) : occupiedCandidates.length === 0 ? (
-            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-center text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-300">
-              No other occupied beds found to swap with.
-            </div>
           ) : (
-            <div className="space-y-1.5">
-              {occupiedCandidates.map((c) => {
-                const selected = selectedTargetBedId === c.bedId;
-                return (
-                  <button
-                    key={c.bedId}
-                    type="button"
-                    onClick={() => setSelectedTargetBedId(c.bedId)}
-                    className={`flex min-h-[54px] w-full items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left text-xs transition-colors ${
-                      selected
-                        ? 'border-emerald-600 bg-emerald-500/12 text-slate-950 dark:border-emerald-400 dark:bg-emerald-500/15 dark:text-white'
-                        : 'border-slate-200 bg-white hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-950/50 dark:hover:bg-slate-900'
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-semibold text-slate-900 dark:text-white">
-                          {formatTitleCase(c.tenant?.name || 'Resident')}
-                        </span>
-                        {c.isSameRoom && (
-                          <span className="rounded-full bg-sky-500/15 px-2 py-0.5 text-[10px] font-semibold text-sky-800 dark:text-sky-300">
-                            Same Room
-                          </span>
-                        )}
-                      </div>
-                      <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                        Room {c.roomNumber} · {c.bedLabel} · {c.isAc ? 'AC' : 'Non-AC'}
-                      </p>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-2">
-                      <span className="font-mono text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                        {formatINR(c.effectiveRent)}/mo
+            <div className="space-y-3">
+              {groupedRooms.map((roomGroup) => (
+                <section
+                  key={roomGroup.roomId}
+                  aria-label={`Room ${roomGroup.roomNumber}`}
+                  className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/60"
+                >
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                      <span className="font-mono font-bold text-slate-900 dark:text-white">
+                        Room {roomGroup.roomNumber}
                       </span>
-                      {selected && <Check className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />}
+                      <span className="text-slate-500 dark:text-slate-400">
+                        · {formatShortOrdinalFloor(roomGroup.floorNumber, roomGroup.floorName)} ·{' '}
+                        {roomGroup.roomType} · {roomGroup.isAc ? 'AC' : 'Non-AC'}
+                      </span>
+                      {roomGroup.isSameRoom && (
+                        <span className="rounded-full bg-sky-500/15 px-2 py-0.5 text-[10px] font-semibold text-sky-800 dark:text-sky-300">
+                          Same Room
+                        </span>
+                      )}
                     </div>
-                  </button>
-                );
-              })}
+                    <span className="font-mono text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                      {roomGroup.beds.length} {mode === 'shift' ? 'free' : 'occupied'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                    {roomGroup.beds.map((c) => {
+                      const selected = selectedTargetBedId === c.bedId;
+                      return (
+                        <button
+                          key={c.bedId}
+                          type="button"
+                          onClick={() => setSelectedTargetBedId(c.bedId)}
+                          className={`flex min-h-[56px] flex-col justify-between rounded-xl border p-2.5 text-left text-xs transition-colors ${
+                            selected
+                              ? 'border-emerald-600 bg-emerald-500/15 text-slate-950 ring-2 ring-emerald-500/40 dark:border-emerald-400 dark:bg-emerald-500/20 dark:text-white'
+                              : 'border-slate-200 bg-white hover:border-emerald-500/50 hover:bg-emerald-50/40 dark:border-slate-800 dark:bg-[#0B1220] dark:hover:border-emerald-500/50'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="font-mono font-bold text-slate-900 dark:text-white">
+                              {c.bedLabel}
+                            </span>
+                            {selected && <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />}
+                          </div>
+                          <p className="mt-1 truncate text-[11px] text-slate-600 dark:text-slate-300">
+                            {mode === 'swap'
+                              ? formatTitleCase(c.tenant?.name || 'Resident')
+                              : `${formatINR(c.effectiveRent)}/mo`}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+              ))}
             </div>
           )}
 

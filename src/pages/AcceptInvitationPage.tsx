@@ -134,7 +134,12 @@ export function AcceptInvitationPage({
       showToast(`Welcome to PGMantra, ${user.name}`);
       navigate(getDashboardRouteForRole(user.role), { replace: true });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Could not activate with Google.';
+      const rawMsg = err instanceof Error ? err.message : '';
+      const isConflictOrExpired =
+        /expired|invalid|already|conflict|used/i.test(rawMsg);
+      const message = isConflictOrExpired
+        ? rawMsg
+        : 'Something wrong with Google Sign-In. Try creating a password above instead.';
       setError(message);
       showToast(message, 'error');
     } finally {
